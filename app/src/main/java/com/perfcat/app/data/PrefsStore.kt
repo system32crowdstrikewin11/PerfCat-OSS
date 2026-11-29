@@ -74,7 +74,7 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("fps_force_timestats", false)
         set(v) = prefs.edit().putBoolean("fps_force_timestats", v).apply()
 
-    /** "auto" (Root -> Shizuku), "shizuku" (Force Non-Root Shizuku), or "root" (Root only) */
+    /** "auto" (Root -> Shizuku -> Basic), "basic" (No Root/Shizuku), "shizuku" (Non-Root), or "root" */
     var preferredMode: String
         get() = prefs.getString("preferred_priv_mode", "auto") ?: "auto"
         set(v) = prefs.edit().putString("preferred_priv_mode", v).apply()

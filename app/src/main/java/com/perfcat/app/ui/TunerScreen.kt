@@ -83,7 +83,7 @@ fun TunerScreen(isVisible: Boolean = true) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = if (live.privilegeMode == PrivilegeMode.SHIZUKU) "Disabled in Shizuku Mode" else "Root Access Required",
+                            text = when (live.privilegeMode) { PrivilegeMode.SHIZUKU -> "Disabled in Shizuku Mode"; PrivilegeMode.BASIC -> "Disabled in Basic Mode"; else -> "Root Access Required" },
                             fontSize = 16.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFFEAB308)
@@ -94,7 +94,7 @@ fun TunerScreen(isVisible: Boolean = true) {
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                         )
                         Text(
-                            text = "Available in Shizuku mode: Floating Overlays, FPS Meter & Recording, Live Overview (MTK / Qualcomm / Exynos), Process Manager, Refresh Rate & App Freezer.",
+                            text = if (live.privilegeMode == PrivilegeMode.BASIC) "Available in Basic Mode: Live Overview (RAM, Battery, CPU clocks, GPU info) + Floating Overlays & Choreographer FPS. Connect Shizuku for SurfaceFlinger game FPS & App Tools." else "Available in Shizuku mode: Floating Overlays, FPS Meter & Recording, Live Overview (MTK / Qualcomm / Exynos), Process Manager, Refresh Rate & App Freezer.",
                             fontSize = 12.5.sp,
                             color = Color(0xFF38BDF8)
                         )

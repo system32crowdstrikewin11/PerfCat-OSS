@@ -92,7 +92,7 @@ object RootShell {
 
     @Volatile private var hasRoot = false
     @Volatile private var lastRootProbeMs = 0L
-    @Volatile private var cachedMode: PrivilegeMode = PrivilegeMode.NONE
+    @Volatile private var cachedMode: PrivilegeMode = PrivilegeMode.BASIC
 
     private fun preferredMode(): String = try {
         PerfCatApp.instance.prefs.preferredMode
@@ -103,7 +103,7 @@ object RootShell {
     fun invalidatePrivilegeCache() {
         hasRoot = false
         lastRootProbeMs = 0L
-        cachedMode = PrivilegeMode.NONE
+        cachedMode = PrivilegeMode.BASIC
         NativeBridge.resetForModeSwitch()
         MtkHardware.resetProbe()
     }
@@ -127,28 +127,30 @@ object RootShell {
     }
 
     /**
-     * Resolves the active privilege backend respecting user preference:
-     * - "shizuku": Forces non-root Shizuku mode (disables root/device-specific features).
-     * - "root": Root only.
-     * - "auto": Root if available, otherwise Shizuku (non-root).
+     * Resolves active privilege backend respecting user preference:
+     * - "basic": Forces zero-root / zero-Shizuku Basic Mode.
+     * - "shizuku": Forces non-root Shizuku mode (falls back to Basic Mode until connected).
+     * - "root": Root only (falls back to Basic Mode if su unavailable).
+     * - "auto": Root -> Shizuku -> Basic Mode.
      */
     fun activeMode(): PrivilegeMode {
         val pref = preferredMode()
         val resolved = when (pref) {
+            "basic" -> PrivilegeMode.BASIC
             "shizuku" -> {
                 if (ShizukuBridge.isConnected()) PrivilegeMode.SHIZUKU
                 else {
                     ShizukuBridge.bindIfNeeded()
-                    if (ShizukuBridge.isConnected()) PrivilegeMode.SHIZUKU else PrivilegeMode.NONE
+                    if (ShizukuBridge.isConnected()) PrivilegeMode.SHIZUKU else PrivilegeMode.BASIC
                 }
             }
-            "root" -> if (probeRootInternal()) PrivilegeMode.ROOT else PrivilegeMode.NONE
+            "root" -> if (probeRootInternal()) PrivilegeMode.ROOT else PrivilegeMode.BASIC
             else -> {
                 if (probeRootInternal()) {
                     PrivilegeMode.ROOT
                 } else {
                     ShizukuBridge.bindIfNeeded()
-                    if (ShizukuBridge.isConnected()) PrivilegeMode.SHIZUKU else PrivilegeMode.NONE
+                    if (ShizukuBridge.isConnected()) PrivilegeMode.SHIZUKU else PrivilegeMode.BASIC
                 }
             }
         }
@@ -159,33 +161,33 @@ object RootShell {
         return resolved
     }
 
-    /** True ONLY when actual Root mode (UID 0, not forced Shizuku) is active. */
+    /** True ONLY when actual Root mode (UID 0, not forced Shizuku/Basic) is active. */
     fun isRootMode(): Boolean = activeMode() == PrivilegeMode.ROOT
 
-    /** True when EITHER Root OR Shizuku is active (used by telemetry, FPS, overlays, tools). */
-    fun isRootAvailable(): Boolean = activeMode() != PrivilegeMode.NONE
+    /** True when EITHER Root OR Shizuku is active (used by privileged telemetry, SurfaceFlinger FPS & tools). */
+    fun isRootAvailable(): Boolean = activeMode() != PrivilegeMode.BASIC
 
-    fun hasPrivilegedAccess(): Boolean = activeMode() != PrivilegeMode.NONE
+    fun hasPrivilegedAccess(): Boolean = activeMode() != PrivilegeMode.BASIC
 
     fun exec(command: String): String = when (activeMode()) {
         PrivilegeMode.ROOT -> frameworkCh.exec(command)
         PrivilegeMode.SHIZUKU -> ShizukuBridge.exec(command)
-        PrivilegeMode.NONE -> ""
+        PrivilegeMode.BASIC -> ""
     }
 
     fun execWithExitCode(command: String): Pair<Int, String> = when (activeMode()) {
         PrivilegeMode.ROOT -> frameworkCh.execWithExitCode(command)
         PrivilegeMode.SHIZUKU -> ShizukuBridge.execWithExitCode(command)
-        PrivilegeMode.NONE -> -1 to ""
+        PrivilegeMode.BASIC -> -1 to ""
     }
 
     fun execFps(command: String): String = when (activeMode()) {
         PrivilegeMode.ROOT -> fpsCh.exec(command)
         PrivilegeMode.SHIZUKU -> ShizukuBridge.execFps(command)
-        PrivilegeMode.NONE -> ""
+        PrivilegeMode.BASIC -> ""
     }
 
-    /** Strictly Root-only: master mount namespace (`su -mm -c`). Disabled in Shizuku mode. */
+    /** Strictly Root-only: master mount namespace (`su -mm -c`). Disabled in Shizuku & Basic modes. */
     fun execMasterMount(command: String): Pair<Int, String> {
         if (!isRootMode()) return -1 to "Root required"
         val variants = listOf(
@@ -214,14 +216,14 @@ object RootShell {
                 val fast = ShizukuBridge.readFile(path)
                 if (fast.isNotEmpty()) fast else ShizukuBridge.exec("cat '$path' 2>/dev/null").trim()
             }
-            PrivilegeMode.NONE -> try {
+            PrivilegeMode.BASIC -> try {
                 val f = File(path)
                 if (f.canRead()) f.readText().trim() else ""
             } catch (_: Exception) { "" }
         }
     }
 
-    /** Strictly Root-only: kernel/sysfs writes are blocked in Shizuku mode. */
+    /** Strictly Root-only: kernel/sysfs writes are blocked in Shizuku & Basic modes. */
     fun writeFile(path: String, value: String): Boolean {
         if (!isRootMode()) return false
         NativeBridge.writeFile(path, value)?.let { return it }

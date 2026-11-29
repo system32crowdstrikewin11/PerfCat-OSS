@@ -109,7 +109,7 @@ class MainActivity : ComponentActivity() {
 
         CoroutineScope(Dispatchers.IO).launch {
             val mode = RootShell.activeMode()
-            if (mode != PrivilegeMode.NONE) {
+            if (mode != PrivilegeMode.BASIC) {
                 RootShell.grantOverlayPermissions(packageName)
                 withContext(Dispatchers.Main) {
                     if (PerfCatApp.instance.prefs.daemonEnabled && DeviceCaps.canUseDuchampFeatures()) {
@@ -121,11 +121,11 @@ class MainActivity : ComponentActivity() {
                 withContext(Dispatchers.Main) {
                     if (ShizukuBridge.isBinderAlive() && !ShizukuBridge.isPermissionGranted()) {
                         ShizukuBridge.requestPermission()
-                    } else if (!ShizukuBridge.isBinderAlive()) {
+                    } else if (!ShizukuBridge.isBinderAlive() && PerfCatApp.instance.prefs.preferredMode != "basic") {
                         Toast.makeText(
                             this@MainActivity,
-                            "PerfCat: Grant Root or start Shizuku for telemetry & FPS",
-                            Toast.LENGTH_LONG
+                            "PerfCat: Running in Basic Mode (connect Shizuku or Root for full tools)",
+                            Toast.LENGTH_SHORT
                         ).show()
                     }
                 }
@@ -192,7 +192,7 @@ private fun PerfCatRootShell(
         mutableStateOf(
             !batteryOptIgnored &&
                 !prefs.batteryOptPromptDismissed &&
-                liveSnap.privilegeMode != PrivilegeMode.NONE
+                liveSnap.privilegeMode != PrivilegeMode.BASIC
         )
     }
 
@@ -303,7 +303,7 @@ private fun PerfCatRootShell(
                         val (badgeText, badgeCol) = when (liveSnap.privilegeMode) {
                             PrivilegeMode.ROOT -> (if (DeviceCaps.isDuchamp) "ROOT" else "ROOT") to Color(0xFF22C55E)
                             PrivilegeMode.SHIZUKU -> "SHIZUKU" to Color(0xFF38BDF8)
-                            PrivilegeMode.NONE -> "SETUP" to Color(0xFFEAB308)
+                            PrivilegeMode.BASIC -> "BASIC" to Color(0xFFEAB308)
                         }
                         Box(
                             modifier = Modifier

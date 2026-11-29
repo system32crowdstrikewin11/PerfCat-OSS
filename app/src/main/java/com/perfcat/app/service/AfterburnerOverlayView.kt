@@ -120,7 +120,7 @@ class AfterburnerOverlayView(context: Context) : View(context) {
 
     fun updateTelemetry(s: LiveTelemetry) {
         snapshot = s
-        if (s.fps > 0.5f) {
+        if (s.fps >= 0.1f) {
             val ft = if (s.maxFrameTimeMs > 0.5f) s.maxFrameTimeMs else (1000f / s.fps)
             ftHistory.addLast(ft.coerceIn(4f, 66.7f))
             while (ftHistory.size > 44) ftHistory.removeFirst()
@@ -264,25 +264,39 @@ class AfterburnerOverlayView(context: Context) : View(context) {
             if (s.thermals.ddrC > 0.5f) drawValueWithUnit(canvas, "${s.thermals.ddrC.toInt()}", "°C", xC2, y)
         }
 
-        // Row 7: VK / OGL / FPS  |  FPS  |  frametime ms  |  render viewport WxH
+        // Row 7: OGL / VK / FPS  |  FPS  |  frametime ms  |  render viewport WxH (or VULKAN / OPENGL)
         run {
             val y = nextBaseline()
-            val apiLabel = when (s.graphicsApi.uppercase()) {
-                "VK", "VULKAN" -> "VK"
-                "GL", "GLES", "OGL" -> "OGL"
+            val apiUpper = s.graphicsApi.uppercase()
+            val isVulkan = apiUpper == "VK" || apiUpper == "VULKAN"
+            val isOpenGl = apiUpper == "GL" || apiUpper == "GLES" || apiUpper == "OGL" || apiUpper == "OPENGL" || apiUpper == "OPENGL ES"
+            val apiLabel = when {
+                isVulkan -> "VK"
+                isOpenGl -> "OGL"
                 else -> "FPS"
             }
-            drawOsdText(canvas, apiLabel, xLabel, y, colFps, mainTextPx, Paint.Align.LEFT)
-            if (s.fps > 0.5f) {
-                val ftMs = if (s.maxFrameTimeMs > 0.5f) s.maxFrameTimeMs else (1000f / s.fps)
+            val apiColor = when {
+                isVulkan -> Color.parseColor("#FF6D40") // Vibrant Vulkan orange-coral
+                isOpenGl -> Color.parseColor("#4FC3F7") // Crisp OpenGL ES sky-blue
+                else -> colFps
+            }
+            drawOsdText(canvas, apiLabel, xLabel, y, apiColor, mainTextPx, Paint.Align.LEFT)
+            if (s.fps >= 0.1f) {
+                val ftMs = if (s.maxFrameTimeMs >= 1f) s.maxFrameTimeMs else (1000f / s.fps)
                 drawValueWithUnit(canvas, String.format("%.1f", s.fps), "FPS", xC1, y)
-                drawValueWithUnit(canvas, String.format("%.1f", ftMs), "ms", xC2, y)
+                val ftStr = if (ftMs >= 100f) "${ftMs.toInt()}" else String.format("%.1f", ftMs)
+                drawValueWithUnit(canvas, ftStr, "ms", xC2, y)
                 if (s.renderResolution.isNotBlank()) {
                     drawOsdText(canvas, s.renderResolution, xC3, y, colRes, smallTextPx, Paint.Align.RIGHT)
+                } else if (isVulkan || isOpenGl) {
+                    drawOsdText(canvas, if (isVulkan) "VULKAN" else "OPENGL", xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
                 }
             } else {
-                drawNa(canvas, xC1, y)
+                drawValueWithUnit(canvas, "0.0", "FPS", xC1, y, colNa)
                 drawNa(canvas, xC2, y)
+                if (isVulkan || isOpenGl) {
+                    drawOsdText(canvas, if (isVulkan) "VULKAN" else "OPENGL", xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
+                }
             }
         }
 

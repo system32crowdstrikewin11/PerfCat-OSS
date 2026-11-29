@@ -2,6 +2,7 @@ package com.perfcat.app.data
 
 import android.content.Context
 import android.os.Build
+import com.perfcat.app.root.DeviceCaps
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,7 +56,7 @@ class SessionRecorder(private val context: Context) {
         activeId = "sess_$startedAtMs"
         activePkg = packageName.ifBlank { "unknown.app" }
         activeLabel = resolveAppLabel(activePkg)
-        activePlatform = platform.ifBlank { Build.SOC_MODEL.ifBlank { "MT6897" } }
+        activePlatform = platform.ifBlank { DeviceCaps.safeBuildSocModel().ifBlank { Build.HARDWARE.uppercase() } }
         activeGraphicsApi = formatApiName(graphicsApi)
         activeRenderRes = renderResolution
         _isRecording.value = true
@@ -66,9 +67,12 @@ class SessionRecorder(private val context: Context) {
         if (!_isRecording.value) return
 
         // Auto-heal package name if recording started on home screen / before foreground settled
+        val fgLow = s.foregroundPackage.lowercase()
+        val isLauncherPkg = fgLow.contains("launcher") || fgLow.contains("quickstep") || fgLow == "com.miui.home"
         if ((activePkg == "unknown.app" || activePkg == "manual.session" || activePkg.isBlank()) &&
             s.foregroundPackage.isNotBlank() &&
-            s.foregroundPackage != "com.perfcat.app"
+            s.foregroundPackage != "com.perfcat.app" &&
+            !isLauncherPkg
         ) {
             activePkg = s.foregroundPackage
             activeLabel = resolveAppLabel(activePkg)

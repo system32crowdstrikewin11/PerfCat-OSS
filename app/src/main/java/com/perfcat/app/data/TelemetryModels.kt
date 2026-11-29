@@ -58,7 +58,7 @@ data class BypassStatus(
 data class LiveTelemetry(
     val timestampMs: Long = System.currentTimeMillis(),
     val rootGranted: Boolean = false,
-    val privilegeMode: PrivilegeMode = PrivilegeMode.NONE,
+    val privilegeMode: PrivilegeMode = PrivilegeMode.BASIC,
     val gpuVendor: String = "unknown",
     val nativeEngineActive: Boolean = false,
     val socName: String = "MT6897 (4+3+1)",

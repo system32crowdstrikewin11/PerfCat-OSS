@@ -8,6 +8,7 @@ import android.os.BatteryManager
 import android.os.SystemClock
 import android.view.Display
 import com.perfcat.app.root.BypassController
+import com.perfcat.app.root.ChoreographerFpsMonitor
 import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.FpsTracker
 import com.perfcat.app.root.MtkHardware
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 class TelemetryRepository(
     private val context: Context,
@@ -70,7 +72,7 @@ class TelemetryRepository(
         val statusText: String
     )
 
-    /** Non-root Android BatteryManager fallback (used in Shizuku mode or when sysfs battery nodes are SELinux-blocked). */
+    /** Standard non-root Android BatteryManager telemetry (works in Basic Mode & as Shizuku fallback). */
     private fun readAndroidBatteryFallback(): AndroidBatFallback {
         return try {
             val bm = context.getSystemService(BatteryManager::class.java)
@@ -79,11 +81,20 @@ class TelemetryRepository(
             val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
             val pct = if (lvl >= 0) (lvl * 100) / scale else (bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: 0)
             val voltMv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
-            val voltV = if (voltMv > 1000) voltMv / 1000f else voltMv.toFloat()
+            val voltV = when {
+                voltMv > 20_000 -> voltMv / 1_000_000f
+                voltMv > 100 -> voltMv / 1000f
+                else -> voltMv.toFloat()
+            }
             val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
             val tempC = tempTenths / 10f
-            val rawCur = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: 0
-            val curMa = if (kotlin.math.abs(rawCur) > 20_000) rawCur / 1000 else rawCur
+            var rawCur = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
+            if (rawCur == Int.MIN_VALUE || rawCur == 0) {
+                rawCur = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) ?: 0
+            }
+            val curMa = if (rawCur == Int.MIN_VALUE) 0
+            else if (abs(rawCur) >= 10_000) rawCur / 1000
+            else rawCur
             val plugged = (intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
             val stCode = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN) ?: BatteryManager.BATTERY_STATUS_UNKNOWN
             val stTxt = when (stCode) {
@@ -114,6 +125,7 @@ class TelemetryRepository(
             pollJob?.cancel(); pollJob = null
             procJob?.cancel(); procJob = null
             fpsJob?.cancel(); fpsJob = null
+            ChoreographerFpsMonitor.stop()
             FpsTracker.stopTracking()
         }
     }
@@ -122,19 +134,30 @@ class TelemetryRepository(
         scope.launch { runTelemetryTick() }
     }
 
+    private fun publishFpsImmediately(sample: FpsTracker.FpsSample) {
+        latestFpsSample = sample
+        val cur = _telemetry.value
+        _telemetry.value = cur.copy(
+            timestampMs = System.currentTimeMillis(),
+            foregroundPackage = sample.foregroundPackage,
+            fps = sample.fps,
+            graphicsApi = sample.graphicsApi,
+            renderResolution = sample.renderResolution,
+            recentFrameTimesMs = sample.frameTimesMs,
+            maxFrameTimeMs = sample.maxFrameTimeMs
+        )
+    }
+
     private fun startPolling() {
         pollJob = scope.launch {
             while (isActive) {
-                val intervalMs = when {
-                    NativeBridge.isUsingNative() && prefs.precisionMonitor -> 250L
-                    NativeBridge.isUsingNative() -> 500L
-                    prefs.precisionMonitor -> 500L
-                    else -> 800L
-                }
+                // Clean synchronized 1.0s (1 Hz) telemetry cadence matching reference FPS stability
+                // (or 500ms / 2 Hz when Precision Monitor is toggled on).
+                val intervalMs = if (prefs.precisionMonitor) 500L else 1000L
                 val startNs = System.nanoTime()
                 runTelemetryTick()
                 val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-                delay((intervalMs - elapsedMs).coerceAtLeast(100L))
+                delay((intervalMs - elapsedMs).coerceAtLeast(80L))
             }
         }
     }
@@ -153,6 +176,9 @@ class TelemetryRepository(
                                 latestThreads = FpsTracker.readForegroundThreads(pkg, 6)
                             }
                         }
+                    } else if (latestProcs.isNotEmpty() || latestThreads.isNotEmpty()) {
+                        latestProcs = emptyList()
+                        latestThreads = emptyList()
                     }
                 } catch (_: Exception) {}
                 delay(1800L)
@@ -162,27 +188,70 @@ class TelemetryRepository(
 
     private fun startFpsPolling() {
         fpsJob = scope.launch {
-            var wasTracking = false
+            var wasSfTracking = false
+            var wasChoreoTracking = false
             while (isActive) {
                 val needFps = includeFps || recorder.isRecording.value ||
                     prefs.overlayClassical || prefs.overlayAfterburner || prefs.overlayMini || prefs.overlayFpsPill
-                if (needFps && RootShell.hasPrivilegedAccess()) {
-                    wasTracking = true
+                val mode = RootShell.activeMode()
+
+                if (needFps && mode != PrivilegeMode.BASIC) {
+                    // Privileged real-time SurfaceFlinger FPS (Root or Shizuku)
+                    if (wasChoreoTracking) {
+                        wasChoreoTracking = false
+                        ChoreographerFpsMonitor.stop()
+                    }
+                    wasSfTracking = true
+                    val t0 = System.nanoTime()
                     try {
                         val maxHz = readLiveDisplayRefreshRateHz()
-                        latestFpsSample = FpsTracker.sampleFps(
+                        val sample = FpsTracker.sampleFps(
                             forceTimeStats = prefs.forceFpsTimeStats,
                             maxDisplayHz = maxHz
                         )
+                        publishFpsImmediately(sample)
                     } catch (_: Exception) {}
-                    delay(800L)
+                    val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+                    // Synchronized 1.0s (1 Hz) accurate cadence (or 500ms in Precision Mode)
+                    val targetMs = if (prefs.precisionMonitor) 500L else 1000L
+                    delay((targetMs - elapsedMs).coerceAtLeast(100L))
+                } else if (needFps && mode == PrivilegeMode.BASIC) {
+                    // Zero-root / zero-Shizuku real-time Choreographer FPS (Basic Mode!)
+                    if (wasSfTracking) {
+                        wasSfTracking = false
+                        FpsTracker.stopTracking()
+                    }
+                    val maxHz = readLiveDisplayRefreshRateHz()
+                    if (!wasChoreoTracking) {
+                        wasChoreoTracking = true
+                        ChoreographerFpsMonitor.start(maxHz) { fps, ftMs ->
+                            publishFpsImmediately(
+                                FpsTracker.FpsSample(
+                                    foregroundPackage = "display.vsync",
+                                    fps = fps,
+                                    graphicsApi = "",
+                                    renderResolution = "",
+                                    frameTimesMs = if (ftMs > 0f) listOf(ftMs) else emptyList(),
+                                    maxFrameTimeMs = ftMs
+                                )
+                            )
+                        }
+                    } else {
+                        ChoreographerFpsMonitor.updateMaxHz(maxHz)
+                    }
+                    delay(1000L)
                 } else {
-                    if (wasTracking) {
-                        wasTracking = false
+                    if (wasSfTracking) {
+                        wasSfTracking = false
                         FpsTracker.stopTracking()
                         latestFpsSample = FpsTracker.FpsSample("", 0f, "", "", emptyList(), 0f)
                     }
-                    delay(1000L)
+                    if (wasChoreoTracking) {
+                        wasChoreoTracking = false
+                        ChoreographerFpsMonitor.stop()
+                        latestFpsSample = FpsTracker.FpsSample("", 0f, "", "", emptyList(), 0f)
+                    }
+                    delay(800L)
                 }
             }
         }
@@ -192,26 +261,16 @@ class TelemetryRepository(
         val startNs = System.nanoTime()
         try {
             val mode = RootShell.activeMode()
-            if (mode == PrivilegeMode.NONE) {
-                val fb = readAndroidBatteryFallback()
-                _telemetry.value = _telemetry.value.copy(
-                    rootGranted = false,
-                    privilegeMode = PrivilegeMode.NONE,
-                    batteryPercent = fb.pct,
-                    batteryVoltageV = fb.voltV,
-                    batteryCurrentMa = fb.curMa,
-                    powerWatts = fb.voltV * (fb.curMa / 1000f),
-                    uptimeSeconds = SystemClock.elapsedRealtime() / 1000L,
-                    thermals = _telemetry.value.thermals.copy(batteryC = fb.tempC)
-                )
-                return
+            val raw = if (mode == PrivilegeMode.BASIC) {
+                MtkHardware.readBasicTelemetry(context)
+            } else {
+                MtkHardware.readBatchedTelemetry()
             }
 
-            val raw = MtkHardware.readBatchedTelemetry()
-
-            // Fall back to Android BatteryManager if sysfs battery nodes are SELinux-blocked in Shizuku mode
-            val needBatFallback = raw.batCap <= 0 || raw.batVoltV <= 0.1f || raw.thermals.batteryC <= 0.1f
-            val androidBat = if (needBatFallback || mode == PrivilegeMode.SHIZUKU) readAndroidBatteryFallback() else null
+            // Use Android BatteryManager in Basic Mode, Shizuku Mode, or whenever sysfs battery nodes are missing
+            val needBatFallback = mode != PrivilegeMode.ROOT ||
+                raw.batCap <= 0 || raw.batVoltV <= 0.1f || raw.thermals.batteryC <= 0.1f
+            val androidBat = if (needBatFallback) readAndroidBatteryFallback() else null
 
             val batPct = if (raw.batCap > 0) raw.batCap else (androidBat?.pct ?: 0)
             val batVolt = if (raw.batVoltV > 0.1f) raw.batVoltV else (androidBat?.voltV ?: 0f)
@@ -270,7 +329,7 @@ class TelemetryRepository(
             val latencyMs = (System.nanoTime() - startNs) / 1_000_000L
             val snap = LiveTelemetry(
                 timestampMs = System.currentTimeMillis(),
-                rootGranted = true,
+                rootGranted = mode != PrivilegeMode.BASIC,
                 privilegeMode = mode,
                 gpuVendor = raw.gpuVendor,
                 nativeEngineActive = NativeBridge.isUsingNative(),

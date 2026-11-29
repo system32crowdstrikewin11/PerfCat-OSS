@@ -61,44 +61,46 @@ fun OverviewScreen(isVisible: Boolean = true) {
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (s.privilegeMode == PrivilegeMode.NONE) {
+        if (s.privilegeMode == PrivilegeMode.BASIC) {
             item(key = "priv_banner") {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        Text(text = "Connect Shizuku or Root", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = amber)
+                        Text(text = "Basic Mode (No Root / No Shizuku)", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = amber)
                         Spacer(modifier = Modifier.height(4.dp))
                         val desc = when {
                             shizuku.binderAlive && !shizuku.permissionGranted ->
-                                "Shizuku is running! Tap below to grant Shizuku permission for non-root FPS, Overlays, Process Manager & App Tools."
+                                "Showing live RAM, Battery, CPU clocks & Choreographer FPS. Shizuku is running — tap Authorize to unlock SurfaceFlinger game FPS & App Tools."
                             shizuku.binderAlive && shizuku.permissionGranted ->
-                                "Shizuku authorized — binding service..."
+                                "Basic telemetry active · Shizuku authorized, binding service..."
                             else ->
-                                "Start Shizuku via Wireless Debugging (for non-root FPS & tools) or grant Root (su) for full hardware tuning."
+                                "Live RAM, Battery, CPU clocks & Choreographer FPS overlays work without root or Shizuku. Connect Shizuku or Root anytime for game FPS, processes & tuning."
                         }
-                        Text(text = desc, fontSize = 12.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            PillButton(
-                                text = if (shizuku.binderAlive) "Authorize Shizuku" else "Retry Shizuku",
-                                active = true,
-                                accentColor = sky,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                ShizukuBridge.refreshState()
-                                if (ShizukuBridge.isBinderAlive()) {
-                                    ShizukuBridge.requestPermission()
-                                    ShizukuBridge.bindIfNeeded()
-                                } else {
-                                    Toast.makeText(context, "Start Shizuku app first, then tap again", Toast.LENGTH_LONG).show()
+                        Text(text = desc, fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        if (PerfCatApp.instance.prefs.preferredMode != "basic") {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                PillButton(
+                                    text = if (shizuku.binderAlive) "Authorize Shizuku" else "Connect Shizuku",
+                                    active = true,
+                                    accentColor = sky,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    ShizukuBridge.refreshState()
+                                    if (ShizukuBridge.isBinderAlive()) {
+                                        ShizukuBridge.requestPermission()
+                                        ShizukuBridge.bindIfNeeded()
+                                    } else {
+                                        Toast.makeText(context, "Start Shizuku app first, then tap again", Toast.LENGTH_LONG).show()
+                                    }
                                 }
-                            }
-                            PillButton(text = "Retry Root", modifier = Modifier.weight(1f)) {
-                                scope.launch(Dispatchers.IO) {
-                                    RootShell.invalidatePrivilegeCache()
-                                    val m = RootShell.activeMode()
-                                    PerfCatApp.instance.repository.triggerImmediateRefresh()
-                                    withContext(Dispatchers.Main) {
-                                        Toast.makeText(context, "Active mode: $m", Toast.LENGTH_SHORT).show()
+                                PillButton(text = "Retry Root", modifier = Modifier.weight(1f)) {
+                                    scope.launch(Dispatchers.IO) {
+                                        RootShell.invalidatePrivilegeCache()
+                                        val m = RootShell.activeMode()
+                                        PerfCatApp.instance.repository.triggerImmediateRefresh()
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(context, "Active mode: $m", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 }
                             }
@@ -169,8 +171,11 @@ fun OverviewScreen(isVisible: Boolean = true) {
                 Column(modifier = Modifier.fillMaxWidth().padding(14.dp)) {
                     Row(modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.weight(1.08f)) {
-                            if (s.privilegeMode == PrivilegeMode.NONE) {
-                                Text(text = "Waiting for Shizuku/Root...", fontSize = 11.5.sp, color = amber)
+                            if (s.privilegeMode == PrivilegeMode.BASIC) {
+                                Text(text = "Basic Mode", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = amber)
+                                Text(text = "Live CPU clocks & RAM", fontSize = 10.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                Text(text = "Choreographer FPS ready", fontSize = 10.5.sp, color = sky)
+                                Text(text = "Processes need Shizuku/Root", fontSize = 10.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             } else if (s.topProcesses.isEmpty()) {
                                 Text(text = "Sampling processes...", fontSize = 11.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             } else {
@@ -253,7 +258,7 @@ fun OverviewScreen(isVisible: Boolean = true) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
                             PerfCatIcon(PcIcon.ANDROID, sky, size = 15.dp)
                             Text(text = "SDK ${Build.VERSION.SDK_INT}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                            val prefix = if (s.privilegeMode == PrivilegeMode.SHIZUKU) "SHZ·" else if (s.nativeEngineActive) "C·" else ""
+                            val prefix = when { s.privilegeMode == PrivilegeMode.BASIC -> "BSC·"; s.privilegeMode == PrivilegeMode.SHIZUKU -> "SHZ·"; s.nativeEngineActive -> "C·"; else -> "" }
                             Text(text = "$prefix${s.pollLatencyMs}ms", fontSize = 10.sp, color = if (s.pollLatencyMs < 50) green else amber)
                         }
                         val h = s.uptimeSeconds / 3600

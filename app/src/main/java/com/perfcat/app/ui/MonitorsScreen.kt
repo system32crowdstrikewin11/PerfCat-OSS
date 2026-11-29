@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.perfcat.app.PerfCatApp
 import com.perfcat.app.root.FpsTracker
+import com.perfcat.app.root.PrivilegeMode
 import com.perfcat.app.root.RootShell
 import com.perfcat.app.service.OverlayService
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +56,8 @@ fun MonitorsScreen(onBack: () -> Unit) {
     val prefs = PerfCatApp.instance.prefs
     val scope = rememberCoroutineScope()
     val isRecording by PerfCatApp.instance.recorder.isRecording.collectAsState()
+    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
+    val isBasic = live.privilegeMode == PrivilegeMode.BASIC
 
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var classical by remember { mutableStateOf(prefs.overlayClassical) }
@@ -110,8 +113,10 @@ fun MonitorsScreen(onBack: () -> Unit) {
                             Text(text = "Grant Display Over Other Apps (or tap Auto-Grant via Root/Shizuku) so PerfCat can draw floating monitors.", fontSize = 12.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             Spacer(modifier = Modifier.height(10.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PillButton(text = "Auto-Grant (Root/Shizuku)", active = true, modifier = Modifier.weight(1f)) { ensureOverlayAndSync(true) }
-                                PillButton(text = "Open Settings", modifier = Modifier.weight(1f)) {
+                                if (!isBasic) {
+                                    PillButton(text = "Auto-Grant (Root/Shizuku)", active = true, modifier = Modifier.weight(1f)) { ensureOverlayAndSync(true) }
+                                }
+                                PillButton(text = "Open Overlay Settings", active = isBasic, modifier = Modifier.weight(1f)) {
                                     context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
                                 }
                             }
@@ -120,6 +125,20 @@ fun MonitorsScreen(onBack: () -> Unit) {
                 }
             }
 
+            if (isBasic) {
+                item(key = "basic_mon_note") {
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(text = "Basic Mode Active (Choreographer FPS)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF38BDF8))
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = "MSI Afterburner OSD, Classical, Mini, Temperature & FPS Recorder Pill all work without root or Shizuku using Android Choreographer + Battery/RAM/CPU sensors. Process & Thread monitors require Shizuku or Root.",
+                                fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            )
+                        }
+                    }
+                }
+            }
             item(key = "monitors_list") {
                 SmallTitle(text = "Floating Hover Windows (Drag anywhere · Tap Classical to expand)")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {

@@ -31,7 +31,7 @@ object NativeBridge {
     fun isUsingNative(): Boolean = when (RootShell.activeMode()) {
         PrivilegeMode.ROOT -> activeRoot && process?.isAlive == true
         PrivilegeMode.SHIZUKU -> activeShizuku && ShizukuBridge.isConnected()
-        PrivilegeMode.NONE -> false
+        PrivilegeMode.BASIC -> false
     }
 
     fun resetForModeSwitch() {
@@ -123,7 +123,7 @@ object NativeBridge {
                 activeShizuku = out != null
                 out
             }
-            PrivilegeMode.NONE -> null
+            PrivilegeMode.BASIC -> null
         }
     }
 

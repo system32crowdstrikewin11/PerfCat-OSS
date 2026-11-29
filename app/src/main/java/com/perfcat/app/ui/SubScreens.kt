@@ -115,7 +115,7 @@ fun MemoryStorageScreen(onBack: () -> Unit) {
             Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(text = "Disabled in Shizuku Mode", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFEAB308))
+                        Text(text = if (live.privilegeMode == PrivilegeMode.BASIC) "Disabled in Basic Mode" else "Disabled in Shizuku Mode", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFEAB308))
                         Text(text = "ZRAM resizing, swappiness, page cache dropping, and DDR/UFS devfreq locks require Root (su) access.", fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                     }
                 }
@@ -692,6 +692,17 @@ fun ProcessManagerScreen(onBack: () -> Unit) {
 
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
         SubScreenHeader(title = "ProcessManager", onBack = onBack)
+        if (snap.privilegeMode == PrivilegeMode.BASIC) {
+            Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(text = "Requires Shizuku or Root", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFEAB308))
+                        Text(text = "Android blocks reading other apps' /proc/<pid> process statistics without Shizuku (ADB shell) or Root access.", fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                }
+            }
+            return@Column
+        }
 
         Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp)) {
@@ -806,6 +817,7 @@ private data class UserAppRow(val label: String, val pkg: String, val enabled: B
 fun AppToolsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
     var reloadKey by remember { mutableIntStateOf(0) }
     var apps by remember { mutableStateOf<List<UserAppRow>>(emptyList()) }
 
@@ -821,6 +833,17 @@ fun AppToolsScreen(onBack: () -> Unit) {
 
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
         SubScreenHeader(title = "Refresh & App Freezer", onBack = onBack)
+        if (live.privilegeMode == PrivilegeMode.BASIC) {
+            Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(text = "Requires Shizuku or Root", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFEAB308))
+                        Text(text = "Global refresh rate overrides (settings put) and freezing apps (pm disable-user) require Shizuku or Root privileges.", fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                }
+            }
+            return@Column
+        }
         LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 28.dp)) {
             item(key = "refresh") {
                 SmallTitle(text = "Global Refresh Rate")
@@ -895,10 +918,11 @@ fun SettingsScreen(onBack: () -> Unit) {
     }
 
     if (showModeDialog) {
-        val modeKeys = listOf("auto", "shizuku", "root")
+        val modeKeys = listOf("auto", "basic", "shizuku", "root")
         val modeLabels = listOf(
-            "Auto (Root → Shizuku fallback)",
-            "Shizuku Mode (Non-Root · FPS & Tools)",
+            "Auto (Root → Shizuku → Basic)",
+            "Basic Mode (No Root / No Shizuku)",
+            "Shizuku Mode (Non-Root · Full FPS & Tools)",
             "Root Mode (Full Hardware Control)"
         )
         MiuixChoiceDialog(
@@ -937,6 +961,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 SmallTitle(text = "Access Mode & Shizuku (Non-Root)")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     val modeDisplay = when (prefMode) {
+                        "basic" -> "Basic"
                         "shizuku" -> "Shizuku"
                         "root" -> "Root"
                         else -> "Auto (${live.privilegeMode})"
@@ -944,10 +969,12 @@ fun SettingsScreen(onBack: () -> Unit) {
                     MiuixValueRow(
                         title = "Privilege Mode",
                         value = modeDisplay,
-                        summary = if (live.privilegeMode == PrivilegeMode.SHIZUKU) "Shizuku active: FPS, Overlays & App Tools enabled; Root/Bypass disabled"
-                        else if (DeviceCaps.canUseDuchampFeatures()) "Root + duchamp: All hardware & Bypass features unlocked"
-                        else if (live.privilegeMode == PrivilegeMode.ROOT) "Root active (${DeviceCaps.deviceCodename}): Generic tuning & tools unlocked"
-                        else "Grant Root or start Shizuku to enable telemetry"
+                        summary = when {
+                            live.privilegeMode == PrivilegeMode.BASIC -> "Basic Mode: No root/Shizuku needed · Live RAM, Battery, CPU clocks & Choreographer FPS"
+                            live.privilegeMode == PrivilegeMode.SHIZUKU -> "Shizuku active: Real-time SurfaceFlinger FPS, Overlays & App Tools; Root/Bypass disabled"
+                            DeviceCaps.canUseDuchampFeatures() -> "Root + duchamp: All hardware & Bypass features unlocked"
+                            else -> "Root active (${DeviceCaps.deviceCodename}): Generic tuning & tools unlocked"
+                        }
                     ) { showModeDialog = true }
 
                     val shzLabel = when {
@@ -1019,7 +1046,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 SmallTitle(text = "Monitor & FPS Engine")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     MiuixSwitchRow("Force SurfaceFlinger TimeStats", "Use compositor TimeStats directly instead of Layer Latency (with auto-fallback)", forceTimeStats) { forceTimeStats = it; prefs.forceFpsTimeStats = it }
-                    MiuixSwitchRow("Precision monitor (250ms / 4Hz)", "Doubles live C-engine telemetry refresh from 500ms to 250ms", precision) { precision = it; prefs.precisionMonitor = it }
+                    MiuixSwitchRow("Precision monitor (500ms / 2Hz)", "Doubles synchronized telemetry & FPS refresh from 1.0s to 500ms", precision) { precision = it; prefs.precisionMonitor = it }
                     MiuixSwitchRow("Keep monitor on", "Keep floating overlays active across standby", keepOn) { keepOn = it; prefs.keepMonitorOn = it }
                     MiuixSwitchRow("Frametime on FPS pill", "Show live peak frametime (ms) alongside FPS while recording", frametimePill) { frametimePill = it; prefs.showFrametimeOnRecord = it }
                     MiuixSwitchRow("Apply Tuner on Boot", "Restore saved cluster clocks & GPU profile after reboot", bootApply) { bootApply = it; prefs.applyOnBoot = it }
@@ -1045,7 +1072,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v6.2.2 Root + Shizuku + RTSS", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
+                    MiuixValueRow("PerfCat", "v6.3.2 Synced 1Hz + Basic/Shizuku/Root + RTSS", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 SmallTitle(text = "Credits")

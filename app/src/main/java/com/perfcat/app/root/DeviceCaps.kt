@@ -3,7 +3,7 @@ package com.perfcat.app.root
 import android.os.Build
 
 enum class PrivilegeMode {
-    NONE,
+    BASIC,
     SHIZUKU,
     ROOT
 }
@@ -27,15 +27,26 @@ object DeviceCaps {
     val deviceCodename: String
         get() = Build.DEVICE.ifBlank { Build.MODEL }
 
+    /** API 24-safe SoC model reader (Build.SOC_MODEL requires API 31+). */
+    fun safeBuildSocModel(): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Build.SOC_MODEL.orEmpty().takeUnless { it.equals("unknown", ignoreCase = true) }.orEmpty()
+        } else {
+            ""
+        }
+    }
+
     fun activeMode(): PrivilegeMode = RootShell.activeMode()
 
     fun isRootMode(): Boolean = activeMode() == PrivilegeMode.ROOT
 
     fun isShizukuMode(): Boolean = activeMode() == PrivilegeMode.SHIZUKU
 
-    fun hasAnyPrivilege(): Boolean = activeMode() != PrivilegeMode.NONE
+    fun isBasicMode(): Boolean = activeMode() == PrivilegeMode.BASIC
 
-    /** Full root tuning (CPU/GPU/ZRAM/UFS/Cpusets/Hotplug). Disabled in Shizuku mode. */
+    fun hasAnyPrivilege(): Boolean = activeMode() != PrivilegeMode.BASIC
+
+    /** Full root tuning (CPU/GPU/ZRAM/UFS/Cpusets/Hotplug). Disabled in Shizuku & Basic modes. */
     fun canUseRootTuning(): Boolean = isRootMode()
 
     /**
@@ -45,6 +56,6 @@ object DeviceCaps {
      */
     fun canUseDuchampFeatures(): Boolean = isRootMode() && isDuchamp
 
-    /** Non-root Shizuku & Root tools: FPS meter/recorder, Overlays, Overview, Process Mgr, Refresh Rate, App Freezer. */
+    /** Privileged shell tools (SurfaceFlinger FPS, Process Manager, Refresh Rate, App Freezer). */
     fun canUseShellTools(): Boolean = hasAnyPrivilege()
 }

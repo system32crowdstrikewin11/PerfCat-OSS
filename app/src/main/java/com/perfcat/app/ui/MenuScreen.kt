@@ -42,21 +42,43 @@ fun MenuScreen(
 ) {
     val live by PerfCatApp.instance.repository.telemetry.collectAsState()
     val isRoot = live.privilegeMode == PrivilegeMode.ROOT
+    val isBasic = live.privilegeMode == PrivilegeMode.BASIC
+    val hasPriv = !isBasic
     val duchampUnlocked = isRoot && DeviceCaps.isDuchamp
 
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item {
-            SmallTitle(text = "Overlays & FPS Tools (Root & Shizuku)")
+            SmallTitle(text = if (isBasic) "Overlays & FPS (Basic Mode Active)" else "Overlays & FPS Tools (Root & Shizuku)")
             MenuTileRow(
-                left = MenuTile(PcIcon.OVERLAY, Color(0xFFEA580C), "Monitors", "7 live floating overlays", enabled = true) { onOpenSub(SubScreen.Monitors) },
-                right = MenuTile(PcIcon.CHART, Color(0xFFF59E0B), "FPS Stats", "Recorded charts & CSV", enabled = true) { onOpenSub(SubScreen.Sessions) }
+                left = MenuTile(
+                    PcIcon.OVERLAY, Color(0xFFEA580C), "Monitors",
+                    if (isBasic) "RTSS, Classical, FPS & Temp" else "7 live floating overlays",
+                    enabled = true
+                ) { onOpenSub(SubScreen.Monitors) },
+                right = MenuTile(
+                    PcIcon.CHART, Color(0xFFF59E0B), "FPS Stats",
+                    if (isBasic) "Choreographer logs & CSV" else "Recorded charts & CSV",
+                    enabled = true
+                ) { onOpenSub(SubScreen.Sessions) }
             )
         }
         item {
-            SmallTitle(text = "System & App Tools (Root & Shizuku)")
+            SmallTitle(text = if (hasPriv) "System & App Tools (Root & Shizuku)" else "System & App Tools (Needs Shizuku / Root)")
             MenuTileRow(
-                left = MenuTile(PcIcon.PROCESS, Color(0xFFA855F7), "Process Mgr", if (isRoot) "Search, sort & kill" else "Search & force-stop", enabled = true) { onOpenSub(SubScreen.ProcessManager) },
-                right = MenuTile(PcIcon.SNOWFLAKE, Color(0xFF38BDF8), "Refresh & Apps", "60/90/120Hz & freezer", enabled = true) { onOpenSub(SubScreen.AppTools) }
+                left = MenuTile(
+                    PcIcon.PROCESS, Color(0xFFA855F7), "Process Mgr",
+                    when {
+                        isRoot -> "Search, sort & kill"
+                        hasPriv -> "Search & force-stop"
+                        else -> "Needs Shizuku or Root"
+                    },
+                    enabled = hasPriv
+                ) { onOpenSub(SubScreen.ProcessManager) },
+                right = MenuTile(
+                    PcIcon.SNOWFLAKE, Color(0xFF38BDF8), "Refresh & Apps",
+                    if (hasPriv) "60/90/120Hz & freezer" else "Needs Shizuku or Root",
+                    enabled = hasPriv
+                ) { onOpenSub(SubScreen.AppTools) }
             )
         }
         item {
@@ -66,14 +88,22 @@ fun MenuScreen(
                     PcIcon.CHIP,
                     Color(0xFF3B82F6),
                     "CPU & GPU",
-                    if (isRoot) "Clocks, governors & cores" else "Disabled in Shizuku",
+                    when {
+                        isRoot -> "Clocks, governors & cores"
+                        isBasic -> "Disabled in Basic Mode"
+                        else -> "Disabled in Shizuku"
+                    },
                     enabled = isRoot
                 ) { onSwitchTab(2) },
                 right = MenuTile(
                     PcIcon.MEMORY,
                     Color(0xFF06B6D4),
                     "SWAP / DDR",
-                    if (isRoot) "ZRAM & subsystem DVFS" else "Disabled in Shizuku",
+                    when {
+                        isRoot -> "ZRAM & subsystem DVFS"
+                        isBasic -> "Disabled in Basic Mode"
+                        else -> "Disabled in Shizuku"
+                    },
                     enabled = isRoot
                 ) { onOpenSub(SubScreen.MemoryStorage) }
             )
@@ -87,6 +117,7 @@ fun MenuScreen(
                     "Bypass Power",
                     when {
                         duchampUnlocked -> "Duchamp bypass & daemon"
+                        isBasic -> "Live battery (Basic)"
                         !isRoot -> "Disabled in Shizuku"
                         else -> "Duchamp + Root only"
                     },

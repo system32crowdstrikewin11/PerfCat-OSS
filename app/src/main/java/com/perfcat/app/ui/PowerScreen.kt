@@ -86,11 +86,14 @@ fun PowerScreen(isVisible: Boolean = true) {
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val title = when {
+                            s.privilegeMode == PrivilegeMode.BASIC -> "Basic Mode · Live Battery Monitor"
                             s.privilegeMode == PrivilegeMode.SHIZUKU -> "Bypass Charging Disabled in Shizuku Mode"
                             !DeviceCaps.isDuchamp -> "Duchamp-Exclusive Features Locked"
                             else -> "Root Access Required"
                         }
                         val body = when {
+                            s.privilegeMode == PrivilegeMode.BASIC ->
+                                "Running without root or Shizuku. Live battery level, voltage, temperature, current & wattage are shown below. Bypass Charging and hardware power controls require Root on duchamp."
                             s.privilegeMode == PrivilegeMode.SHIZUKU ->
                                 "Bypass Charging, tmpfs spoofing, Charging Limits, FCC watt tiers, and the Background Bypass Daemon require Root access on POCO X6 Pro (duchamp) and are disabled in Shizuku mode."
                             !DeviceCaps.isDuchamp ->

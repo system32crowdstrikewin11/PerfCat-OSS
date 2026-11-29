@@ -1,6 +1,9 @@
 package com.perfcat.app.root
 
+import android.app.ActivityManager
+import android.content.Context
 import android.opengl.EGL14
+import java.io.File
 import android.opengl.EGLConfig
 import android.opengl.GLES20
 import android.os.Build
@@ -78,7 +81,7 @@ object MtkHardware {
         private set
     @Volatile var gpufreqStatusPath: String? = null
         private set
-    @Volatile var socModelName: String = Build.SOC_MODEL.ifBlank { Build.HARDWARE.uppercase() }
+    @Volatile var socModelName: String = DeviceCaps.safeBuildSocModel().ifBlank { Build.HARDWARE.uppercase() }
         private set
 
     @Volatile var tzCpuPath: String? = null
@@ -116,6 +119,9 @@ object MtkHardware {
 
     fun resetProbe() {
         initialized = false
+        basicProbed = false
+        lastCpuInfoMs = 0L
+        lastThermSvcMs = 0L
     }
 
     fun initIfNeeded() {
@@ -125,13 +131,27 @@ object MtkHardware {
         glExecutor.execute { probeGlInfo() }
     }
 
+    private fun readPropUnprivileged(prop: String): String {
+        return try {
+            val p = Runtime.getRuntime().exec(arrayOf("getprop", prop))
+            val line = p.inputStream.bufferedReader().use { it.readLine()?.trim().orEmpty() }
+            p.waitFor()
+            line
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     private fun detectSocDisplayName() {
-        val rawSoc = Build.SOC_MODEL.ifBlank {
-            RootShell.exec("getprop ro.soc.model 2>/dev/null").trim()
+        val rawSoc = DeviceCaps.safeBuildSocModel().ifBlank {
+            if (RootShell.hasPrivilegedAccess()) RootShell.exec("getprop ro.soc.model 2>/dev/null").trim()
+            else readPropUnprivileged("ro.soc.model")
         }.ifBlank {
-            RootShell.exec("getprop ro.hardware.chipname 2>/dev/null").trim()
+            if (RootShell.hasPrivilegedAccess()) RootShell.exec("getprop ro.hardware.chipname 2>/dev/null").trim()
+            else readPropUnprivileged("ro.hardware.chipname")
         }.ifBlank {
-            RootShell.exec("getprop ro.board.platform 2>/dev/null").trim()
+            if (RootShell.hasPrivilegedAccess()) RootShell.exec("getprop ro.board.platform 2>/dev/null").trim()
+            else readPropUnprivileged("ro.board.platform")
         }.ifBlank { Build.HARDWARE }
 
         val up = rawSoc.uppercase()
@@ -339,15 +359,233 @@ object MtkHardware {
         return cachedThermSvc
     }
 
-    /** Fallback for Shizuku / SELinux-hardened Qualcomm & Exynos builds where /proc/stat is blocked. */
+    @Volatile private var lastCpuInfoMs = 0L
+    @Volatile private var cachedCpuInfoPct = 0
+
+    /** Rate-limited (every 2.5s) fallback for Shizuku / SELinux-hardened builds where /proc/stat is blocked. */
     private fun readCpuLoadFallbackViaDumpsys(): Int {
+        val now = System.currentTimeMillis()
+        if (now - lastCpuInfoMs < 2500L) return cachedCpuInfoPct
+        lastCpuInfoMs = now
         val out = RootShell.exec("dumpsys cpuinfo 2>/dev/null | grep -E 'TOTAL:' | tail -n 1")
         val m = CPUINFO_TOTAL_RE.find(out)
         val totalPct = m?.groupValues?.getOrNull(1)?.toFloatOrNull()
         if (totalPct != null) {
-            return (totalPct / cpuCoreCount.coerceAtLeast(1)).toInt().coerceIn(0, 100)
+            cachedCpuInfoPct = (totalPct / cpuCoreCount.coerceAtLeast(1)).toInt().coerceIn(0, 100)
         }
-        return 0
+        return cachedCpuInfoPct
+    }
+
+    @Volatile private var basicProbed = false
+    private val basicPrevTot = LongArray(13)
+    private val basicPrevIdle = LongArray(13)
+
+    private fun readFileDirect(path: String?): String {
+        if (path.isNullOrBlank()) return ""
+        return try {
+            val f = File(path)
+            if (f.exists() && f.canRead()) f.readText().trim() else ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun probeBasicPathsIfNeeded() {
+        if (basicProbed) return
+        basicProbed = true
+        var cnt = 0
+        for (i in 0 until 12) {
+            if (File("/sys/devices/system/cpu/cpu$i").isDirectory) cnt = i + 1
+        }
+        cpuCoreCount = if (cnt in 1..12) cnt else Runtime.getRuntime().availableProcessors().coerceIn(1, 12)
+        detectSocDisplayName()
+        glExecutor.execute { probeGlInfo() }
+
+        // Probe directly readable GPU clock & load nodes (zero root / zero Shizuku)
+        gpuCurPath = listOf(
+            "$KGSL_DIR/gpuclk",
+            "$KGSL_DIR/clock_mhz",
+            "$KGSL_DIR/devfreq/cur_freq",
+            "$EXYNOS_GPU_DIR/gpu_clock",
+            "/sys/devices/platform/soc/13000000.mali/devfreq/13000000.mali/cur_freq",
+            "/sys/class/devfreq/13000000.mali/cur_freq"
+        ).firstOrNull { readFileDirect(it).isNotEmpty() }
+
+        gpuLoadPath = listOf(
+            GED_UTILIZATION,
+            GED_GPU_LOADING,
+            "$KGSL_DIR/gpu_busy_percentage",
+            "$KGSL_DIR/devfreq/gpu_load",
+            "$KGSL_DIR/gpubusy",
+            "$EXYNOS_GPU_DIR/gpu_busy",
+            "/sys/class/misc/mali0/device/utilization"
+        ).firstOrNull { readFileDirect(it).isNotEmpty() }
+
+        // Probe directly readable thermal zones without root/Shizuku
+        try {
+            val tzDir = File("/sys/class/thermal")
+            val zones = tzDir.listFiles { f -> f.name.startsWith("thermal_zone") } ?: emptyArray()
+            val tzMap = mutableListOf<Pair<String, String>>()
+            for (z in zones) {
+                val t = readFileDirect(File(z, "type").absolutePath).lowercase()
+                val tp = File(z, "temp").absolutePath
+                if (t.isNotEmpty() && readFileDirect(tp).isNotEmpty()) {
+                    tzMap.add(tp to t)
+                }
+            }
+            tzCpuPath = tzMap.firstOrNull { (_, t) ->
+                t.contains("cpu_big") || t.contains("prime") || t == "cpu-0" || t == "big" ||
+                    t.contains("cpuss-0") || t.contains("cpu-0-0") || t.contains("mtktscpu")
+            }?.first ?: tzMap.firstOrNull { (_, t) ->
+                (t.contains("cpu") || t == "mid" || t == "little") && !t.contains("step")
+            }?.first
+            tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t == "g3d") && !t.contains("step") }?.first
+            tzDdrPath = tzMap.firstOrNull { (_, t) -> t.contains("ddr") || t.contains("dram") }?.first
+            tzSocPath = tzMap.firstOrNull { (_, t) ->
+                t.contains("soc_max") || t.contains("soc_thermal") || t.contains("ap_ntc") ||
+                    t.contains("tsallts") || t.contains("xo-therm") || t.contains("skin")
+            }?.first ?: tzCpuPath
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Pure zero-root, zero-Shizuku real-time Basic Mode telemetry reader (~1–4 ms, zero shell forks).
+     */
+    fun readBasicTelemetry(context: Context): RawTelemetryBlock {
+        probeBasicPathsIfNeeded()
+
+        // 1. RAM & Swap: prefer direct /proc/meminfo, fall back to ActivityManager.MemoryInfo
+        var memTotal = 0L; var memAvail = 0L; var memFree = 0L; var buffers = 0L; var cached = 0L
+        var swapTotal = 0L; var swapFree = 0L; var swapCached = 0L; var dirty = 0L
+        try {
+            val mf = File("/proc/meminfo")
+            if (mf.exists() && mf.canRead()) {
+                mf.useLines { lines ->
+                    for (line in lines) {
+                        val parts = line.trim().split(WHITESPACE)
+                        if (parts.size < 2) continue
+                        val v = parts[1].toLongOrNull() ?: 0L
+                        when {
+                            parts[0].startsWith("MemTotal") -> memTotal = v
+                            parts[0].startsWith("MemAvailable") -> memAvail = v
+                            parts[0].startsWith("MemFree") -> memFree = v
+                            parts[0].startsWith("Buffers") -> buffers = v
+                            parts[0].startsWith("Cached") -> cached = v
+                            parts[0].startsWith("SwapTotal") -> swapTotal = v
+                            parts[0].startsWith("SwapFree") -> swapFree = v
+                            parts[0].startsWith("SwapCached") -> swapCached = v
+                            parts[0].startsWith("Dirty") -> dirty = v
+                        }
+                    }
+                }
+                if (memTotal > 0L && memAvail <= 0L) memAvail = (memFree + buffers + cached).coerceAtMost(memTotal)
+            }
+        } catch (_: Exception) {}
+
+        if (memTotal <= 0L) {
+            try {
+                val am = context.getSystemService(ActivityManager::class.java)
+                val mi = ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(mi)
+                memTotal = mi.totalMem / 1024L
+                memAvail = mi.availMem.coerceIn(0L, mi.totalMem) / 1024L
+            } catch (_: Exception) {}
+        }
+
+        // 2. CPU utilization (direct /proc/stat if readable on Android 7 / permissive ROMs)
+        var statOk = false
+        var cpuTotalPct = 0
+        val coreUsage = IntArray(12)
+        try {
+            val sf = File("/proc/stat")
+            if (sf.exists() && sf.canRead()) {
+                sf.useLines { lines ->
+                    for (line in lines) {
+                        if (!line.startsWith("cpu")) break
+                        val parts = line.trim().split(WHITESPACE)
+                        if (parts.size < 5) continue
+                        val idx = if (parts[0] == "cpu") 0 else (parts[0].removePrefix("cpu").toIntOrNull()?.plus(1) ?: -1)
+                        if (idx !in 0..12) continue
+                        statOk = true
+                        var total = 0L
+                        for (k in 1 until minOf(parts.size, 9)) total += parts[k].toLongOrNull() ?: 0L
+                        val idle = (parts.getOrNull(4)?.toLongOrNull() ?: 0L) + (parts.getOrNull(5)?.toLongOrNull() ?: 0L)
+                        val dt = total - basicPrevTot[idx]
+                        val di = idle - basicPrevIdle[idx]
+                        val pct = if (basicPrevTot[idx] > 0L && dt > 0L) {
+                            (((dt - di).coerceAtLeast(0L) * 100L) / dt).toInt().coerceIn(0, 100)
+                        } else 0
+                        basicPrevTot[idx] = total
+                        basicPrevIdle[idx] = idle
+                        if (idx == 0) cpuTotalPct = pct else if (idx - 1 < 12) coreUsage[idx - 1] = pct
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        // 3. Per-core clocks directly from /sys/devices/system/cpu/cpu*/cpufreq/*
+        val cores = (0 until cpuCoreCount).map { i ->
+            val on = readFileDirect("/sys/devices/system/cpu/cpu$i/online") != "0"
+            val curKhz = readFileDirect("/sys/devices/system/cpu/cpu$i/cpufreq/scaling_cur_freq").toLongOrNull()
+                ?: readFileDirect("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_cur_freq").toLongOrNull() ?: 0L
+            val minKhz = readFileDirect("/sys/devices/system/cpu/cpu$i/cpufreq/scaling_min_freq").toLongOrNull()
+                ?: readFileDirect("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_min_freq").toLongOrNull() ?: 0L
+            val maxKhz = readFileDirect("/sys/devices/system/cpu/cpu$i/cpufreq/scaling_max_freq").toLongOrNull()
+                ?: readFileDirect("/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq").toLongOrNull() ?: 0L
+            val curMhz = (curKhz / 1000L).toInt()
+            val minMhz = (minKhz / 1000L).toInt()
+            val maxMhz = (maxKhz / 1000L).toInt()
+            val pct = when {
+                !on -> 0
+                statOk -> coreUsage[i]
+                maxMhz > minMhz && curMhz > 0 -> (((curMhz - minMhz) * 100) / (maxMhz - minMhz)).coerceIn(2, 100)
+                else -> 0
+            }
+            CoreSnapshot(i, on, curMhz, minMhz, maxMhz, pct)
+        }
+        if (!statOk) {
+            val onlineCores = cores.filter { it.online && it.maxFreqMhz > 0 }
+            cpuTotalPct = if (onlineCores.isNotEmpty()) onlineCores.map { it.usagePercent }.average().toInt().coerceIn(0, 100) else 0
+        }
+
+        // 4. Optional world-readable GPU clock/load & thermal zones
+        val gpuMhz = normalizeFreqToMhz(readFileDirect(gpuCurPath).toLongOrNull() ?: 0L)
+        val gpuLoad = readFileDirect(gpuLoadPath).takeIf { it.isNotEmpty() }?.let { parseGpuLoadValue(it) } ?: 0
+
+        val cpuC = parseTempC(readFileDirect(tzCpuPath))
+        val gpuC = parseTempC(readFileDirect(tzGpuPath))
+        val ddrC = parseTempC(readFileDirect(tzDdrPath))
+        val socC = parseTempC(readFileDirect(tzSocPath)).takeIf { it > 0f } ?: cpuC
+
+        return RawTelemetryBlock(
+            memTotalKb = memTotal,
+            memAvailKb = memAvail,
+            swapTotalKb = swapTotal,
+            swapFreeKb = swapFree,
+            swapCachedKb = swapCached,
+            dirtyKb = dirty,
+            cpuTotalPct = cpuTotalPct,
+            cores = cores,
+            gpuVendor = "basic",
+            gpuFreqMhz = gpuMhz,
+            gpuMinMhz = 0,
+            gpuMaxMhz = 0,
+            gpuLoadPct = gpuLoad,
+            gpuGovernor = "basic",
+            gpuPowerPolicy = "—",
+            ddrMhz = 0,
+            ufsMhz = 0,
+            batCap = 0,
+            batVoltV = 0f,
+            batCurMa = 0,
+            powerW = 0f,
+            cycleCount = -1,
+            uptimeSec = 0L,
+            thermals = ThermalSnapshot(0f, cpuC, gpuC, ddrC, socC),
+            bypassMap = emptyMap(),
+            statusSpoofMounted = false,
+            currentSpoofMounted = false
+        )
     }
 
     data class RawTelemetryBlock(
@@ -1189,8 +1427,25 @@ object MtkHardware {
     }
 
     fun runDiagnosticProbe(): String {
-        initIfNeeded()
         val mode = DeviceCaps.activeMode()
+        if (mode == PrivilegeMode.BASIC) {
+            probeBasicPathsIfNeeded()
+            return buildString {
+                appendLine("=== BASIC MODE (NO ROOT / NO SHIZUKU) ===")
+                appendLine("Mode           : BASIC (Standard Android APIs + Choreographer FPS)")
+                appendLine("Device / Model : ${Build.MODEL} (${DeviceCaps.deviceCodename})")
+                appendLine("SoC            : $socModelName")
+                appendLine("Android SDK    : ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+                appendLine("CPU Cores      : $cpuCoreCount")
+                appendLine("GL Renderer    : $glRenderer ($glVersion)")
+                appendLine("Direct GPU Cur : ${gpuCurPath ?: "Blocked by SELinux (needs Shizuku/Root)"}")
+                appendLine("Direct GPU Load: ${gpuLoadPath ?: "Blocked by SELinux (needs Shizuku/Root)"}")
+                appendLine("Direct TZ CPU  : ${tzCpuPath ?: "Blocked by SELinux (needs Shizuku/Root)"}")
+                appendLine("Direct TZ GPU  : ${tzGpuPath ?: "Blocked by SELinux (needs Shizuku/Root)"}")
+                append("Tip            : Start Shizuku or grant Root for SurfaceFlinger game FPS, VK/OGL & full sysfs.")
+            }
+        }
+        initIfNeeded()
         val duchampUnlock = if (DeviceCaps.canUseDuchampFeatures()) "UNLOCKED (duchamp + Root)" else if (DeviceCaps.isDuchamp) "LOCKED (needs Root mode)" else "LOCKED (non-duchamp device)"
         return RootShell.exec("""
             echo "=== PRIVILEGE & DEVICE ==="
