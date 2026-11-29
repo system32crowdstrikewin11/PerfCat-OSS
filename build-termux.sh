@@ -4,6 +4,23 @@ set -euo pipefail
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/android-sdk}"
 export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+
+# Gradle/AGP must run on a JDK 17+ runtime (AGP 8.x requirement)...
+if [ -z "${JAVA_HOME:-}" ]; then
+  for jdk in "$PREFIX/lib/jvm/java-21-openjdk" "$PREFIX/lib/jvm/java-17-openjdk"; do
+    if [ -x "$jdk/bin/java" ]; then
+      export JAVA_HOME="$jdk"
+      break
+    fi
+  done
+fi
+
+# ...while the app itself is compiled with a real JDK 11 toolchain.
+if [ -z "${JDK11:-}" ] && [ -x "$PREFIX/lib/jvm/java-11-openjdk/bin/javac" ]; then
+  export JDK11="$PREFIX/lib/jvm/java-11-openjdk"
+fi
+
 if [ -x "$PREFIX/bin/aapt2" ]; then
   AAPT2_BIN="$PREFIX/bin/aapt2"
 elif command -v aapt2 >/dev/null 2>&1; then
@@ -33,8 +50,10 @@ else
   echo "Note: clang not found; building without native C engine (shell fallback active)."
 fi
 
-echo "=== PerfCat v4.0 (MIUIX + C Native Engine) — Termux ARM64 Gradle Builder ==="
+echo "=== PerfCat v6.2.2 (MIUIX + C Native Engine) — Termux ARM64 Gradle Builder ==="
 echo "ANDROID_HOME : $ANDROID_HOME"
+echo "Gradle JDK   : ${JAVA_HOME:-system default}"
+echo "JDK11 chain  : ${JDK11:-not found (fallback to Gradle JVM)}"
 echo "AAPT2        : $AAPT2_BIN"
 echo "COMPILE_SDK  : $COMPILE_SDK"
 echo "BUILD_TOOLS  : $BUILD_TOOLS"

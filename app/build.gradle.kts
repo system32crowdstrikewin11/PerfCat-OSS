@@ -83,6 +83,24 @@ android {
     }
 }
 
+// Compile the app with a real JDK 11 toolchain (Gradle/AGP itself still runs
+// on JDK 17+, which AGP 8.x requires). Gradle finds JDK 11 through the
+// `JDK11` environment variable, `org.gradle.java.installations.paths`, or its
+// normal auto-detection.
+//
+// Android/Termux hosts cannot use Gradle toolchains because Gradle's native
+// `SystemInfo` service is unavailable there; on those hosts we keep the
+// Java 11 source/target settings above, which still emit Java 11 bytecode.
+val isAndroidHost = System.getProperty("os.version", "").contains("android", ignoreCase = true) ||
+    System.getenv("TERMUX_VERSION") != null ||
+    System.getenv("PREFIX")?.contains("com.termux") == true
+
+if (!isAndroidHost) {
+    kotlin {
+        jvmToolchain(11)
+    }
+}
+
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")

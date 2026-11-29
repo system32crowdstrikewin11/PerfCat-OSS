@@ -33,6 +33,30 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Configure JDK 11 toolchain
+        run: |
+          set -euo pipefail
+          if [ -n "${JAVA_HOME_11_X64:-}" ] && [ -x "${JAVA_HOME_11_X64}/bin/javac" ]; then
+            JDK11_HOME="${JAVA_HOME_11_X64}"
+          else
+            JDK11_HOME="$(ls -d /usr/lib/jvm/*11* /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/11*/x64 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "${JDK11_HOME}" ] || [ ! -x "${JDK11_HOME}/bin/javac" ]; then
+            echo "::error::JDK 11 toolchain not found on the runner"
+            exit 1
+          fi
+          echo "JDK11=${JDK11_HOME}" >> "$GITHUB_ENV"
+          echo "JDK 11 toolchain: ${JDK11_HOME} ($("${JDK11_HOME}/bin/javac" -version 2>&1))"
+          # Gradle does not scan the hosted-toolcache location on its own, so
+          # register the JDK explicitly for toolchain resolution.
+          GRADLE_PROPS="$HOME/.gradle/gradle.properties"
+          mkdir -p "$(dirname "$GRADLE_PROPS")"
+          touch "$GRADLE_PROPS"
+          grep -v '^org.gradle.java.installations.paths=' "$GRADLE_PROPS" > "${GRADLE_PROPS}.tmp" || true
+          echo "org.gradle.java.installations.paths=${JDK11_HOME}" >> "${GRADLE_PROPS}.tmp"
+          mv "${GRADLE_PROPS}.tmp" "$GRADLE_PROPS"
+          cat "$GRADLE_PROPS"
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
@@ -86,6 +110,22 @@ jobs:
 
       - name: Build release APK
         run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Verify Java 11 bytecode
+        run: |
+          set -euo pipefail
+          CLS="$(find app/build -path '*kotlin-classes*' -name '*.class' | head -n 1)"
+          if [ -z "${CLS}" ]; then
+            echo "::error::No compiled classes found"
+            exit 1
+          fi
+          MAJOR="$(od -An -t u1 -j 6 -N 2 "${CLS}" | awk '{print $1*256+$2}')"
+          echo "Sample class: ${CLS}"
+          echo "Class file major version: ${MAJOR} (55 = Java 11)"
+          if [ "${MAJOR}" -ne 55 ]; then
+            echo "::error::Expected Java 11 bytecode (55), got ${MAJOR}"
+            exit 1
+          fi
 
       - name: Verify release signature
         run: |
