@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION_NAME: '6.2.1'
+  VERSION_NAME: '6.2.2'
 
 jobs:
   build:
@@ -38,8 +38,8 @@ jobs:
         with:
           packages: >-
             platform-tools
-            platforms;android-35
-            build-tools;35.0.0
+            platforms;android-36
+            build-tools;36.0.0
             ndk;27.0.12077973
 
       - name: Set up Gradle
@@ -90,7 +90,7 @@ jobs:
       - name: Verify release signature
         run: |
           set -euo pipefail
-          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          APKSIGNER="${ANDROID_HOME}/build-tools/36.0.0/apksigner"
           SIGNED="app/build/outputs/apk/release/app-release.apk"
           UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
           if [ -f "${SIGNED}" ]; then

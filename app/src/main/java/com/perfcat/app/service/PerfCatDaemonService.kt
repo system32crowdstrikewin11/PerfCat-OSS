@@ -345,7 +345,7 @@ class PerfCatDaemonService : Service() {
 
     private fun buildNotification(summary: String, bypassActiveOrArmed: Boolean): Notification {
         val nm = getSystemService(NotificationManager::class.java)
-        if (nm.getNotificationChannel(CHANNEL_ID) == null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "PerfCat Background Daemon", NotificationManager.IMPORTANCE_LOW).apply {
                     setShowBadge(false)
@@ -363,7 +363,13 @@ class PerfCatDaemonService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val builder = Notification.Builder(this, CHANNEL_ID)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        builder
             .setContentTitle("PerfCat Daemon")
             .setContentText(summary)
             .setSmallIcon(R.drawable.ic_bypass_tile)
@@ -424,7 +430,7 @@ class PerfCatDaemonService : Service() {
             val intent = Intent(context, PerfCatDaemonService::class.java)
             if (prefs.daemonEnabled && DeviceCaps.canUseDuchampFeatures()) {
                 try {
-                    context.startForegroundService(intent)
+                    ContextCompat.startForegroundService(context, intent)
                 } catch (e: Throwable) {
                     Log.e(TAG, "Failed to start PerfCatDaemonService", e)
                 }
@@ -436,9 +442,12 @@ class PerfCatDaemonService : Service() {
         fun triggerCheck(context: Context) {
             if (!PerfCatApp.instance.prefs.daemonEnabled) return
             try {
-                context.startForegroundService(Intent(context, PerfCatDaemonService::class.java).apply {
-                    action = ACTION_CHECK_NOW
-                })
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, PerfCatDaemonService::class.java).apply {
+                        action = ACTION_CHECK_NOW
+                    }
+                )
             } catch (_: Throwable) {}
         }
     }

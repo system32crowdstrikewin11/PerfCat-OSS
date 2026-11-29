@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      Miuix (top.yukonga.miuix.kmp) declares minSdk 26, but its only Android
+      APIs above 24 are API 31 graphics (RenderEffect/RoundedCorner) that are
+      reached exclusively through Compose runtime checks. We therefore run on
+      Android 7 (API 24) and override the library's minSdk declaration.
+    -->
+    <uses-sdk tools:overrideLibrary="top.yukonga.miuix.kmp" />
 
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

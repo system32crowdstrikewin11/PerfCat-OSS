@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="icon.svg" alt="PerfCat icon" width="120" height="120">
+</p>
+
 # PerfCat
 
 [![Build APK](https://github.com/system32crowdstrikewin11/PerfCat-releases/actions/workflows/build-apk.yml/badge.svg)](https://github.com/system32crowdstrikewin11/PerfCat-releases/actions/workflows/build-apk.yml)
@@ -30,9 +34,10 @@ Prebuilt APKs are published on the [Releases](https://github.com/system32crowdst
 - **Privilege resolution**: `Auto (Root → Shizuku fallback)` by default; the active mode is shown in the UI and in the hardware probe.
 
 ## Requirements
-- Android 12+ (`minSdk 31`), `arm64-v8a`.
+- **Android 7.0 (API 24) up to Android 16 (API 36)**, `arm64-v8a`. `minSdk 24`, `targetSdk 36`, `compileSdk 36`.
 - **Either** root (`su` from KernelSU Next / Magisk) **or** [Shizuku](https://shizuku.rikka.app/) for non-root operation. Most telemetry and tools need one of the two; without either the app installs and opens but hardware data stays unavailable.
 - Duchamp-only features additionally need the device to actually be a Duchamp **and** Root mode.
+- The UI uses the Miuix library, which officially declares `minSdk 26`; PerfCat overrides that so Android 7/7.1 works, and only touches its API 31+ blur code on newer releases. Android 8+ remains the best-tested range.
 
 ## Included Features
 - **Overview Dashboard** *(Root & Shizuku, any device)*: Live RAM/Swap ring & bars (`SwapCached`, `Dirty`, drop caches), GPU clock/load/driver readback, top CPU processes, per-core histograms & clocks, live wattage, voltage, battery temp, uptime, DDR & UFS clocks. Mali-G615 MC6 values are the Duchamp reference; other GPUs are read through their own backends.
@@ -66,11 +71,11 @@ The launcher icon is generated from `icon.svg` (legacy PNG mipmaps plus an adapt
 ## Building with GitHub Actions
 `.github/workflows/build-apk.yml` builds the APK on every push to `main`, every pull request, and on manual dispatch:
 
-- JDK 17 + Android SDK 35 + Build Tools 35.0.0 + NDK 27.
+- JDK 17 runtime for Gradle/AGP, Android SDK 36, Build Tools 36.0.0, NDK 27. The app itself is compiled to **Java 11 bytecode** (`sourceCompatibility`/`targetCompatibility`/`jvmTarget = 11`) with core-library desugaring disabled, so no desugaring dependency is required.
 - Compiles the native C root engine `app/src/main/c/perfcat_native.c` into `app/src/main/jniLibs/arm64-v8a/libperfcat_native.so` (16 KB page aligned).
 - Produces `PerfCat-<version>-debug.apk` and a **signed** `PerfCat-<version>-release.apk` when the signing secrets are configured (otherwise it falls back to `PerfCat-<version>-release-unsigned.apk`).
 - Verifies the release APK with `apksigner verify --print-certs`, writes `SHA256SUMS.txt`, uploads everything as workflow artifacts, and refreshes the rolling `latest` pre-release from `main`.
-- Pushing a `v*` tag (e.g. `git tag v6.2.1 && git push origin v6.2.1`) creates a versioned GitHub Release with the APKs attached.
+- Pushing a `v*` tag (e.g. `git tag v6.2.2 && git push origin v6.2.2`) creates a versioned GitHub Release with the APKs attached.
 
 ### Release signing
 Release builds are signed with the project release key, stored **only** in repository secrets (never in git):

@@ -146,7 +146,7 @@ class OverlayService : Service() {
     private fun startForegroundNotif() {
         val chId = "perfcat_overlay"
         val nm = getSystemService(NotificationManager::class.java)
-        if (nm.getNotificationChannel(chId) == null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(chId) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(chId, "PerfCat Floating Monitors", NotificationManager.IMPORTANCE_LOW)
             )
@@ -155,7 +155,13 @@ class OverlayService : Service() {
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
-        val notif = Notification.Builder(this, chId)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, chId)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val notif = builder
             .setContentTitle("PerfCat Monitors Active")
             .setContentText("Floating overlays and FPS telemetry running")
             .setSmallIcon(R.drawable.ic_bypass_tile)
@@ -190,10 +196,16 @@ class OverlayService : Service() {
         val (rawX, rawY) = app.prefs.getOverlayPos(key, defX, defY)
         val safeX = rawX.coerceIn(0, (dm.widthPixels - dp(48f)).coerceAtLeast(0))
         val safeY = rawY.coerceIn(0, (dm.heightPixels - dp(48f)).coerceAtLeast(0))
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
         return WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
@@ -202,10 +214,12 @@ class OverlayService : Service() {
             gravity = Gravity.TOP or Gravity.START
             x = safeX
             y = safeY
-            layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-            } else {
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
         }
     }
@@ -590,7 +604,7 @@ class OverlayService : Service() {
             if (prefs.anyOverlayEnabled() || PerfCatApp.instance.recorder.isRecording.value) {
                 if (Settings.canDrawOverlays(context)) {
                     try {
-                        context.startForegroundService(intent)
+                        ContextCompat.startForegroundService(context, intent)
                     } catch (e: Throwable) {
                         Log.e(TAG, "Failed to start OverlayService", e)
                         Toast.makeText(context, "Could not start overlay: ${e.message}", Toast.LENGTH_LONG).show()
