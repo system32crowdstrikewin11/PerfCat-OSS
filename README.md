@@ -35,7 +35,7 @@ Prebuilt APKs are published on the [Releases](https://github.com/system32crowdst
 
 ### Hardware Detection & Privilege Notes
 - **Privilege resolution:** Defaults to `Auto (Root → Shizuku → Basic)`. You can switch manually between **Auto**, **Basic**, **Shizuku**, and **Root** in **Settings & Probe**; the active tier is shown as a badge (`ROOT`, `SHIZUKU`, or `BASIC`) in the top bar.
-- **GPU backends:** Auto-detects MediaTek Mali (`gpufreqv2` / GED / `13000000.mali`), Qualcomm Adreno (`kgsl-3d0` + devfreq/platform fallbacks), and Samsung Exynos (`/sys/kernel/gpu` / `sgpu`), with a generic `/sys/class/devfreq/*gpu*` fallback.
+- **GPU backends:** Auto-detects MediaTek Mali (`gpufreqv2` / GED / `13000000.mali`), Qualcomm Adreno (`kgsl-3d0` + devfreq/platform fallbacks), Samsung Exynos / Xclipse (`/sys/kernel/gpu`, `sgpu`, and DRM `gpu_busy_percent` fallbacks), and Imagination PowerVR (`pvr` / `rgx` / `powervr` devfreq, `pvrsrvkm`, and `debug/pvr/status`), with a generic `/sys/class/devfreq/*gpu*` fallback.
 - **Multi-SoC CPU discovery:** Detects core counts (`1–12` cores) and `/sys/devices/system/cpu/cpufreq/policy*` clusters dynamically rather than assuming a fixed `4+3+1` layout.
 - **Duchamp detection:** Matches codename/board `duchamp` or model prefix `2311DRK48*` (POCO X6 Pro / Redmi K70E).
 
@@ -122,7 +122,7 @@ The launcher icon is generated from `icon.svg` (legacy PNG mipmaps plus an adapt
 - Compiles the native C telemetry engine `app/src/main/c/perfcat_native.c` into `app/src/main/jniLibs/arm64-v8a/libperfcat_native.so` (16 KB page aligned, used by both Root and Shizuku modes).
 - Produces `PerfCat-<version>-debug.apk` and a **signed** `PerfCat-<version>-release.apk` when signing secrets are configured (or `PerfCat-<version>-release-unsigned.apk` otherwise).
 - Verifies the release signature with `apksigner verify --print-certs`, generates `SHA256SUMS.txt`, uploads artifacts, and updates the rolling `latest` pre-release from `main`.
-- Pushing a `v*` tag (e.g. `git tag v6.3.2 && git push origin v6.3.2`) creates a versioned GitHub Release with the APKs attached.
+- Pushing a `v*` tag (e.g. `git tag v6.3.3 && git push origin v6.3.3`) creates a versioned GitHub Release with the APKs attached.
 
 ### Release Signing
 Release builds are signed using repository secrets (never committed to git):

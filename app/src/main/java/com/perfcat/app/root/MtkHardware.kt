@@ -63,7 +63,7 @@ object MtkHardware {
 
     @Volatile var cpuCoreCount: Int = 8
         private set
-    @Volatile var gpuVendor: String = "unknown" // mtk_mali | qcom_kgsl | exynos | devfreq
+    @Volatile var gpuVendor: String = "unknown" // mtk_mali | qcom_kgsl | exynos | powervr | devfreq
         private set
     @Volatile var maliDevfreqDir: String? = null
         private set
@@ -80,6 +80,8 @@ object MtkHardware {
     @Volatile var gpuLoadPath: String? = null
         private set
     @Volatile var gpufreqStatusPath: String? = null
+        private set
+    @Volatile var pvrStatusPath: String? = null
         private set
     @Volatile var socModelName: String = DeviceCaps.safeBuildSocModel().ifBlank { Build.HARDWARE.uppercase() }
         private set
@@ -181,6 +183,7 @@ object MtkHardware {
                     "ufs_clk" -> ufsClkPath = v
                     "gpuload" -> gpuLoadPath = v
                     "gpufreq_st" -> gpufreqStatusPath = v
+                    "pvr_st" -> pvrStatusPath = v
                     "tz_cpu" -> tzCpuPath = v
                     "tz_gpu" -> tzGpuPath = v
                     "tz_ddr" -> tzDdrPath = v
@@ -196,17 +199,19 @@ object MtkHardware {
             appendLine("ls -d /sys/devices/system/cpu/cpu[0-9]* 2>/dev/null | grep -E 'cpu[0-9]+$' | wc -l")
             appendLine("echo '---GPUVENDOR---'")
             appendLine("[ -d '$KGSL_DIR' ] && echo 'qcom_kgsl'")
+            appendLine("([ -d /sys/module/pvrsrvkm ] || [ -d /sys/class/pvr ] || [ -r /sys/kernel/debug/pvr/status ]) && echo 'powervr'")
             appendLine("[ -r '$GPUFREQV2_STATUS' ] && echo 'mtk_mali'")
             appendLine("[ -d '$EXYNOS_GPU_DIR' ] && echo 'exynos'")
             appendLine("echo '---MALI---'")
             for (p in MALI_DEVFREQ_CANDIDATES) appendLine("[ -d '$p' ] && echo '$p'")
-            appendLine("ls -d /sys/class/devfreq/*mali* /sys/class/devfreq/*sgpu* /sys/class/devfreq/*kgsl* /sys/class/devfreq/*gpu* 2>/dev/null")
+            appendLine("ls -d /sys/class/devfreq/*mali* /sys/class/devfreq/*sgpu* /sys/class/devfreq/*kgsl* /sys/class/devfreq/*powervr* /sys/class/devfreq/*pvr* /sys/class/devfreq/*rgx* /sys/class/devfreq/*gpu* 2>/dev/null")
             appendLine("echo '---GPUCUR---'")
             for (p in listOf(
                 "$KGSL_DIR/gpuclk",
                 "$KGSL_DIR/clock_mhz",
                 "$KGSL_DIR/devfreq/cur_freq",
-                "$EXYNOS_GPU_DIR/gpu_clock"
+                "$EXYNOS_GPU_DIR/gpu_clock",
+                "/sys/kernel/debug/pvr/gpu_freq"
             )) appendLine("[ -r '$p' ] && echo '$p'")
             appendLine("echo '---DDR---'")
             for (p in DDR_DEVFREQ_CANDIDATES) appendLine("[ -d '$p' ] && echo '$p'")
@@ -220,11 +225,16 @@ object MtkHardware {
                 "$KGSL_DIR/gpubusy",
                 GED_UTILIZATION,
                 "$EXYNOS_GPU_DIR/gpu_busy",
+                "/sys/class/drm/card0/device/gpu_busy_percent",
+                "/sys/class/drm/card1/device/gpu_busy_percent",
+                "/sys/class/drm/renderD128/device/gpu_busy_percent",
+                "/sys/kernel/debug/pvr/gpu_utilization",
+                "/sys/module/pvrsrvkm/parameters/gpu_utilization",
                 "/sys/class/misc/mali0/device/utilization",
                 "/proc/mali/utilization",
                 GED_GPU_LOADING
             )) appendLine("[ -r '$p' ] && echo '$p'")
-            appendLine("ls /sys/devices/platform/*.mali/utilization /sys/devices/platform/*.sgpu/utilization /sys/devices/platform/*.sgpu/gpu_busy 2>/dev/null")
+            appendLine("ls /sys/devices/platform/*.mali/utilization /sys/devices/platform/*.sgpu/utilization /sys/devices/platform/*.sgpu/gpu_busy /sys/devices/platform/*.pvr/utilization /sys/devices/platform/*.rgx/utilization /sys/devices/platform/*.pvr/gpu_busy /sys/devices/platform/*.rgx/gpu_busy 2>/dev/null")
             appendLine("echo '---TZ---'")
             appendLine("for z in /sys/class/thermal/thermal_zone*; do")
             appendLine("  _t=\"\"; read -r _t < \"\$z/type\" 2>/dev/null")
@@ -267,7 +277,7 @@ object MtkHardware {
         }?.first ?: tzMap.firstOrNull { (_, t) ->
             (t.contains("cpu") || t == "mid" || t == "little") && !t.contains("step")
         }?.first
-        tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t == "g3d") && !t.contains("step") }?.first
+        tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t == "g3d" || t.contains("pvr") || t.contains("rgx")) && !t.contains("step") }?.first
         tzDdrPath = tzMap.firstOrNull { (_, t) -> t.contains("ddr") || t.contains("dram") }?.first
         tzSocPath = tzMap.firstOrNull { (_, t) ->
             t.contains("soc_max") || t.contains("soc_thermal") || t.contains("ap_ntc") ||
@@ -418,6 +428,10 @@ object MtkHardware {
             "$KGSL_DIR/devfreq/gpu_load",
             "$KGSL_DIR/gpubusy",
             "$EXYNOS_GPU_DIR/gpu_busy",
+            "/sys/class/drm/card0/device/gpu_busy_percent",
+            "/sys/class/drm/card1/device/gpu_busy_percent",
+            "/sys/class/drm/renderD128/device/gpu_busy_percent",
+            "/sys/module/pvrsrvkm/parameters/gpu_utilization",
             "/sys/class/misc/mali0/device/utilization"
         ).firstOrNull { readFileDirect(it).isNotEmpty() }
 
@@ -439,7 +453,7 @@ object MtkHardware {
             }?.first ?: tzMap.firstOrNull { (_, t) ->
                 (t.contains("cpu") || t == "mid" || t == "little") && !t.contains("step")
             }?.first
-            tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t == "g3d") && !t.contains("step") }?.first
+            tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t == "g3d" || t.contains("pvr") || t.contains("rgx")) && !t.contains("step") }?.first
             tzDdrPath = tzMap.firstOrNull { (_, t) -> t.contains("ddr") || t.contains("dram") }?.first
             tzSocPath = tzMap.firstOrNull { (_, t) ->
                 t.contains("soc_max") || t.contains("soc_thermal") || t.contains("ap_ntc") ||
@@ -1461,7 +1475,9 @@ object MtkHardware {
             echo "GPU Dir    : ${maliDevfreqDir ?: "NONE"}"
             echo "GPU Cur    : ${gpuCurPath ?: "NONE"}"
             echo "GPU Status : ${gpufreqStatusPath ?: "NONE"}"
+            echo "PVR Status : ${pvrStatusPath ?: "NONE"}"
             echo "GPU Load   : ${gpuLoadPath ?: "NONE"} = ${'$'}(cat ${gpuLoadPath ?: "/dev/null"} 2>/dev/null)"
+            [ -r /sys/class/drm/card0/device/gpu_busy_percent ] && echo "DRM Busy   : ${'$'}(cat /sys/class/drm/card0/device/gpu_busy_percent 2>/dev/null)%"
             [ -d /sys/class/kgsl/kgsl-3d0 ] && echo "KGSL Test  : clk=${'$'}(cat /sys/class/kgsl/kgsl-3d0/gpuclk 2>&1 | head -n 1) | busy=${'$'}(cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage 2>&1 | head -n 1)"
             echo "DDR Devfreq: ${ddrDevfreqDir ?: "NONE"}"
             echo "DDR Live   : ${dvfsrcDumpPath ?: "NONE"}"

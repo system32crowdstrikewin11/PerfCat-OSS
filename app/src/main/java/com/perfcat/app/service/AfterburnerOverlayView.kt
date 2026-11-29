@@ -264,12 +264,12 @@ class AfterburnerOverlayView(context: Context) : View(context) {
             if (s.thermals.ddrC > 0.5f) drawValueWithUnit(canvas, "${s.thermals.ddrC.toInt()}", "°C", xC2, y)
         }
 
-        // Row 7: OGL / VK / FPS  |  FPS  |  frametime ms  |  render viewport WxH (or VULKAN / OPENGL)
+        // Row 7: OGL / VK / FPS  |  FPS  |  frametime ms  |  render viewport WxH (or VULKAN / OPENGLES)
         run {
             val y = nextBaseline()
             val apiUpper = s.graphicsApi.uppercase()
             val isVulkan = apiUpper == "VK" || apiUpper == "VULKAN"
-            val isOpenGl = apiUpper == "GL" || apiUpper == "GLES" || apiUpper == "OGL" || apiUpper == "OPENGL" || apiUpper == "OPENGL ES"
+            val isOpenGl = apiUpper == "GL" || apiUpper == "GLES" || apiUpper == "OGL" || apiUpper == "OPENGL" || apiUpper == "OPENGLES" || apiUpper == "OPENGL ES"
             val apiLabel = when {
                 isVulkan -> "VK"
                 isOpenGl -> "OGL"
@@ -289,13 +289,13 @@ class AfterburnerOverlayView(context: Context) : View(context) {
                 if (s.renderResolution.isNotBlank()) {
                     drawOsdText(canvas, s.renderResolution, xC3, y, colRes, smallTextPx, Paint.Align.RIGHT)
                 } else if (isVulkan || isOpenGl) {
-                    drawOsdText(canvas, if (isVulkan) "VULKAN" else "OPENGL", xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
+                    drawOsdText(canvas, if (isVulkan) "VULKAN" else "OPENGLES", xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
                 }
             } else {
                 drawValueWithUnit(canvas, "0.0", "FPS", xC1, y, colNa)
                 drawNa(canvas, xC2, y)
                 if (isVulkan || isOpenGl) {
-                    drawOsdText(canvas, if (isVulkan) "VULKAN" else "OPENGL", xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
+                    drawOsdText(canvas, if (isVulkan) "VULKAN" else "OPENGLES", xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
                 }
             }
         }

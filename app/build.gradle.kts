@@ -30,8 +30,8 @@ android {
         applicationId = "com.perfcat.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 15
-        versionName = "6.3.2"
+        versionCode = 16
+        versionName = "6.3.3"
     }
 
     signingConfigs {
