@@ -244,21 +244,112 @@ class SessionRecorder(private val context: Context) {
         File(path).delete()
     }
 
-    fun exportCsv(s: RecordedSession): File {
+    private fun csvEscape(raw: String): String {
+        val q = '"'.toString()
+        val clean = raw.replace("\r", " ").replace("\n", " ")
+        return if (clean.contains(',') || clean.contains('"')) q + clean.replace(q, q + q) + q else clean
+    }
+
+    fun exportSummaryCsv(s: RecordedSession): File {
+        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(s.startedAtMs))
+        val dateIso = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(s.startedAtMs))
+        val safePkg = s.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val out = File(dir, "PerfCat_${safePkg}_${stamp}_summary.csv")
+
+        val avgCpuPct = if (s.samples.isEmpty()) 0f else s.samples.map { it.cpuTotalPct }.average().toFloat()
+        val maxCpuTemp = s.samples.maxOfOrNull { it.cpuTempC } ?: 0f
+        val avgCpuTemp = if (s.samples.isEmpty()) 0f else s.samples.map { it.cpuTempC }.average().toFloat()
+        val avgBatTemp = if (s.samples.isEmpty()) 0f else s.samples.map { it.batTempC }.average().toFloat()
+        val avgGpuMhz = if (s.samples.isEmpty()) 0 else s.samples.map { it.gpuMhz }.average().toInt()
+        val maxGpuMhz = s.samples.maxOfOrNull { it.gpuMhz } ?: 0
+        val avgGpuPct = if (s.samples.isEmpty()) 0f else s.samples.map { it.gpuPct }.average().toFloat()
+        val avgDdrMhz = if (s.samples.isEmpty()) 0 else s.samples.map { it.ddrMhz }.average().toInt()
+        val maxDdrMhz = s.samples.maxOfOrNull { it.ddrMhz } ?: 0
+        val maxPowerW = s.samples.maxOfOrNull { kotlin.math.abs(it.powerW) } ?: 0f
+        val maxFtMs = s.samples.maxOfOrNull { it.maxFrameTimeMs } ?: 0f
+        val startBat = s.samples.firstOrNull()?.batteryPct ?: 0
+        val endBat = s.samples.lastOrNull()?.batteryPct ?: 0
+
+        val sb = StringBuilder()
+        sb.appendLine("app_name,package_name,started_at,duration_sec,sample_count,platform,model,sdk_int,graphics_api,render_resolution,avg_fps,max_fps,min_fps,fps_variance,smoothness_ge45_pct,low_5pct_fps,max_frametime_ms,avg_cpu_pct,avg_cpu_temp_c,max_cpu_temp_c,avg_bat_temp_c,max_bat_temp_c,avg_gpu_mhz,max_gpu_mhz,avg_gpu_pct,avg_ddr_mhz,max_ddr_mhz,avg_power_w,max_power_w,battery_start_pct,battery_end_pct,note")
+        sb.appendLine(
+            listOf(
+                csvEscape(s.appLabel), csvEscape(s.packageName), csvEscape(dateIso),
+                (s.durationMs / 1000L).toString(), s.samples.size.toString(),
+                csvEscape(s.platform), csvEscape(s.model), s.sdkInt.toString(),
+                csvEscape(s.graphicsApi.ifBlank { "Unknown" }), csvEscape(s.renderResolution.ifBlank { "Unknown" }),
+                String.format(Locale.US, "%.2f", s.avgFps), String.format(Locale.US, "%.2f", s.maxFps),
+                String.format(Locale.US, "%.2f", s.minFps), String.format(Locale.US, "%.2f", s.varianceFps),
+                String.format(Locale.US, "%.1f", s.smoothnessGe45Pct), String.format(Locale.US, "%.2f", s.fivePercentLowFps),
+                String.format(Locale.US, "%.2f", maxFtMs), String.format(Locale.US, "%.1f", avgCpuPct),
+                String.format(Locale.US, "%.1f", avgCpuTemp), String.format(Locale.US, "%.1f", maxCpuTemp),
+                String.format(Locale.US, "%.1f", avgBatTemp), String.format(Locale.US, "%.1f", s.maxTempC),
+                avgGpuMhz.toString(), maxGpuMhz.toString(), String.format(Locale.US, "%.1f", avgGpuPct),
+                avgDdrMhz.toString(), maxDdrMhz.toString(), String.format(Locale.US, "%.2f", s.avgPowerW),
+                String.format(Locale.US, "%.2f", maxPowerW), startBat.toString(), endBat.toString(), csvEscape(s.note)
+            ).joinToString(",")
+        )
+        out.writeText(sb.toString())
+        return out
+    }
+
+    fun exportDetailedCsv(s: RecordedSession): File {
         val dir = context.getExternalFilesDir(null) ?: context.filesDir
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(s.startedAtMs))
         val safePkg = s.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val out = File(dir, "PerfCat_${safePkg}_$stamp.csv")
+        val out = File(dir, "PerfCat_${safePkg}_${stamp}_detailed.csv")
         val sb = StringBuilder()
-        sb.appendLine("# app=${s.appLabel}, package=${s.packageName}, api=${s.graphicsApi.ifBlank { "Unknown" }}, viewport_res=${s.renderResolution.ifBlank { "Unknown" }}")
-        sb.appendLine("elapsed_ms,fps,max_frametime_ms,cpu_total_pct,cpu_c0_pct,cpu_c1_pct,cpu_c2_pct,cpu_c0_mhz,cpu_c1_mhz,cpu_c2_mhz,cpu_temp_c,bat_temp_c,gpu_mhz,gpu_pct,ddr_mhz,power_w,battery_pct")
-        for (x in s.samples) {
+        sb.appendLine("# app=${s.appLabel}, package=${s.packageName}, platform=${s.platform}, model=${s.model}, api=${s.graphicsApi.ifBlank { "Unknown" }}, render_res=${s.renderResolution.ifBlank { "Unknown" }}, avg_fps=${String.format(Locale.US, "%.2f", s.avgFps)}, low_5pct=${String.format(Locale.US, "%.2f", s.fivePercentLowFps)}, max_temp_c=${String.format(Locale.US, "%.1f", s.maxTempC)}, avg_power_w=${String.format(Locale.US, "%.2f", s.avgPowerW)}")
+        sb.appendLine("sample_index,elapsed_ms,elapsed_sec,fps,avg_frametime_ms,max_frametime_ms,frametime_samples_ms,cpu_total_pct,cpu_c0_pct,cpu_c1_pct,cpu_c2_pct,cpu_c0_mhz,cpu_c1_mhz,cpu_c2_mhz,cpu_temp_c,bat_temp_c,gpu_mhz,gpu_pct,ddr_mhz,power_w,battery_pct")
+        s.samples.forEachIndexed { idx, x ->
+            val avgFt = if (x.fps > 0.1f) 1000f / x.fps else 0f
+            val ftSeries = x.frameTimeSpikes.joinToString(";") { String.format(Locale.US, "%.2f", it) }
             sb.appendLine(
-                "${x.elapsedMs},${x.fps},${x.maxFrameTimeMs},${x.cpuTotalPct},${x.cpuC0Pct},${x.cpuC1Pct},${x.cpuC2Pct}," +
-                    "${x.cpuC0Mhz},${x.cpuC1Mhz},${x.cpuC2Mhz},${x.cpuTempC},${x.batTempC},${x.gpuMhz},${x.gpuPct},${x.ddrMhz},${x.powerW},${x.batteryPct}"
+                "${idx + 1},${x.elapsedMs},${String.format(Locale.US, "%.2f", x.elapsedMs / 1000.0)},${String.format(Locale.US, "%.2f", x.fps)},${String.format(Locale.US, "%.2f", avgFt)},${String.format(Locale.US, "%.2f", x.maxFrameTimeMs)},${csvEscape(ftSeries)},${x.cpuTotalPct},${x.cpuC0Pct},${x.cpuC1Pct},${x.cpuC2Pct}," +
+                    "${x.cpuC0Mhz},${x.cpuC1Mhz},${x.cpuC2Mhz},${String.format(Locale.US, "%.1f", x.cpuTempC)},${String.format(Locale.US, "%.1f", x.batTempC)},${x.gpuMhz},${x.gpuPct},${x.ddrMhz},${String.format(Locale.US, "%.2f", x.powerW)},${x.batteryPct}"
             )
         }
         out.writeText(sb.toString())
         return out
     }
+
+    fun exportDetailedJson(s: RecordedSession): File {
+        val dir = context.getExternalFilesDir(null) ?: context.filesDir
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(s.startedAtMs))
+        val safePkg = s.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val out = File(dir, "PerfCat_${safePkg}_${stamp}_detailed.json")
+        val root = JSONObject().apply {
+            put("id", s.id); put("appLabel", s.appLabel); put("packageName", s.packageName)
+            put("startedAtMs", s.startedAtMs); put("durationMs", s.durationMs)
+            put("platform", s.platform); put("model", s.model); put("sdkInt", s.sdkInt)
+            put("graphicsApi", s.graphicsApi); put("renderResolution", s.renderResolution); put("note", s.note)
+            put("summary", JSONObject().apply {
+                put("sampleCount", s.samples.size); put("avgFps", s.avgFps.toDouble())
+                put("maxFps", s.maxFps.toDouble()); put("minFps", s.minFps.toDouble())
+                put("varianceFps", s.varianceFps.toDouble()); put("smoothnessGe45Pct", s.smoothnessGe45Pct.toDouble())
+                put("fivePercentLowFps", s.fivePercentLowFps.toDouble()); put("maxTempC", s.maxTempC.toDouble())
+                put("avgPowerW", s.avgPowerW.toDouble())
+            })
+            val arr = JSONArray()
+            for (x in s.samples) {
+                arr.put(JSONObject().apply {
+                    put("elapsedMs", x.elapsedMs); put("fps", x.fps.toDouble())
+                    put("maxFrameTimeMs", x.maxFrameTimeMs.toDouble())
+                    put("frameTimeSpikesMs", JSONArray(x.frameTimeSpikes.map { it.toDouble() }))
+                    put("cpuTotalPct", x.cpuTotalPct)
+                    put("cpuC0Pct", x.cpuC0Pct); put("cpuC1Pct", x.cpuC1Pct); put("cpuC2Pct", x.cpuC2Pct)
+                    put("cpuC0Mhz", x.cpuC0Mhz); put("cpuC1Mhz", x.cpuC1Mhz); put("cpuC2Mhz", x.cpuC2Mhz)
+                    put("cpuTempC", x.cpuTempC.toDouble()); put("batTempC", x.batTempC.toDouble())
+                    put("gpuMhz", x.gpuMhz); put("gpuPct", x.gpuPct); put("ddrMhz", x.ddrMhz)
+                    put("powerW", x.powerW.toDouble()); put("batteryPct", x.batteryPct)
+                })
+            }
+            put("samples", arr)
+        }
+        out.writeText(root.toString(2))
+        return out
+    }
+
+    fun exportCsv(s: RecordedSession): File = exportDetailedCsv(s)
 }

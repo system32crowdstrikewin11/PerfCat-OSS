@@ -183,21 +183,31 @@ object FpsTracker {
         return "GL"
     }
 
+    private fun isGenericScreenDimension(w: Int, h: Int): Boolean {
+        val lo = minOf(w, h)
+        val hi = maxOf(w, h)
+        return (lo == 1220 && hi == 2712) ||
+            (lo == 1080 && hi in 1920..2520) ||
+            (lo == 1440 && hi in 2560..3220) ||
+            (lo == 720 && hi in 1280..1700)
+    }
+
     fun detectRenderResolution(pkg: String, preferredLayer: String?): String {
         if (pkg.isBlank()) return ""
-        val escPkg = pkg.replace("'", "'\\''")
+        val escPkg = pkg.replace("'", "'\''")
         val dump = RootShell.execFps(
-            "dumpsys SurfaceFlinger 2>/dev/null | grep -F -A 14 '$escPkg' | head -n 160"
+            "dumpsys SurfaceFlinger 2>/dev/null | grep -F -A 22 '$escPkg' | head -n 260"
         )
         if (dump.isBlank()) return ""
 
-        var bestSvBuf: String? = null
+        val svBuffers = mutableListOf<Pair<Int, Int>>()
+        val anyBuffers = mutableListOf<Pair<Int, Int>>()
         var bestSvCrop: String? = null
-        var bestAnyBuf: String? = null
         var bestAnyCrop: String? = null
 
         var inTargetLayer = false
         var isSurfaceView = false
+        val altBufRe = Regex("(?:buffer|Buffer|activeBuffer)\\s*[:=]\\s*\\[?\\s*(\\d+)\\s*[x×]\\s*(\\d+)")
 
         for (raw in dump.lines()) {
             val line = raw.trim()
@@ -225,12 +235,12 @@ object FpsTracker {
 
             if (!inTargetLayer) continue
 
-            ACTIVE_BUF_RE.find(line)?.let { m ->
-                val w = m.groupValues[1].toIntOrNull() ?: 0
-                val h = m.groupValues[2].toIntOrNull() ?: 0
-                if (w >= 120 && h >= 120) {
-                    val res = "${w}×${h}"
-                    if (isSurfaceView) bestSvBuf = res else if (bestAnyBuf == null) bestAnyBuf = res
+            val bufMatch = ACTIVE_BUF_RE.find(line) ?: altBufRe.find(line)
+            if (bufMatch != null) {
+                val w = bufMatch.groupValues[1].toIntOrNull() ?: 0
+                val h = bufMatch.groupValues[2].toIntOrNull() ?: 0
+                if (w >= 240 && h >= 240 && w <= 4320 && h <= 4320) {
+                    if (isSurfaceView) svBuffers.add(w to h) else anyBuffers.add(w to h)
                 }
             }
 
@@ -241,32 +251,23 @@ object FpsTracker {
                 val b = m.groupValues[4].toFloatOrNull() ?: 0f
                 val w = abs(r - l).roundToInt()
                 val h = abs(b - t).roundToInt()
-                if (w >= 120 && h >= 120) {
+                if (w >= 240 && h >= 240) {
                     val res = "${w}×${h}"
                     if (isSurfaceView) bestSvCrop = res else if (bestAnyCrop == null) bestAnyCrop = res
                 }
             }
-
-            if (line.contains("|")) {
-                FLOAT_QUAD_RE.find(line)?.let { m ->
-                    val l = m.groupValues[1].toFloatOrNull() ?: 0f
-                    val t = m.groupValues[2].toFloatOrNull() ?: 0f
-                    val r = m.groupValues[3].toFloatOrNull() ?: 0f
-                    val b = m.groupValues[4].toFloatOrNull() ?: 0f
-                    val w = abs(r - l).roundToInt()
-                    val h = abs(b - t).roundToInt()
-                    if (w >= 120 && h >= 120) {
-                        val res = "${w}×${h}"
-                        if (isSurfaceView && bestSvCrop == null) bestSvCrop = res
-                        else if (bestAnyCrop == null) bestAnyCrop = res
-                    }
-                }
-            }
         }
 
-        return bestSvBuf ?: bestSvCrop ?: bestAnyBuf ?: bestAnyCrop ?: ""
+        svBuffers.lastOrNull { (w, h) -> !isGenericScreenDimension(w, h) }?.let {
+            return "${it.first}×${it.second}"
+        }
+        svBuffers.lastOrNull()?.let { return "${it.first}×${it.second}" }
+        anyBuffers.lastOrNull { (w, h) -> !isGenericScreenDimension(w, h) }?.let {
+            return "${it.first}×${it.second}"
+        }
+        anyBuffers.lastOrNull()?.let { return "${it.first}×${it.second}" }
+        return bestSvCrop ?: bestAnyCrop ?: ""
     }
-
     private fun isRenderableLayer(layer: String, pkg: String): Boolean {
         if (layer.isEmpty() || !layer.contains(pkg)) return false
         return !(layer.contains("ActivityRecord") ||
@@ -644,7 +645,7 @@ object FpsTracker {
                         resProbeAttempts = 0
                     }
                 }
-                if (currentRenderRes.isBlank() && resProbeAttempts < 1 && tickCounter % 2 == 0) {
+                if (currentRenderRes.isBlank() && resProbeAttempts < 3 && (tickCounter % 3 == 0)) {
                     resProbeAttempts++
                     val res = detectRenderResolution(fgPkg, currentTargetLayer)
                     if (res.isNotBlank()) currentRenderRes = res

@@ -3,6 +3,7 @@ package com.perfcat.app.ui
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
+import androidx.core.content.FileProvider
 import android.provider.Settings
 import android.util.LruCache
 import android.widget.Toast
@@ -375,6 +376,7 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
     var reloadKey by remember { mutableIntStateOf(0) }
     var session by remember { mutableStateOf<RecordedSession?>(null) }
     var showNoteDialog by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
 
     LaunchedEffect(path, reloadKey) { session = withContext(Dispatchers.IO) { recorder.loadSession(path) } }
@@ -386,6 +388,48 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
         }
     }
 
+    if (showExportDialog && s != null) {
+        val exportOptions = listOf(
+            "Summary Data (CSV)",
+            "Full Detailed Data (CSV)",
+            "Full Detailed Data (JSON)",
+            "Summary Data (CSV) + Share",
+            "Full Detailed Data (CSV) + Share"
+        )
+        MiuixChoiceDialog(
+            title = "Export Performance Data",
+            options = exportOptions,
+            onDismiss = { showExportDialog = false }
+        ) { idx ->
+            scope.launch(Dispatchers.IO) {
+                val (file, mime, shareAfter) = when (idx) {
+                    0 -> Triple(recorder.exportSummaryCsv(s), "text/csv", false)
+                    1 -> Triple(recorder.exportDetailedCsv(s), "text/csv", false)
+                    2 -> Triple(recorder.exportDetailedJson(s), "application/json", false)
+                    3 -> Triple(recorder.exportSummaryCsv(s), "text/csv", true)
+                    else -> Triple(recorder.exportDetailedCsv(s), "text/csv", true)
+                }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, "Exported: ${file.absolutePath}", Toast.LENGTH_LONG).show()
+                    if (shareAfter) {
+                        try {
+                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = mime
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, "PerfCat ${s.appLabel} Report")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(Intent.createChooser(sendIntent, "Share Performance Data"))
+                        } catch (_: Throwable) {
+                            Toast.makeText(context, "Saved to ${file.name}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
         SubScreenHeader(
             title = s?.appLabel ?: "Session Report",
@@ -393,12 +437,7 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
             trailing = {
                 if (s != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PillButton(text = "CSV") {
-                            scope.launch(Dispatchers.IO) {
-                                val f = recorder.exportCsv(s)
-                                withContext(Dispatchers.Main) { Toast.makeText(context, "Exported: ${f.absolutePath}", Toast.LENGTH_LONG).show() }
-                            }
-                        }
+                        PillButton(text = "Export") { showExportDialog = true }
                         PillButton(text = "Del", accentColor = Color(0xFFEF4444)) { recorder.deleteSession(s.filePath); onBack() }
                     }
                 }
