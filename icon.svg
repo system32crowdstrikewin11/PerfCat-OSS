@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Cat parody logo">
+  <defs>
+    <!-- Continuous cyan-to-blue gradient matching the original -->
+    <linearGradient id="logoGrad" gradientUnits="userSpaceOnUse" x1="20" y1="320" x2="492" y2="192">
+      <stop offset="0%" stop-color="#00d4f8"/>
+      <stop offset="52%" stop-color="#00a2fb"/>
+      <stop offset="100%" stop-color="#1f72f6"/>
+    </linearGradient>
+
+    <!-- Seamlessly fuses the cat neck into the outer circular ring -->
+    <clipPath id="ringInnerClip">
+      <circle cx="256" cy="256" r="214"/>
+    </clipPath>
+
+    <!-- True transparent negative-space cutouts (works on dark and light backgrounds) -->
+    <mask id="catCutouts">
+      <rect width="512" height="512" fill="white"/>
+      <!-- Slanted feline eye cutout -->
+      <path d="M 292 232 Q 317 224 335 245 Q 311 255 292 232 Z" fill="black"/>
+      <!-- Vertical slit pupil restored inside the eye -->
+      <ellipse cx="314" cy="240" rx="3.2" ry="8.5" transform="rotate(12 314 240)" fill="white"/>
+      <!-- Parody jagged hiss / fang snarl -->
+      <path d="M 258 328 Q 295 286 334 276 L 330 292 L 366 284 L 326 308 L 324 297 Q 294 304 258 328 Z" fill="black"/>
+    </mask>
+  </defs>
+
+  <!-- Outer circular ring -->
+  <circle cx="256" cy="256" r="223" fill="none" stroke="url(#logoGrad)" stroke-width="30"/>
+
+  <!-- Inner cat artwork -->
+  <g clip-path="url(#ringInnerClip)">
+    <!-- Main cat silhouette with negative-space cutouts -->
+    <path
+      fill="url(#logoGrad)"
+      mask="url(#catCutouts)"
+      d="M 56 368
+         C 88 292, 122 252, 160 222
+         C 142 184, 136 142, 146 108
+         Q 198 134, 242 184
+         C 286 182, 330 198, 348 232
+         C 354 244, 366 248, 380 254
+         C 390 258, 390 272, 382 284
+         C 376 296, 366 318, 342 326
+         C 292 342, 254 392, 240 472
+         L 56 472 Z"
+    />
+
+    <!-- Offset background ear (keeps the iconic white separation gap) -->
+    <path
+      fill="url(#logoGrad)"
+      d="M 184 108
+         Q 246 120, 284 174
+         Q 266 170, 250 172
+         Q 216 130, 184 108 Z"
+    />
+
+    <!-- Tapered cat whiskers balancing the right side of the ring -->
+    <g fill="url(#logoGrad)">
+      <path d="M 398 269 Q 422 262 448 259 Q 423 271 399 277 Z"/>
+      <path d="M 396 286 Q 422 287 447 293 Q 421 296 395 294 Z"/>
+      <path d="M 384 304 Q 410 311 434 326 Q 406 320 380 311 Z"/>
+    </g>
+  </g>
+</svg>

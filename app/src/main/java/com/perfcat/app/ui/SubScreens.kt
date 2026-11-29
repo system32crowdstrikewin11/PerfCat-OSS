@@ -1,0 +1,1083 @@
+package com.perfcat.app.ui
+
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.net.Uri
+import android.provider.Settings
+import android.util.LruCache
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import com.perfcat.app.PerfCatApp
+import com.perfcat.app.data.ProcessStat
+import com.perfcat.app.data.RecordedSession
+import com.perfcat.app.data.SubsystemClockInfo
+import com.perfcat.app.root.MtkHardware
+import com.perfcat.app.root.DeviceCaps
+import com.perfcat.app.root.PrivilegeMode
+import com.perfcat.app.root.RootShell
+import com.perfcat.app.root.ShizukuBridge
+import com.perfcat.app.service.PerfCatDaemonService
+import com.perfcat.app.util.BatteryOptHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+
+private data class MemStorageSnapshot(
+    val zram: MtkHardware.ZramInfo = MtkHardware.ZramInfo(0L, 60, "lz4", emptyList()),
+    val ddr: SubsystemClockInfo = SubsystemClockInfo("LPDDR5X DVFS", "", false, 0, 0, 0, emptyList(), 1_000_000.0),
+    val ufs: SubsystemClockInfo = SubsystemClockInfo("UFS 4.0 DVFS", "", false, 0, 0, 0, emptyList(), 1_000_000.0),
+    val ufsSched: String = "—",
+    val availScheds: List<String> = emptyList()
+)
+
+private data class SubChoice(val title: String, val options: List<String>, val selected: Int, val onPick: (Int) -> Unit)
+
+@Composable
+fun MemoryStorageScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var state by remember { mutableStateOf(MemStorageSnapshot()) }
+    var prompt by remember { mutableStateOf<SubChoice?>(null) }
+
+    LaunchedEffect(reloadKey) {
+        state = withContext(Dispatchers.IO) {
+            val z = MtkHardware.readZramInfo()
+            val d = MtkHardware.readDdrClockInfo()
+            val u = MtkHardware.readUfsClockInfo()
+            val (s, a) = MtkHardware.readUfsScheduler()
+            MemStorageSnapshot(z, d, u, s, a)
+        }
+    }
+
+    prompt?.let { p ->
+        MiuixChoiceDialog(title = p.title, options = p.options, selectedIndex = p.selected, onDismiss = { prompt = null }, onSelect = p.onPick)
+    }
+
+    val isRoot = live.privilegeMode == PrivilegeMode.ROOT
+    Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+        SubScreenHeader(title = "SWAP, DDR & UFS", onBack = onBack)
+        if (!isRoot) {
+            Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(text = "Disabled in Shizuku Mode", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFEAB308))
+                        Text(text = "ZRAM resizing, swappiness, page cache dropping, and DDR/UFS devfreq locks require Root (su) access.", fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                }
+            }
+            return@Column
+        }
+        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 28.dp)) {
+            item(key = "zram") {
+                SmallTitle(text = "ZRAM & Swap")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MiuixValueRow("ZRAM Disk Size", "${state.zram.diskSizeMb} MB") {
+                        val presets = listOf(2048L, 4096L, 6144L, 8192L, 12288L)
+                        val labels = presets.map { "${it / 1024} GB ($it MB)" }
+                        prompt = SubChoice("Resize ZRAM (resets swap)", labels, presets.indexOf(state.zram.diskSizeMb)) { i ->
+                            scope.launch(Dispatchers.IO) {
+                                val ok = MtkHardware.reconfigureZram(presets[i], state.zram.activeAlgo)
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(context, if (ok) "ZRAM resized" else "Resize failed", Toast.LENGTH_SHORT).show()
+                                    reloadKey++
+                                }
+                            }
+                        }
+                    }
+                    MiuixValueRow("Compression Algorithm", state.zram.activeAlgo) {
+                        if (state.zram.availableAlgos.isEmpty()) return@MiuixValueRow
+                        prompt = SubChoice("ZRAM Algorithm", state.zram.availableAlgos, state.zram.availableAlgos.indexOf(state.zram.activeAlgo)) { i ->
+                            scope.launch(Dispatchers.IO) {
+                                val ok = MtkHardware.reconfigureZram(state.zram.diskSizeMb.coerceAtLeast(2048L), state.zram.availableAlgos[i])
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(context, if (ok) "Algorithm updated" else "Failed", Toast.LENGTH_SHORT).show()
+                                    reloadKey++
+                                }
+                            }
+                        }
+                    }
+                    MiuixValueRow("vm.swappiness", "${state.zram.swappiness}") {
+                        val opts = listOf(10, 30, 60, 100, 130, 160)
+                        prompt = SubChoice("Set vm.swappiness", opts.map { "$it" }, opts.indexOf(state.zram.swappiness)) { i ->
+                            scope.launch(Dispatchers.IO) { MtkHardware.setSwappiness(opts[i]); withContext(Dispatchers.Main) { reloadKey++ } }
+                        }
+                    }
+                    Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp, top = 4.dp)) {
+                        PillButton(text = "Drop Page Caches & Compact RAM", modifier = Modifier.fillMaxWidth()) {
+                            scope.launch(Dispatchers.IO) {
+                                MtkHardware.dropCachesAndCompact()
+                                withContext(Dispatchers.Main) { Toast.makeText(context, "Caches dropped & memory compacted", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                    }
+                }
+            }
+            item(key = "ddr") { DevfreqSection("ddr", state.ddr, live.ddrFreqMhz, { prompt = it }, { reloadKey++ }) }
+            item(key = "ufs") { DevfreqSection("ufs", state.ufs, live.ufsFreqMhz, { prompt = it }, { reloadKey++ }) }
+            item(key = "ufs_io") {
+                SmallTitle(text = "UFS Block I/O Scheduler (All LUNs)")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MiuixValueRow("Active Scheduler", state.ufsSched) {
+                        if (state.availScheds.isEmpty()) return@MiuixValueRow
+                        prompt = SubChoice("UFS Scheduler", state.availScheds, state.availScheds.indexOf(state.ufsSched)) { i ->
+                            scope.launch(Dispatchers.IO) {
+                                MtkHardware.setUfsScheduler(state.availScheds[i])
+                                withContext(Dispatchers.Main) { Toast.makeText(context, "Applied ${state.availScheds[i]}", Toast.LENGTH_SHORT).show(); reloadKey++ }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DevfreqSection(
+    origKey: String,
+    info: SubsystemClockInfo,
+    liveMhz: Int,
+    onPickPrompt: (SubChoice) -> Unit,
+    onReload: () -> Unit
+) {
+    val context = LocalContext.current
+    val prefs = PerfCatApp.instance.prefs
+    val scope = rememberCoroutineScope()
+    SmallTitle(text = info.name)
+    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        if (!info.available) {
+            Box(modifier = Modifier.padding(14.dp)) {
+                Text(text = "Devfreq node not exposed on current kernel", fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+        } else {
+            val freqs = info.availableFreqsRaw
+            val isLocked = info.minFreqRaw == info.maxFreqRaw && info.maxFreqRaw > 0L
+            val curLabel = if (liveMhz > 0) "$liveMhz MHz" else info.formatMhz(info.curFreqRaw)
+            MiuixValueRow("Live Hardware Clock", curLabel, summary = info.path, valueColor = Color(0xFF38BDF8))
+            MiuixValueRow(
+                title = "Speed Lock",
+                value = if (isLocked) info.formatMhz(info.maxFreqRaw) else "Default",
+                valueColor = if (isLocked) Color(0xFF22C55E) else MiuixTheme.colorScheme.primary
+            ) {
+                val labels = listOf("Default") + freqs.map { info.formatMhz(it) }
+                val sel = if (isLocked) (freqs.indexOf(info.maxFreqRaw) + 1).coerceAtLeast(0) else 0
+                onPickPrompt(SubChoice("${info.name} Speed (MHz)", labels, sel) { i ->
+                    scope.launch(Dispatchers.IO) {
+                        val ok = if (i == 0) {
+                            MtkHardware.resetDevfreqToDefault(prefs, origKey, info)
+                        } else {
+                            val v = freqs[i - 1]
+                            MtkHardware.applyDevfreqRange(prefs, origKey, info.path, v, v)
+                        }
+                        withContext(Dispatchers.Main) {
+                            val msg = if (i == 0) "${info.name} restored to Default" else "Locked ${info.name} to ${info.formatMhz(freqs[i - 1])}"
+                            Toast.makeText(context, if (ok) msg else "Write rejected", Toast.LENGTH_SHORT).show()
+                            PerfCatApp.instance.repository.triggerImmediateRefresh()
+                            onReload()
+                        }
+                    }
+                })
+            }
+            MiuixValueRow("Min Freq Request", info.formatMhz(info.minFreqRaw)) {
+                val labels = freqs.map { info.formatMhz(it) }
+                onPickPrompt(SubChoice("Min ${info.name}", labels, freqs.indexOf(info.minFreqRaw)) { i ->
+                    val v = freqs[i]
+                    scope.launch(Dispatchers.IO) {
+                        MtkHardware.applyDevfreqRange(prefs, origKey, info.path, v, maxOf(v, info.maxFreqRaw))
+                        withContext(Dispatchers.Main) { onReload() }
+                    }
+                })
+            }
+            MiuixValueRow("Max Freq Request", info.formatMhz(info.maxFreqRaw)) {
+                val labels = freqs.map { info.formatMhz(it) }
+                onPickPrompt(SubChoice("Max ${info.name}", labels, freqs.indexOf(info.maxFreqRaw)) { i ->
+                    val v = freqs[i]
+                    scope.launch(Dispatchers.IO) {
+                        MtkHardware.applyDevfreqRange(prefs, origKey, info.path, minOf(info.minFreqRaw, v), v)
+                        withContext(Dispatchers.Main) { onReload() }
+                    }
+                })
+            }
+        }
+    }
+}
+
+@Composable
+fun SessionsScreen(onBack: () -> Unit, onOpenMonitors: () -> Unit, onOpenDetail: (String) -> Unit) {
+    val recorder = PerfCatApp.instance.recorder
+    val isRecording by recorder.isRecording.collectAsState()
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var sessions by remember { mutableStateOf<List<RecordedSession>>(emptyList()) }
+    val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
+
+    LaunchedEffect(reloadKey, isRecording) {
+        sessions = withContext(Dispatchers.IO) { recorder.listSessions() }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+        SubScreenHeader(
+            title = "FrameRate Stats",
+            onBack = onBack,
+            trailing = {
+                PillButton(text = if (isRecording) "Stop Rec" else "Overlays", active = isRecording, accentColor = Color(0xFFEF4444)) {
+                    if (isRecording) { recorder.stopRecording(); reloadKey++ } else onOpenMonitors()
+                }
+            }
+        )
+        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (sessions.isEmpty()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(text = "No FPS recordings yet", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(text = "Enable the 'FPS Recorder Pill' in Floating Monitors, launch any game, and tap the floating pill to start & stop a full telemetry recording.", fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
+                    }
+                }
+            } else {
+                items(sessions, key = { it.id }) { s ->
+                    SessionListCard(s = s, dateFmt = dateFmt, onClick = { onOpenDetail(s.filePath) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionAppIcon(packageName: String, contentDesc: String, boxSize: Dp = 38.dp) {
+    val context = LocalContext.current
+    val bmp by produceState<ImageBitmap?>(initialValue = AppIconLru.icons.get(packageName), key1 = packageName) {
+        if (packageName.isBlank() || packageName == "unknown.app" || packageName == "manual.session") return@produceState
+        val cached = AppIconLru.icons.get(packageName)
+        if (cached != null) { value = cached; return@produceState }
+        value = withContext(Dispatchers.IO) {
+            try {
+                val pm = context.packageManager
+                val ai = pm.getApplicationInfo(packageName, 0)
+                pm.getApplicationIcon(ai).toBitmap(64, 64).asImageBitmap().also { AppIconLru.icons.put(packageName, it) }
+            } catch (_: Exception) { null }
+        }
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier.size(boxSize).clip(RoundedCornerShape(10.dp))
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+    ) {
+        if (bmp != null) {
+            Image(bitmap = bmp!!, contentDescription = contentDesc, modifier = Modifier.size(boxSize - 4.dp))
+        } else {
+            PerfCatIcon(PcIcon.CHART, Color(0xFF38BDF8), size = boxSize * 0.52f)
+        }
+    }
+}
+
+@Composable
+private fun SessionListCard(s: RecordedSession, dateFmt: SimpleDateFormat, onClick: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(14.dp)
+        ) {
+            SessionAppIcon(packageName = s.packageName, contentDesc = s.appLabel, boxSize = 40.dp)
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(text = s.appLabel, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (s.graphicsApi.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val apiCol = if (s.graphicsApi.equals("Vulkan", true)) Color(0xFFF97316) else Color(0xFF38BDF8)
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(apiCol.copy(alpha = 0.16f)).padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(text = if (s.graphicsApi.equals("Vulkan", true)) "Vulkan" else "OpenGL ES", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = apiCol)
+                        }
+                    }
+                    if (s.renderResolution.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)).padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(text = s.renderResolution, fontSize = 10.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.85f))
+                        }
+                    }
+                }
+                val durSec = s.durationMs / 1000L
+                val durStr = if (durSec >= 60) "${durSec / 60}m ${durSec % 60}s" else "${durSec}s"
+                Text(text = "${dateFmt.format(Date(s.startedAtMs))}  •  $durStr  •  ${s.samples.size} samples", fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(modifier = Modifier.height(5.dp))
+                Text(text = String.format("AVG %.1f FPS  ·  5%% Low %.1f  ·  MAX %.1f°C  ·  AVG %.2fW", s.avgFps, s.fivePercentLowFps, s.maxTempC, s.avgPowerW), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+fun SessionDetailScreen(path: String, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val recorder = PerfCatApp.instance.recorder
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var session by remember { mutableStateOf<RecordedSession?>(null) }
+    var showNoteDialog by remember { mutableStateOf(false) }
+    val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
+
+    LaunchedEffect(path, reloadKey) { session = withContext(Dispatchers.IO) { recorder.loadSession(path) } }
+
+    val s = session
+    if (showNoteDialog && s != null) {
+        MiuixTextInputDialog(title = "Session Note", initialValue = s.note, hint = "Add game graphics / cooler notes...", onDismiss = { showNoteDialog = false }) { nv ->
+            recorder.updateNote(s.filePath, nv); reloadKey++
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+        SubScreenHeader(
+            title = s?.appLabel ?: "Session Report",
+            onBack = onBack,
+            trailing = {
+                if (s != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PillButton(text = "CSV") {
+                            scope.launch(Dispatchers.IO) {
+                                val f = recorder.exportCsv(s)
+                                withContext(Dispatchers.Main) { Toast.makeText(context, "Exported: ${f.absolutePath}", Toast.LENGTH_LONG).show() }
+                            }
+                        }
+                        PillButton(text = "Del", accentColor = Color(0xFFEF4444)) { recorder.deleteSession(s.filePath); onBack() }
+                    }
+                }
+            }
+        )
+
+        if (s == null) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Text("Loading session...", fontSize = 14.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+            return
+        }
+
+        val samples = s.samples
+        val dur = s.durationMs
+
+        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(key = "meta") {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+                            SessionAppIcon(packageName = s.packageName, contentDesc = s.appLabel, boxSize = 36.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = s.appLabel, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(text = s.packageName, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            listOf("Platform" to s.platform, "Model" to s.model, "OS" to "SDK(${s.sdkInt})", "Samples" to "${s.samples.size}").forEach { (k, v) ->
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                                    Text(text = k, fontSize = 10.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(text = v, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val durSec = s.durationMs / 1000L
+                        val durLabel = if (durSec >= 60) "${durSec / 60}m ${durSec % 60}s" else "${durSec}s"
+                        val apiDisplay = s.graphicsApi.ifBlank { "Unknown" }
+                        val apiColor = when {
+                            apiDisplay.equals("Vulkan", true) -> Color(0xFFF97316)
+                            apiDisplay.equals("OpenGL ES", true) -> Color(0xFF38BDF8)
+                            else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        }
+                        val vpDisplay = s.renderResolution.ifBlank { "N/A" }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.05f))
+                                .padding(vertical = 8.dp, horizontal = 6.dp)
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
+                                Text(text = "Graphics API", fontSize = 10.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(text = apiDisplay, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = apiColor, maxLines = 1)
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1.25f)) {
+                                Text(text = "Render Viewport", fontSize = 10.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = vpDisplay,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (s.renderResolution.isNotBlank()) Color(0xFF22C55E) else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(0.85f)) {
+                                Text(text = "Duration", fontSize = 10.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(text = durLabel, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "note") {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.fillMaxWidth().clickable { showNoteDialog = true }.padding(14.dp)) {
+                        Text(text = s.note.ifBlank { "Note not set, tap here to enter" }, fontSize = 13.sp, color = if (s.note.isBlank()) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+
+            item(key = "kpis") {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(text = dateFmt.format(Date(s.startedAtMs)), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        val kpis = listOf(
+                            Triple("MAX", String.format("%.1f", s.maxFps), "FPS"),
+                            Triple("MIN", String.format("%.1f", s.minFps), "FPS"),
+                            Triple("AVG", String.format("%.1f", s.avgFps), "FPS"),
+                            Triple("VARIANCE", String.format("%.1f", s.varianceFps), "FPS"),
+                            Triple("≥45FPS", String.format("%.1f%%", s.smoothnessGe45Pct), "Smoothness"),
+                            Triple("5% Low", String.format("%.1f", s.fivePercentLowFps), "FPS"),
+                            Triple("MAX", String.format("%.1f", s.maxTempC), "Temp °C"),
+                            Triple("AVG", String.format("%.2f", s.avgPowerW), "Power(W)")
+                        )
+                        for (r in 0..1) {
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                for (k in 0..3) {
+                                    val (top, big, bot) = kpis[r * 4 + k]
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f).padding(vertical = 6.dp)) {
+                                        Text(text = top, fontSize = 10.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                        Text(text = big, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                                        Text(text = bot, fontSize = 10.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (samples.isNotEmpty()) {
+                item(key = "chart_fps") {
+                    val peakFps = samples.maxOf { it.fps }
+                    val fpsCap = maxOf(60f, kotlin.math.ceil(peakFps / 10f) * 10f)
+                    val tempMax = maxOf(50f, kotlin.math.ceil((samples.maxOf { it.batTempC } + 2f) / 5f) * 5f)
+                    ChartCard("FPS & Temperature (°C)", "■ FPS (White)   ■ Temp °C (Orange)",
+                        listOf(ChartSeries("FPS", samples.map { it.fps }, Color(0xFFE5E7EB)), ChartSeries("Temp", samples.map { it.batTempC }, Color(0xFFEA580C), useRightAxis = true)),
+                        0f to fpsCap, 20f to tempMax, dur)
+                }
+                item(key = "chart_ft") {
+                    val spikes = samples.flatMap { it.frameTimeSpikes.ifEmpty { listOf(it.maxFrameTimeMs) } }
+                    val maxFt = spikes.maxOrNull() ?: 0f
+                    ChartCard("Frame Time (ms)", String.format("MAX: %.2f ms", maxFt),
+                        listOf(ChartSeries("FT", spikes.takeLast(180), Color(0xFF60A5FA), asBars = true)),
+                        0f to maxOf(50f, maxFt.coerceAtMost(160f)), null, dur, 160.dp)
+                }
+                item(key = "chart_cpu_pct") {
+                    ChartCard("CPU Usage (%)", "■ CPU 0~3 (Purple)   ■ CPU 4~6 (Cyan)   ■ CPU 7 (Orange)",
+                        listOf(ChartSeries("0-3", samples.map { it.cpuC0Pct.toFloat() }, Color(0xFFA855F7)), ChartSeries("4-6", samples.map { it.cpuC1Pct.toFloat() }, Color(0xFF22D3EE)), ChartSeries("7", samples.map { it.cpuC2Pct.toFloat() }, Color(0xFFF97316))),
+                        0f to 100f, null, dur)
+                }
+                item(key = "chart_cpu_mhz") {
+                    val peakCpu = samples.maxOf { maxOf(it.cpuC0Mhz, it.cpuC1Mhz, it.cpuC2Mhz) }
+                    val cpuCap = maxOf(3350f, peakCpu.toFloat())
+                    ChartCard("CPU Frequency (MHz)", "■ 0~3 (Purple)  ■ 4~6 (Cyan)  ■ 7 (Orange)  ·  MAX ${peakCpu} MHz",
+                        listOf(ChartSeries("0-3", samples.map { it.cpuC0Mhz.toFloat() }, Color(0xFFA855F7)), ChartSeries("4-6", samples.map { it.cpuC1Mhz.toFloat() }, Color(0xFF22D3EE)), ChartSeries("7", samples.map { it.cpuC2Mhz.toFloat() }, Color(0xFFF97316))),
+                        0f to cpuCap, null, dur)
+                }
+                item(key = "chart_gpu") {
+                    val gFreqs = samples.map { it.gpuMhz }
+                    val gPcts = samples.map { it.gpuPct }
+                    val peakGpu = gFreqs.maxOrNull() ?: 0
+                    val avgGpu = if (gFreqs.isEmpty()) 0 else gFreqs.average().toInt()
+                    val avgLoad = if (gPcts.isEmpty()) 0 else gPcts.average().toInt()
+                    // Exact hardware ceiling: Mali-G615 MC6 maxes at 1400 MHz (never fake 1500!)
+                    val gpuCap = maxOf(1400f, peakGpu.toFloat())
+                    ChartCard(
+                        "GPU Frequency (MHz) & Usage (%)",
+                        "■ Freq MAX ${peakGpu} / AVG ${avgGpu} MHz   ■ Load AVG ${avgLoad}%",
+                        listOf(ChartSeries("Freq", gFreqs.map { it.toFloat() }, Color(0xFF93C5FD)), ChartSeries("Usage", gPcts.map { it.toFloat() }, Color(0xFF2563EB), useRightAxis = true)),
+                        0f to gpuCap, 0f to 100f, dur
+                    )
+                }
+                item(key = "chart_ddr") {
+                    val dFreqs = samples.map { it.ddrMhz }
+                    val peakDdr = dFreqs.maxOrNull() ?: 0
+                    val avgDdr = if (dFreqs.isEmpty()) 0 else dFreqs.average().toInt()
+                    // Exact hardware ceiling: LPDDR5X maxes at 8533 MHz (never inflated 9386!)
+                    val ddrCap = when {
+                        peakDdr > 8533 -> peakDdr.toFloat()
+                        peakDdr > 4100 -> 8533f
+                        else -> maxOf(4100f, peakDdr.toFloat())
+                    }
+                    ChartCard(
+                        "DDR (MHz)",
+                        "■ LPDDR5X DVFSRC   MAX ${peakDdr} MHz · AVG ${avgDdr} MHz",
+                        listOf(ChartSeries("DDR", dFreqs.map { it.toFloat() }, Color(0xFF7DD3FC))),
+                        0f to ddrCap, null, dur, 150.dp
+                    )
+                }
+                item(key = "chart_pwr") {
+                    val absP = samples.map { abs(it.powerW) }
+                    val maxP = absP.maxOrNull() ?: 0f; val minP = absP.minOrNull() ?: 0f; val avgP = if (absP.isEmpty()) 0f else absP.average().toFloat()
+                    ChartCard("Power (W) & Capacity (%)", String.format("MAX: %.2fW   MIN: %.2fW   AVG: %.2fW", maxP, minP, avgP),
+                        listOf(ChartSeries("Power", absP, Color(0xFF93C5FD)), ChartSeries("Cap", samples.map { it.batteryPct.toFloat() }, Color(0xFF2563EB), useRightAxis = true)),
+                        0f to maxOf(10f, maxP + 2f), 0f to 100f, dur)
+                }
+                item(key = "chart_ctemp") {
+                    val ct = samples.map { it.cpuTempC }
+                    val maxCt = ct.maxOrNull() ?: 0f; val minCt = ct.minOrNull() ?: 0f; val avgCt = if (ct.isEmpty()) 0f else ct.average().toFloat()
+                    ChartCard("CPU Temperature (°C)", String.format("MAX: %.1f°C   MIN: %.1f°C   AVG: %.1f°C", maxCt, minCt, avgCt),
+                        listOf(ChartSeries("CPU", ct, Color(0xFF7DD3FC))),
+                        0f to maxOf(100f, maxCt + 10f), null, dur, 155.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChartCard(title: String, legend: String, series: List<ChartSeries>, leftRange: Pair<Float, Float>, rightRange: Pair<Float, Float>? = null, durationMs: Long, height: Dp = 170.dp) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(text = title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
+            Spacer(modifier = Modifier.height(6.dp))
+            TelemetryChart(series = series, leftRange = leftRange, rightRange = rightRange, totalDurationMs = durationMs, modifier = Modifier.fillMaxWidth().height(height))
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(text = legend, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        }
+    }
+}
+
+private object AppIconLru {
+    val labels = HashMap<String, String>(128)
+    val icons = LruCache<String, ImageBitmap>(36)
+    fun clear() { icons.evictAll() }
+}
+
+@Composable
+fun ProcessManagerScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val repo = PerfCatApp.instance.repository
+    val scope = rememberCoroutineScope()
+    val snap by repo.telemetry.collectAsState()
+
+    DisposableEffect(Unit) {
+        val prev = repo.includeProcesses
+        repo.includeProcesses = true
+        onDispose {
+            repo.includeProcesses = prev
+            AppIconLru.clear()
+        }
+    }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var sortMode by remember { mutableIntStateOf(0) }
+    var filterMode by remember { mutableIntStateOf(0) }
+    var showSortDialog by remember { mutableStateOf(false) }
+    var showFilterDialog by remember { mutableStateOf(false) }
+    var selectedProc by remember { mutableStateOf<ProcessStat?>(null) }
+
+    val sortLabels = listOf("By CPU", "By RES", "By PID", "No Sort")
+    val filterLabels = listOf("Apps", "Others", "All")
+
+    if (showSortDialog) MiuixChoiceDialog("Sort Processes", sortLabels, sortMode, { showSortDialog = false }) { sortMode = it }
+    if (showFilterDialog) MiuixChoiceDialog("Filter Processes", filterLabels, filterMode, { showFilterDialog = false }) { filterMode = it }
+
+    val isRootForProc = snap.privilegeMode == PrivilegeMode.ROOT
+    selectedProc?.let { p ->
+        val label = AppIconLru.labels[p.cmdline] ?: p.name
+        val opts = when {
+            p.isApp && isRootForProc -> listOf("Force Stop App (am force-stop)", "Kill Process (SIGKILL -9)", "Open Android App Info")
+            p.isApp -> listOf("Force Stop App (am force-stop)", "Open Android App Info")
+            isRootForProc -> listOf("Kill Process (SIGKILL -9)")
+            else -> listOf("System process (requires Root to kill)")
+        }
+        MiuixChoiceDialog(title = "$label (PID ${p.pid})", options = opts, onDismiss = { selectedProc = null }) { idx ->
+            val picked = opts.getOrNull(idx) ?: return@MiuixChoiceDialog
+            when {
+                picked.startsWith("Force Stop") -> scope.launch(Dispatchers.IO) {
+                    RootShell.exec("am force-stop '${p.cmdline}' 2>/dev/null")
+                    withContext(Dispatchers.Main) { Toast.makeText(context, "Force stopped ${p.cmdline}", Toast.LENGTH_SHORT).show() }
+                }
+                picked.startsWith("Kill Process") -> scope.launch(Dispatchers.IO) {
+                    RootShell.exec("kill -9 ${p.pid} 2>/dev/null")
+                    withContext(Dispatchers.Main) { Toast.makeText(context, "Killed PID ${p.pid}", Toast.LENGTH_SHORT).show() }
+                }
+                picked.startsWith("Open Android") -> {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${p.cmdline}")))
+                }
+            }
+        }
+    }
+
+    val rawProcs = snap.topProcesses
+    val displayed = remember(rawProcs, searchQuery, sortMode, filterMode) {
+        val q = searchQuery.trim().lowercase()
+        val filtered = rawProcs.filter { p ->
+            val catOk = when (filterMode) { 0 -> p.isApp; 1 -> !p.isApp; else -> true }
+            if (!catOk) return@filter false
+            if (q.isEmpty()) return@filter true
+            val lbl = AppIconLru.labels[p.cmdline].orEmpty().lowercase()
+            lbl.contains(q) || p.name.lowercase().contains(q) || p.cmdline.lowercase().contains(q) || p.pid.toString().contains(q)
+        }
+        when (sortMode) {
+            0 -> filtered.sortedWith(compareByDescending<ProcessStat> { it.cpuPercent }.thenByDescending { it.rssMb })
+            1 -> filtered.sortedByDescending { it.rssMb }
+            2 -> filtered.sortedBy { it.pid }
+            else -> filtered
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+        SubScreenHeader(title = "ProcessManager", onBack = onBack)
+
+        Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp)) {
+                PerfCatIcon(PcIcon.SEARCH, MiuixTheme.colorScheme.onSurfaceVariantSummary, size = 15.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(modifier = Modifier.weight(1f)) {
+                    if (searchQuery.isEmpty()) Text(text = "Search process name", fontSize = 13.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 13.5.sp),
+                        cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)).clickable { showSortDialog = true }.padding(horizontal = 9.dp, vertical = 6.dp)) {
+                    Text(text = "${sortLabels[sortMode]} ▾", fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurface)
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)).clickable { showFilterDialog = true }.padding(horizontal = 9.dp, vertical = 6.dp)) {
+                    Text(text = "${filterLabels[filterMode]} ▾", fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurface)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        Card(modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp, vertical = 4.dp)) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Box(modifier = Modifier.width(44.dp)) { PerfCatIcon(PcIcon.PROCESS, MiuixTheme.colorScheme.onSurfaceVariantSummary, size = 14.dp) }
+                    Text(text = "PID", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.weight(1.2f))
+                    Text(text = "RES", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, modifier = Modifier.weight(1f))
+                    Text(text = "CPU", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                }
+
+                LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
+                    items(displayed, key = { it.pid }) { p ->
+                        ProcessRowItem(p = p, onClick = { selectedProc = p })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProcessRowItem(p: ProcessStat, onClick: () -> Unit) {
+    val context = LocalContext.current
+    val meta by produceState<Pair<String, ImageBitmap?>>(
+        initialValue = (AppIconLru.labels[p.cmdline] ?: p.name) to AppIconLru.icons.get(p.cmdline),
+        key1 = p.cmdline
+    ) {
+        if (!p.isApp || p.cmdline.isBlank()) return@produceState
+        val cachedIcon = AppIconLru.icons.get(p.cmdline)
+        val cachedLabel = AppIconLru.labels[p.cmdline]
+        if (cachedIcon != null && cachedLabel != null) {
+            value = cachedLabel to cachedIcon
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            try {
+                val pm = context.packageManager
+                val ai = pm.getApplicationInfo(p.cmdline, 0)
+                val lbl = cachedLabel ?: pm.getApplicationLabel(ai).toString().also { AppIconLru.labels[p.cmdline] = it }
+                val bmp = cachedIcon ?: pm.getApplicationIcon(ai).toBitmap(48, 48).asImageBitmap().also { AppIconLru.icons.put(p.cmdline, it) }
+                lbl to bmp
+            } catch (_: Exception) {
+                p.name to null
+            }
+        }
+    }
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+        ) {
+            if (meta.second != null) {
+                Image(bitmap = meta.second!!, contentDescription = meta.first, modifier = Modifier.size(32.dp))
+            } else {
+                PerfCatIcon(if (p.isApp) PcIcon.ANDROID else PcIcon.CHIP, Color(0xFF38BDF8), size = 18.dp)
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = meta.first, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(text = p.cmdline.ifBlank { p.name }, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(modifier = Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(text = "${p.pid}", fontSize = 11.5.sp, color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.weight(1.2f))
+                Text(text = "${p.rssMb}MB", fontSize = 11.5.sp, color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.78f), modifier = Modifier.weight(1f))
+                Text(
+                    text = String.format("%.1f%%", p.cpuPercent),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (p.cpuPercent >= 1f) loadLevelColor(p.cpuPercent.toInt().coerceIn(0, 100)) else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
+            }
+        }
+    }
+}
+
+private data class UserAppRow(val label: String, val pkg: String, val enabled: Boolean)
+
+@Composable
+fun AppToolsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var apps by remember { mutableStateOf<List<UserAppRow>>(emptyList()) }
+
+    LaunchedEffect(reloadKey) {
+        apps = withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            pm.getInstalledApplications(0)
+                .filter { (it.flags and ApplicationInfo.FLAG_SYSTEM) == 0 && it.packageName != context.packageName }
+                .map { UserAppRow(pm.getApplicationLabel(it).toString(), it.packageName, it.enabled) }
+                .sortedBy { it.label.lowercase() }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+        SubScreenHeader(title = "Refresh & App Freezer", onBack = onBack)
+        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 28.dp)) {
+            item(key = "refresh") {
+                SmallTitle(text = "Global Refresh Rate")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(text = "Updates peak/min/user_refresh_rate and miui_refresh_rate", fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            listOf(0 to "Auto", 60 to "60 Hz", 90 to "90 Hz", 120 to "120 Hz").forEach { (hz, lbl) ->
+                                PillButton(text = lbl, modifier = Modifier.weight(1f)) {
+                                    scope.launch(Dispatchers.IO) {
+                                        MtkHardware.setRefreshRate(hz)
+                                        withContext(Dispatchers.Main) { Toast.makeText(context, "Refresh rate: $lbl", Toast.LENGTH_SHORT).show() }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item(key = "freezer_hdr") { SmallTitle(text = "User Apps (Tap to Freeze / Unfreeze)") }
+            items(apps, key = { it.pkg }) { appRow ->
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            scope.launch(Dispatchers.IO) {
+                                val cmd = if (appRow.enabled) "pm disable-user --user 0 '${appRow.pkg}'" else "pm enable '${appRow.pkg}'"
+                                RootShell.exec(cmd)
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(context, if (appRow.enabled) "Froze ${appRow.label}" else "Unfroze ${appRow.label}", Toast.LENGTH_SHORT).show()
+                                    reloadKey++
+                                }
+                            }
+                        }.padding(horizontal = 14.dp, vertical = 11.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = appRow.label, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                            Text(text = appRow.pkg, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
+                        Text(text = if (appRow.enabled) "Active" else "FROZEN", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (appRow.enabled) Color(0xFF22C55E) else Color(0xFF60A5FA))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = PerfCatApp.instance.prefs
+    val scope = rememberCoroutineScope()
+    val daemon by PerfCatDaemonService.status.collectAsState()
+    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
+    val shizuku by ShizukuBridge.state.collectAsState()
+
+    var prefMode by remember { mutableStateOf(prefs.preferredMode) }
+    var showModeDialog by remember { mutableStateOf(false) }
+    var daemonOn by remember(daemon.running) { mutableStateOf(prefs.daemonEnabled) }
+    var batOptIgnored by remember { mutableStateOf(BatteryOptHelper.isIgnoringBatteryOptimizations(context)) }
+    var precision by remember { mutableStateOf(prefs.precisionMonitor) }
+    var keepOn by remember { mutableStateOf(prefs.keepMonitorOn) }
+    var frametimePill by remember { mutableStateOf(prefs.showFrametimeOnRecord) }
+    var forceTimeStats by remember { mutableStateOf(prefs.forceFpsTimeStats) }
+    var bootApply by remember { mutableStateOf(prefs.applyOnBoot) }
+    var probeText by remember { mutableStateOf("Running live hardware probe...") }
+
+    LaunchedEffect(prefMode, shizuku.serviceBound) {
+        batOptIgnored = BatteryOptHelper.isIgnoringBatteryOptimizations(context)
+        probeText = withContext(Dispatchers.IO) { MtkHardware.runDiagnosticProbe().ifBlank { "No Root or Shizuku connection active." } }
+    }
+
+    if (showModeDialog) {
+        val modeKeys = listOf("auto", "shizuku", "root")
+        val modeLabels = listOf(
+            "Auto (Root → Shizuku fallback)",
+            "Shizuku Mode (Non-Root · FPS & Tools)",
+            "Root Mode (Full Hardware Control)"
+        )
+        MiuixChoiceDialog(
+            title = "Privilege Mode",
+            options = modeLabels,
+            selectedIndex = modeKeys.indexOf(prefMode).coerceAtLeast(0),
+            onDismiss = { showModeDialog = false }
+        ) { idx ->
+            val next = modeKeys[idx]
+            prefMode = next
+            prefs.preferredMode = next
+            scope.launch(Dispatchers.IO) {
+                if (next == "shizuku") {
+                    ShizukuBridge.refreshState()
+                    if (ShizukuBridge.isBinderAlive() && !ShizukuBridge.isPermissionGranted()) {
+                        withContext(Dispatchers.Main) { ShizukuBridge.requestPermission() }
+                    } else {
+                        ShizukuBridge.bindIfNeeded()
+                    }
+                }
+                RootShell.invalidatePrivilegeCache()
+                val active = RootShell.activeMode()
+                PerfCatApp.instance.repository.triggerImmediateRefresh()
+                withContext(Dispatchers.Main) {
+                    PerfCatDaemonService.sync(context)
+                    Toast.makeText(context, "Switched mode -> $active", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+        SubScreenHeader(title = "Settings & Probe", onBack = onBack)
+        LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 28.dp)) {
+            item(key = "privilege_mode_card") {
+                SmallTitle(text = "Access Mode & Shizuku (Non-Root)")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    val modeDisplay = when (prefMode) {
+                        "shizuku" -> "Shizuku"
+                        "root" -> "Root"
+                        else -> "Auto (${live.privilegeMode})"
+                    }
+                    MiuixValueRow(
+                        title = "Privilege Mode",
+                        value = modeDisplay,
+                        summary = if (live.privilegeMode == PrivilegeMode.SHIZUKU) "Shizuku active: FPS, Overlays & App Tools enabled; Root/Bypass disabled"
+                        else if (DeviceCaps.canUseDuchampFeatures()) "Root + duchamp: All hardware & Bypass features unlocked"
+                        else if (live.privilegeMode == PrivilegeMode.ROOT) "Root active (${DeviceCaps.deviceCodename}): Generic tuning & tools unlocked"
+                        else "Grant Root or start Shizuku to enable telemetry"
+                    ) { showModeDialog = true }
+
+                    val shzLabel = when {
+                        shizuku.serviceBound -> "Connected (uid ${shizuku.uid})"
+                        shizuku.binderAlive && shizuku.permissionGranted -> "Authorized · Tap to bind"
+                        shizuku.binderAlive -> "Tap to Grant"
+                        else -> "Not Running"
+                    }
+                    MiuixValueRow(
+                        title = "Shizuku Service",
+                        value = shzLabel,
+                        summary = "Non-root ADB Shell backend for FPS, Overlays, Process Mgr & Freezer",
+                        valueColor = if (shizuku.serviceBound) Color(0xFF22C55E) else Color(0xFF38BDF8)
+                    ) {
+                        ShizukuBridge.refreshState()
+                        if (!ShizukuBridge.isBinderAlive()) {
+                            Toast.makeText(context, "Open Shizuku app and start service first", Toast.LENGTH_LONG).show()
+                        } else if (!ShizukuBridge.isPermissionGranted()) {
+                            ShizukuBridge.requestPermission()
+                        } else {
+                            ShizukuBridge.bindIfNeeded()
+                            Toast.makeText(context, "Binding PerfCat Shizuku UserService...", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
+                    MiuixValueRow(
+                        title = "Device Features",
+                        value = if (DeviceCaps.canUseDuchampFeatures()) "Duchamp Unlocked" else DeviceCaps.deviceCodename,
+                        summary = if (DeviceCaps.isDuchamp) "POCO X6 Pro (duchamp) detected — full suite unlocks in Root mode"
+                        else "Universal multi-SoC mode (Qualcomm / Exynos / MediaTek fallbacks)",
+                        valueColor = if (DeviceCaps.canUseDuchampFeatures()) Color(0xFF22C55E) else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                }
+            }
+            item(key = "daemon_settings_card") {
+                SmallTitle(text = "Background Daemon & Battery Optimization")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MiuixSwitchRow(
+                        title = "Background Guardian Daemon",
+                        summary = if (daemon.running) "Healthy · ${daemon.checkCount} checks · ${daemon.driftFixes} bypass fixes" else "Stopped · Enable to guard bypass in background",
+                        checked = daemonOn
+                    ) { v ->
+                        daemonOn = v
+                        prefs.daemonEnabled = v
+                        PerfCatDaemonService.sync(context)
+                    }
+                    MiuixValueRow(
+                        title = "Daemon Status",
+                        value = if (daemon.running) "Running" else "Stopped",
+                        summary = daemon.lastEvent,
+                        valueColor = if (daemon.running && daemon.rootOk) Color(0xFF22C55E) else Color(0xFFEAB308)
+                    ) {
+                        if (prefs.daemonEnabled) {
+                            PerfCatDaemonService.triggerCheck(context)
+                            Toast.makeText(context, "Running daemon health check...", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    MiuixValueRow(
+                        title = "Battery Optimization",
+                        value = if (batOptIgnored) "Unrestricted" else "Disable Now",
+                        summary = if (batOptIgnored) "Whitelisted from Doze & background kill" else "Required so Android keeps the daemon alive",
+                        valueColor = if (batOptIgnored) Color(0xFF22C55E) else Color(0xFFEAB308)
+                    ) {
+                        BatteryOptHelper.requestIgnoreBatteryOptimizations(context)
+                    }
+                }
+            }
+            item(key = "settings_card") {
+                SmallTitle(text = "Monitor & FPS Engine")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MiuixSwitchRow("Force SurfaceFlinger TimeStats", "Use compositor TimeStats directly instead of Layer Latency (with auto-fallback)", forceTimeStats) { forceTimeStats = it; prefs.forceFpsTimeStats = it }
+                    MiuixSwitchRow("Precision monitor (250ms / 4Hz)", "Doubles live C-engine telemetry refresh from 500ms to 250ms", precision) { precision = it; prefs.precisionMonitor = it }
+                    MiuixSwitchRow("Keep monitor on", "Keep floating overlays active across standby", keepOn) { keepOn = it; prefs.keepMonitorOn = it }
+                    MiuixSwitchRow("Frametime on FPS pill", "Show live peak frametime (ms) alongside FPS while recording", frametimePill) { frametimePill = it; prefs.showFrametimeOnRecord = it }
+                    MiuixSwitchRow("Apply Tuner on Boot", "Restore saved cluster clocks & GPU profile after reboot", bootApply) { bootApply = it; prefs.applyOnBoot = it }
+                }
+            }
+            item(key = "probe_card") {
+                SmallTitle(text = "Hardware & Sysfs Node Probe")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        PillButton(text = "Re-run Hardware Probe", active = true, modifier = Modifier.fillMaxWidth()) {
+                            scope.launch(Dispatchers.IO) {
+                                val res = MtkHardware.runDiagnosticProbe()
+                                withContext(Dispatchers.Main) { probeText = res.ifBlank { "Root access unavailable." } }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)).padding(12.dp)) {
+                            Text(text = probeText, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.9f))
+                        }
+                    }
+                }
+            }
+            item(key = "about_perfcat") {
+                SmallTitle(text = "About")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MiuixValueRow("PerfCat", "v6.2.0 Root + Shizuku + RTSS", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                SmallTitle(text = "Credits")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MiuixValueRow(
+                        title = "FPS monitoring backend",
+                        value = "GitHub",
+                        summary = "rdevz-ph/FPS-Meter-Android · SurfaceFlinger latency FPS capture",
+                        onClick = { openExternalUrl(context, "https://github.com/rdevz-ph/FPS-Meter-Android") }
+                    )
+                    MiuixValueRow(
+                        title = "MTK / Duchamp tooling",
+                        value = "GitHub",
+                        summary = "Chandan977808/Duchamp-Essential · GPU profiles, GED & thermal unlock",
+                        onClick = { openExternalUrl(context, "https://github.com/Chandan977808/Duchamp-Essential") }
+                    )
+                    MiuixValueRow(
+                        title = "Bypass charging",
+                        value = "PerfCat original",
+                        summary = "Implemented by the PerfCat authors",
+                        valueColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun openExternalUrl(context: android.content.Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: Throwable) {
+        Toast.makeText(context, "No browser available for $url", Toast.LENGTH_SHORT).show()
+    }
+}

@@ -1,0 +1,181 @@
+package com.perfcat.app.data
+
+import android.content.Context
+
+class PrefsStore(context: Context) {
+    private val prefs = context.getSharedPreferences("perfcat_prefs_v3", Context.MODE_PRIVATE)
+
+    var overlayClassical: Boolean
+        get() = prefs.getBoolean("ov_classical", false)
+        set(v) = prefs.edit().putBoolean("ov_classical", v).apply()
+
+    var classicalExpanded: Boolean
+        get() = prefs.getBoolean("ov_classical_expanded", false)
+        set(v) = prefs.edit().putBoolean("ov_classical_expanded", v).apply()
+
+    var overlayProcess: Boolean
+        get() = prefs.getBoolean("ov_process", false)
+        set(v) = prefs.edit().putBoolean("ov_process", v).apply()
+
+    var overlayThread: Boolean
+        get() = prefs.getBoolean("ov_thread", false)
+        set(v) = prefs.edit().putBoolean("ov_thread", v).apply()
+
+    var overlayMini: Boolean
+        get() = prefs.getBoolean("ov_mini", false)
+        set(v) = prefs.edit().putBoolean("ov_mini", v).apply()
+
+    var overlayFpsPill: Boolean
+        get() = prefs.getBoolean("ov_fps_pill", false)
+        set(v) = prefs.edit().putBoolean("ov_fps_pill", v).apply()
+
+    var overlayTemp: Boolean
+        get() = prefs.getBoolean("ov_temp", false)
+        set(v) = prefs.edit().putBoolean("ov_temp", v).apply()
+
+    var overlayAfterburner: Boolean
+        get() = prefs.getBoolean("ov_afterburner", false)
+        set(v) = prefs.edit().putBoolean("ov_afterburner", v).apply()
+
+    /** 0 = Opaque Dark RTSS Box (default), 1 = Dark Box + Frametime Graph, 2 = Transparent OSD */
+    var afterburnerStyle: Int
+        get() = prefs.getInt("ov_afterburner_style_v2", 0)
+        set(v) = prefs.edit().putInt("ov_afterburner_style_v2", v).apply()
+
+    fun anyOverlayEnabled(): Boolean =
+        overlayClassical || overlayAfterburner || overlayProcess || overlayThread || overlayMini || overlayFpsPill || overlayTemp
+
+    fun disableAllOverlays() {
+        prefs.edit()
+            .putBoolean("ov_classical", false)
+            .putBoolean("ov_afterburner", false)
+            .putBoolean("ov_process", false)
+            .putBoolean("ov_thread", false)
+            .putBoolean("ov_mini", false)
+            .putBoolean("ov_fps_pill", false)
+            .putBoolean("ov_temp", false)
+            .apply()
+    }
+
+    var precisionMonitor: Boolean
+        get() = prefs.getBoolean("precision_monitor", false)
+        set(v) = prefs.edit().putBoolean("precision_monitor", v).apply()
+
+    var keepMonitorOn: Boolean
+        get() = prefs.getBoolean("keep_monitor_on", false)
+        set(v) = prefs.edit().putBoolean("keep_monitor_on", v).apply()
+
+    var showFrametimeOnRecord: Boolean
+        get() = prefs.getBoolean("show_frametime_rec", false)
+        set(v) = prefs.edit().putBoolean("show_frametime_rec", v).apply()
+
+    /** true = Force SurfaceFlinger TimeStats directly; false = Layer Latency with automatic TimeStats fallback */
+    var forceFpsTimeStats: Boolean
+        get() = prefs.getBoolean("fps_force_timestats", false)
+        set(v) = prefs.edit().putBoolean("fps_force_timestats", v).apply()
+
+    /** "auto" (Root -> Shizuku), "shizuku" (Force Non-Root Shizuku), or "root" (Root only) */
+    var preferredMode: String
+        get() = prefs.getString("preferred_priv_mode", "auto") ?: "auto"
+        set(v) = prefs.edit().putString("preferred_priv_mode", v).apply()
+
+    var daemonEnabled: Boolean
+        get() = prefs.getBoolean("daemon_enabled", true)
+        set(v) = prefs.edit().putBoolean("daemon_enabled", v).apply()
+
+    var bypassDesired: Boolean
+        get() = prefs.getBoolean("bypass_desired", false)
+        set(v) = prefs.edit().putBoolean("bypass_desired", v).apply()
+
+    var batteryOptPromptDismissed: Boolean
+        get() = prefs.getBoolean("bat_opt_prompt_dismissed", false)
+        set(v) = prefs.edit().putBoolean("bat_opt_prompt_dismissed", v).apply()
+
+    var applyOnBoot: Boolean
+        get() = prefs.getBoolean("apply_on_boot", false)
+        set(v) = prefs.edit().putBoolean("apply_on_boot", v).apply()
+
+    var bypassSpoofStatus: Boolean
+        get() = prefs.getBoolean("bypass_spoof_status", true)
+        set(v) = prefs.edit().putBoolean("bypass_spoof_status", v).apply()
+
+    var bypassSpoofCurrent: Boolean
+        get() = prefs.getBoolean("bypass_spoof_current", false)
+        set(v) = prefs.edit().putBoolean("bypass_spoof_current", v).apply()
+
+    var bypassCurrentSignNegative: Boolean
+        get() = prefs.getBoolean("bypass_cur_sign_neg", true)
+        set(v) = prefs.edit().putBoolean("bypass_cur_sign_neg", v).apply()
+
+    var bypassAutoUnplug: Boolean
+        get() = prefs.getBoolean("bypass_auto_unplug", true)
+        set(v) = prefs.edit().putBoolean("bypass_auto_unplug", v).apply()
+
+    var bypassThresholdEnabled: Boolean
+        get() = prefs.getBoolean("bypass_thresh_enabled", false)
+        set(v) = prefs.edit().putBoolean("bypass_thresh_enabled", v).apply()
+
+    var bypassThresholdPct: Int
+        get() = prefs.getInt("bypass_thresh_pct", 0)
+        set(v) = prefs.edit().putInt("bypass_thresh_pct", v).apply()
+
+    var chargeLimitEnabled: Boolean
+        get() = prefs.getBoolean("charge_limit_enabled", false)
+        set(v) = prefs.edit().putBoolean("charge_limit_enabled", v).apply()
+
+    var chargeLimitPct: Int
+        get() = prefs.getInt("charge_limit_pct", 80)
+        set(v) = prefs.edit().putInt("charge_limit_pct", v).apply()
+
+    var savedGpuProfile: String
+        get() = prefs.getString("saved_gpu_profile", "stock") ?: "stock"
+        set(v) = prefs.edit().putString("saved_gpu_profile", v).apply()
+
+    var savedThermalOrigSconfig: Int
+        get() = prefs.getInt("thermal_orig_sconfig", -999)
+        set(v) = prefs.edit().putInt("thermal_orig_sconfig", v).apply()
+
+    fun saveOriginalDevfreqBounds(key: String, minRaw: Long, maxRaw: Long) {
+        if (prefs.getLong("orig_${key}_min", -1L) <= 0L && minRaw > 0L && maxRaw > 0L) {
+            prefs.edit().putLong("orig_${key}_min", minRaw).putLong("orig_${key}_max", maxRaw).apply()
+        }
+    }
+
+    fun getOriginalDevfreqBounds(key: String): Pair<Long, Long>? {
+        val lo = prefs.getLong("orig_${key}_min", -1L)
+        val hi = prefs.getLong("orig_${key}_max", -1L)
+        return if (lo > 0L && hi > 0L) lo to hi else null
+    }
+
+    fun saveOverlayPos(key: String, x: Int, y: Int) {
+        prefs.edit().putInt("pos_${key}_x", x).putInt("pos_${key}_y", y).apply()
+    }
+
+    fun getOverlayPos(key: String, defX: Int, defY: Int): Pair<Int, Int> {
+        return prefs.getInt("pos_${key}_x", defX) to prefs.getInt("pos_${key}_y", defY)
+    }
+
+    fun saveBootCluster(policyId: Int, minKhz: Long, maxKhz: Long, gov: String) {
+        prefs.edit()
+            .putLong("boot_p${policyId}_min", minKhz)
+            .putLong("boot_p${policyId}_max", maxKhz)
+            .putString("boot_p${policyId}_gov", gov)
+            .apply()
+    }
+
+    fun getBootCluster(policyId: Int): Triple<Long, Long, String>? {
+        val min = prefs.getLong("boot_p${policyId}_min", -1L)
+        val max = prefs.getLong("boot_p${policyId}_max", -1L)
+        val gov = prefs.getString("boot_p${policyId}_gov", null)
+        if (min <= 0 || max <= 0 || gov.isNullOrEmpty()) return null
+        return Triple(min, max, gov)
+    }
+
+    fun clearBootClusters() {
+        val ed = prefs.edit()
+        for (p in listOf(0, 4, 7)) {
+            ed.remove("boot_p${p}_min").remove("boot_p${p}_max").remove("boot_p${p}_gov")
+        }
+        ed.apply()
+    }
+}

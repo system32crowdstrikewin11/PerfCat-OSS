@@ -1,0 +1,142 @@
+package com.perfcat.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.perfcat.app.PerfCatApp
+import com.perfcat.app.root.DeviceCaps
+import com.perfcat.app.root.PrivilegeMode
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.SmallTitle
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+@Composable
+fun MenuScreen(
+    onSwitchTab: (Int) -> Unit,
+    onOpenSub: (SubScreen) -> Unit
+) {
+    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
+    val isRoot = live.privilegeMode == PrivilegeMode.ROOT
+    val duchampUnlocked = isRoot && DeviceCaps.isDuchamp
+
+    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        item {
+            SmallTitle(text = "Overlays & FPS Tools (Root & Shizuku)")
+            MenuTileRow(
+                left = MenuTile(PcIcon.OVERLAY, Color(0xFFEA580C), "Monitors", "7 live floating overlays", enabled = true) { onOpenSub(SubScreen.Monitors) },
+                right = MenuTile(PcIcon.CHART, Color(0xFFF59E0B), "FPS Stats", "Recorded charts & CSV", enabled = true) { onOpenSub(SubScreen.Sessions) }
+            )
+        }
+        item {
+            SmallTitle(text = "System & App Tools (Root & Shizuku)")
+            MenuTileRow(
+                left = MenuTile(PcIcon.PROCESS, Color(0xFFA855F7), "Process Mgr", if (isRoot) "Search, sort & kill" else "Search & force-stop", enabled = true) { onOpenSub(SubScreen.ProcessManager) },
+                right = MenuTile(PcIcon.SNOWFLAKE, Color(0xFF38BDF8), "Refresh & Apps", "60/90/120Hz & freezer", enabled = true) { onOpenSub(SubScreen.AppTools) }
+            )
+        }
+        item {
+            SmallTitle(text = if (isRoot) "Hardware Tuning (Root Unlocked)" else "Hardware Tuning (Root Only)")
+            MenuTileRow(
+                left = MenuTile(
+                    PcIcon.CHIP,
+                    Color(0xFF3B82F6),
+                    "CPU & GPU",
+                    if (isRoot) "Clocks, governors & cores" else "Disabled in Shizuku",
+                    enabled = isRoot
+                ) { onSwitchTab(2) },
+                right = MenuTile(
+                    PcIcon.MEMORY,
+                    Color(0xFF06B6D4),
+                    "SWAP / DDR",
+                    if (isRoot) "ZRAM & subsystem DVFS" else "Disabled in Shizuku",
+                    enabled = isRoot
+                ) { onOpenSub(SubScreen.MemoryStorage) }
+            )
+        }
+        item {
+            SmallTitle(text = if (duchampUnlocked) "Duchamp Exclusive & Diagnostics" else "Power & Diagnostics")
+            MenuTileRow(
+                left = MenuTile(
+                    PcIcon.POWER,
+                    Color(0xFF22C55E),
+                    "Bypass Power",
+                    when {
+                        duchampUnlocked -> "Duchamp bypass & daemon"
+                        !isRoot -> "Disabled in Shizuku"
+                        else -> "Duchamp + Root only"
+                    },
+                    enabled = true
+                ) { onSwitchTab(3) },
+                right = MenuTile(PcIcon.WRENCH, Color(0xFF64748B), "Settings", "Mode, Shizuku & probe", enabled = true) { onOpenSub(SubScreen.Settings) }
+            )
+        }
+    }
+}
+
+private data class MenuTile(
+    val icon: PcIcon,
+    val accent: Color,
+    val title: String,
+    val subtitle: String,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun MenuTileRow(left: MenuTile, right: MenuTile) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        MenuTileCard(tile = left, modifier = Modifier.weight(1f))
+        MenuTileCard(tile = right, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun MenuTileCard(tile: MenuTile, modifier: Modifier) {
+    Card(modifier = modifier.alpha(if (tile.enabled) 1f else 0.55f)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clickable(onClick = tile.onClick).padding(horizontal = 12.dp, vertical = 14.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tile.accent.copy(alpha = 0.16f))
+            ) {
+                PerfCatIcon(tile.icon, tile.accent, size = 18.dp)
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = tile.title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(text = tile.subtitle, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+        }
+    }
+}

@@ -1,0 +1,419 @@
+package com.perfcat.app.ui
+
+import android.content.Intent
+import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import com.perfcat.app.PerfCatApp
+import com.perfcat.app.R
+import com.perfcat.app.root.DeviceCaps
+import com.perfcat.app.root.PrivilegeMode
+import com.perfcat.app.root.RootShell
+import com.perfcat.app.root.ShizukuBridge
+import com.perfcat.app.service.OverlayService
+import com.perfcat.app.service.PerfCatDaemonService
+import com.perfcat.app.util.BatteryOptHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Card
+import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.darkColorScheme
+import top.yukonga.miuix.kmp.theme.lightColorScheme
+
+sealed class SubScreen {
+    data object Monitors : SubScreen()
+    data object MemoryStorage : SubScreen()
+    data object Sessions : SubScreen()
+    data class SessionDetail(val path: String) : SubScreen()
+    data object ProcessManager : SubScreen()
+    data object AppTools : SubScreen()
+    data object Settings : SubScreen()
+}
+
+class MainActivity : ComponentActivity() {
+
+    private var initialTab by mutableIntStateOf(1)
+    private var batteryOptIgnored by mutableStateOf(true)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        if (intent?.action == "android.service.quicksettings.action.QS_TILE_PREFERENCES") {
+            initialTab = 3
+        }
+        batteryOptIgnored = BatteryOptHelper.isIgnoringBatteryOptimizations(this)
+        ShizukuBridge.init(this)
+
+        setContent {
+            val isDark = isSystemInDarkTheme()
+            val colors = remember(isDark) { if (isDark) darkColorScheme() else lightColorScheme() }
+            MiuixTheme(colors = colors) {
+                PerfCatRootShell(
+                    initialTab = initialTab,
+                    batteryOptIgnored = batteryOptIgnored,
+                    onRefreshBatteryOpt = { batteryOptIgnored = BatteryOptHelper.isIgnoringBatteryOptimizations(this@MainActivity) }
+                )
+            }
+        }
+
+        CoroutineScope(Dispatchers.IO).launch {
+            val mode = RootShell.activeMode()
+            if (mode != PrivilegeMode.NONE) {
+                RootShell.grantOverlayPermissions(packageName)
+                withContext(Dispatchers.Main) {
+                    if (PerfCatApp.instance.prefs.daemonEnabled && DeviceCaps.canUseDuchampFeatures()) {
+                        PerfCatDaemonService.sync(this@MainActivity)
+                    }
+                }
+            } else {
+                ShizukuBridge.refreshState()
+                withContext(Dispatchers.Main) {
+                    if (ShizukuBridge.isBinderAlive() && !ShizukuBridge.isPermissionGranted()) {
+                        ShizukuBridge.requestPermission()
+                    } else if (!ShizukuBridge.isBinderAlive()) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "PerfCat: Grant Root or start Shizuku for telemetry & FPS",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == "android.service.quicksettings.action.QS_TILE_PREFERENCES") initialTab = 3
+    }
+
+    override fun onStart() {
+        super.onStart()
+        PerfCatApp.instance.repository.retain()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        batteryOptIgnored = BatteryOptHelper.isIgnoringBatteryOptimizations(this)
+        ShizukuBridge.refreshState()
+        if (ShizukuBridge.isBinderAlive() && ShizukuBridge.isPermissionGranted()) {
+            ShizukuBridge.bindIfNeeded()
+        }
+        if (PerfCatApp.instance.prefs.daemonEnabled && DeviceCaps.canUseDuchampFeatures()) {
+            PerfCatDaemonService.sync(this)
+        }
+        if (PerfCatApp.instance.prefs.anyOverlayEnabled() && Settings.canDrawOverlays(this)) {
+            OverlayService.sync(this)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        PerfCatApp.instance.repository.release()
+    }
+}
+
+@Composable
+private fun PerfCatRootShell(
+    initialTab: Int,
+    batteryOptIgnored: Boolean,
+    onRefreshBatteryOpt: () -> Unit
+) {
+    val context = LocalContext.current
+    val prefs = PerfCatApp.instance.prefs
+    val scope = rememberCoroutineScope()
+    val pagerState = rememberPagerState(initialPage = initialTab, pageCount = { 4 })
+    val subStack = remember { mutableStateListOf<SubScreen>() }
+    val isRecording by PerfCatApp.instance.recorder.isRecording.collectAsState()
+    val daemonStatus by PerfCatDaemonService.status.collectAsState()
+    val liveSnap by PerfCatApp.instance.repository.telemetry.collectAsState()
+    val shizukuState by ShizukuBridge.state.collectAsState()
+
+    // Trigger immediate telemetry refresh as soon as Shizuku service connects
+    LaunchedEffect(shizukuState.serviceBound) {
+        if (shizukuState.serviceBound) {
+            RootShell.invalidatePrivilegeCache()
+            PerfCatApp.instance.repository.triggerImmediateRefresh()
+        }
+    }
+
+    var showBatOptDialog by remember(batteryOptIgnored, liveSnap.privilegeMode) {
+        mutableStateOf(
+            !batteryOptIgnored &&
+                !prefs.batteryOptPromptDismissed &&
+                liveSnap.privilegeMode != PrivilegeMode.NONE
+        )
+    }
+
+    val activeSub = subStack.lastOrNull()
+    LaunchedEffect(pagerState.currentPage, activeSub) {
+        PerfCatApp.instance.repository.includeProcesses =
+            (activeSub == null && pagerState.currentPage == 1) || (activeSub == SubScreen.ProcessManager)
+    }
+
+    BackHandler(enabled = subStack.isNotEmpty()) { subStack.removeAt(subStack.lastIndex) }
+
+    if (showBatOptDialog) {
+        Dialog(onDismissRequest = {
+            prefs.batteryOptPromptDismissed = true
+            showBatOptDialog = false
+        }) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PerfCatIcon(PcIcon.BATTERY, Color(0xFFEAB308), size = 22.dp)
+                        Text(
+                            text = "Disable Battery Optimization",
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MiuixTheme.colorScheme.onSurface
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = if (DeviceCaps.canUseDuchampFeatures()) {
+                            "Allow PerfCat to run unrestricted in the background so the Guardian Daemon stays alive, protects Bypass Charging against accidental resets, and keeps floating monitors running."
+                        } else {
+                            "Allow PerfCat to run unrestricted in the background so floating FPS monitors and session recordings never get killed by Android Doze."
+                        },
+                        fontSize = 13.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    PillButton(text = "Allow Unrestricted (Android Prompt)", active = true, modifier = Modifier.fillMaxWidth()) {
+                        showBatOptDialog = false
+                        BatteryOptHelper.requestIgnoreBatteryOptimizations(context)
+                    }
+                    if (liveSnap.privilegeMode == PrivilegeMode.ROOT) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        PillButton(text = "Auto-Whitelist via Root", active = true, accentColor = Color(0xFF22C55E), modifier = Modifier.fillMaxWidth()) {
+                            scope.launch(Dispatchers.IO) {
+                                val ok = BatteryOptHelper.whitelistViaRoot(context)
+                                withContext(Dispatchers.Main) {
+                                    onRefreshBatteryOpt()
+                                    showBatOptDialog = false
+                                    Toast.makeText(
+                                        context,
+                                        if (ok) "Battery optimization disabled via root" else "Whitelisted — verify in App Info",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    PillButton(text = "Later", modifier = Modifier.fillMaxWidth()) {
+                        prefs.batteryOptPromptDismissed = true
+                        showBatOptDialog = false
+                    }
+                }
+            }
+        }
+    }
+
+    Scaffold { _ ->
+        if (activeSub != null) {
+            when (activeSub) {
+                SubScreen.Monitors -> MonitorsScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
+                SubScreen.MemoryStorage -> MemoryStorageScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
+                SubScreen.Sessions -> SessionsScreen(
+                    onBack = { subStack.removeAt(subStack.lastIndex) },
+                    onOpenMonitors = { subStack.add(SubScreen.Monitors) },
+                    onOpenDetail = { path -> subStack.add(SubScreen.SessionDetail(path)) }
+                )
+                is SubScreen.SessionDetail -> SessionDetailScreen(path = activeSub.path, onBack = { subStack.removeAt(subStack.lastIndex) })
+                SubScreen.ProcessManager -> ProcessManagerScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
+                SubScreen.AppTools -> AppToolsScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
+                SubScreen.Settings -> SettingsScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
+            }
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 8.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_perfcat_logo),
+                        contentDescription = "PerfCat",
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "PerfCat",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MiuixTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val (badgeText, badgeCol) = when (liveSnap.privilegeMode) {
+                            PrivilegeMode.ROOT -> (if (DeviceCaps.isDuchamp) "ROOT" else "ROOT") to Color(0xFF22C55E)
+                            PrivilegeMode.SHIZUKU -> "SHIZUKU" to Color(0xFF38BDF8)
+                            PrivilegeMode.NONE -> "SETUP" to Color(0xFFEAB308)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(badgeCol.copy(alpha = 0.16f))
+                                .clickable { subStack.add(SubScreen.Settings) }
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Text(text = badgeText, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = badgeCol)
+                        }
+                        if (daemonStatus.running) {
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF22C55E)))
+                        }
+                    }
+                    if (isRecording) {
+                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFEF4444)))
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    HeaderActionChip("Monitors") { subStack.add(SubScreen.Monitors) }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    HeaderActionChip("FPS") { subStack.add(SubScreen.Sessions) }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                            .clickable { subStack.add(SubScreen.Settings) }
+                    ) {
+                        PerfCatIcon(PcIcon.SETTINGS, MiuixTheme.colorScheme.onSurface, size = 18.dp)
+                    }
+                }
+
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 0,
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                ) { page ->
+                    val vis = pagerState.currentPage == page
+                    when (page) {
+                        0 -> MenuScreen(
+                            onSwitchTab = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
+                            onOpenSub = { screen -> subStack.add(screen) }
+                        )
+                        1 -> OverviewScreen(isVisible = vis)
+                        2 -> TunerScreen(isVisible = vis)
+                        else -> PowerScreen(isVisible = vis)
+                    }
+                }
+
+                PerfCatBottomBar(
+                    selectedIndex = pagerState.currentPage,
+                    onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeaderActionChip(label: String, onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .clip(RoundedCornerShape(11.dp))
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 7.dp)
+    ) {
+        Text(text = label, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun PerfCatBottomBar(selectedIndex: Int, onSelect: (Int) -> Unit) {
+    val tabs = listOf(
+        PcIcon.MENU to "Menu",
+        PcIcon.OVERVIEW to "Overview",
+        PcIcon.TUNER to "Tuner",
+        PcIcon.POWER to "Power"
+    )
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+            .padding(5.dp)
+    ) {
+        tabs.forEachIndexed { idx, (icon, label) ->
+            val selected = idx == selectedIndex
+            val bg by animateColorAsState(if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent, label = "tabBg")
+            val fg by animateColorAsState(if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary, label = "tabFg")
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(bg)
+                    .clickable { onSelect(idx) }
+                    .padding(vertical = 7.dp)
+            ) {
+                PerfCatIcon(icon = icon, tint = fg, size = 18.dp)
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(text = label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = fg)
+            }
+        }
+    }
+}
