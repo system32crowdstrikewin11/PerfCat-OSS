@@ -48,11 +48,29 @@ Prebuilt APKs are published on the [Releases](https://github.com/system32crowdst
 - **Memory & Storage Control** *(Root only)*: ZRAM resize/algorithm/swappiness, LPDDR5X DVFS (`mtk-dvfsrc-devfreq` on MTK, generic devfreq elsewhere), UFS DVFS (`112b0000.ufshci` on Duchamp), and UFS block I/O scheduler across all LUNs.
 - **System Utilities** *(Root & Shizuku)*: Live Process Manager with kill, Global Refresh Rate switcher (OEM Auto / 60 / 90 / 120 Hz), App Freezer, and Live Node Probe.
 
+## Toolchain
+| Layer | Version |
+|---|---|
+| App Java/Kotlin bytecode | **Java 11** (`sourceCompatibility` / `targetCompatibility` / `jvmTarget = 11`) |
+| Core-library desugaring | **disabled** — no `coreLibraryDesugaring` dependency |
+| Gradle / AGP runtime | JDK 17 (AGP 8.x requirement) |
+| Gradle wrapper | 8.11.1 |
+| Android Gradle Plugin | 8.7.3 |
+| Kotlin | 2.0.21 |
+| Android SDK | `compileSdk 36`, `targetSdk 36`, `minSdk 24` |
+| NDK | 27.0.12077973 (arm64 native engine) |
+
+PerfCat compiles the app with the **Java 11 toolchain**: every Kotlin/Java source is
+emitted as Java 11 bytecode and there is **no desugaring step** (core-library
+desugaring is explicitly disabled). Only the Gradle/AGP harness itself runs on
+JDK 17, because AGP 8.x refuses to start on JDK 11.
+
 ## Building in Termux (ARM64)
 1. Ensure packages are installed in Termux:
    ```bash
    pkg install git openjdk-17 aapt2 unzip clang
    ```
+   `openjdk-17` only runs the Gradle harness — the app itself is built for Java 11.
    The Gradle version is pinned by the bundled wrapper (`gradle/wrapper`, Gradle 8.11.1) so the incompatible Gradle 9.x package is not needed.
 2. Clone the repo and run the automated Termux builder (auto-detects the Termux ARM64 `aapt2`, `$ANDROID_HOME` platform API, and Build Tools):
    ```bash
@@ -71,7 +89,8 @@ The launcher icon is generated from `icon.svg` (legacy PNG mipmaps plus an adapt
 ## Building with GitHub Actions
 `.github/workflows/build-apk.yml` builds the APK on every push to `main`, every pull request, and on manual dispatch:
 
-- JDK 17 runtime for Gradle/AGP, Android SDK 36, Build Tools 36.0.0, NDK 27. The app itself is compiled to **Java 11 bytecode** (`sourceCompatibility`/`targetCompatibility`/`jvmTarget = 11`) with core-library desugaring disabled, so no desugaring dependency is required.
+- Gradle/AGP run on JDK 17, and the app is compiled with the **Java 11 toolchain** (`sourceCompatibility` / `targetCompatibility` / `jvmTarget = 11`) with core-library desugaring disabled — no desugaring dependency is required.
+- Android SDK 36, Build Tools 36.0.0, NDK 27.
 - Compiles the native C root engine `app/src/main/c/perfcat_native.c` into `app/src/main/jniLibs/arm64-v8a/libperfcat_native.so` (16 KB page aligned).
 - Produces `PerfCat-<version>-debug.apk` and a **signed** `PerfCat-<version>-release.apk` when the signing secrets are configured (otherwise it falls back to `PerfCat-<version>-release-unsigned.apk`).
 - Verifies the release APK with `apksigner verify --print-certs`, writes `SHA256SUMS.txt`, uploads everything as workflow artifacts, and refreshes the rolling `latest` pre-release from `main`.
