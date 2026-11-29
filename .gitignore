@@ -24,3 +24,10 @@ app/src/main/jniLibs/*/libperfcat_native.so
 bhai.py
 *.zip
 *.log
+
+# Release signing material — never commit these
+keystore.properties
+*.jks
+*.keystore
+*.p12
+store.pass

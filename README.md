@@ -68,9 +68,32 @@ The launcher icon is generated from `icon.svg` (legacy PNG mipmaps plus an adapt
 
 - JDK 17 + Android SDK 35 + Build Tools 35.0.0 + NDK 27.
 - Compiles the native C root engine `app/src/main/c/perfcat_native.c` into `app/src/main/jniLibs/arm64-v8a/libperfcat_native.so` (16 KB page aligned).
-- Produces `PerfCat-<version>-debug.apk` (installable as-is) and `PerfCat-<version>-release-unsigned.apk`.
-- Uploads both as workflow artifacts, and refreshes the rolling `latest` pre-release from `main`.
-- Pushing a `v*` tag (e.g. `git tag v6.2.0 && git push origin v6.2.0`) creates a versioned GitHub Release with the APKs attached.
+- Produces `PerfCat-<version>-debug.apk` and a **signed** `PerfCat-<version>-release.apk` when the signing secrets are configured (otherwise it falls back to `PerfCat-<version>-release-unsigned.apk`).
+- Verifies the release APK with `apksigner verify --print-certs`, writes `SHA256SUMS.txt`, uploads everything as workflow artifacts, and refreshes the rolling `latest` pre-release from `main`.
+- Pushing a `v*` tag (e.g. `git tag v6.2.1 && git push origin v6.2.1`) creates a versioned GitHub Release with the APKs attached.
+
+### Release signing
+Release builds are signed with the project release key, stored **only** in repository secrets (never in git):
+
+| Secret | Value |
+|---|---|
+| `PERFCAT_KEYSTORE_BASE64` | `base64 -w0 perfcat-release.jks` |
+| `PERFCAT_KEYSTORE_PASSWORD` | keystore password |
+| `PERFCAT_KEY_ALIAS` | `perfcat` |
+| `PERFCAT_KEY_PASSWORD` | key password |
+
+The signing certificate (SHA-256) is printed by the workflow log and the release notes. To sign locally instead, create a git-ignored `keystore.properties` in the repo root:
+
+```properties
+storeFile=perfcat-release.jks
+storePassword=...
+keyAlias=perfcat
+keyPassword=...
+```
+
+then run `./gradlew assembleRelease` and install `app/build/outputs/apk/release/app-release.apk`.
+
+> Keep `perfcat-release.jks` and its passwords backed up — losing them means future builds can no longer update existing installs in place. Switching from a debug build to the release build also requires one uninstall, because the signing keys differ.
 
 ## Credits & Attribution
 PerfCat stands on the shoulders of these projects:

@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION_NAME: '6.2.0'
+  VERSION_NAME: '6.2.1'
 
 jobs:
   build:
@@ -45,6 +45,30 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Configure release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.PERFCAT_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.PERFCAT_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.PERFCAT_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.PERFCAT_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64}" ]; then
+            echo "::warning::PERFCAT_KEYSTORE_BASE64 is not set — release APK will be UNSIGNED."
+            exit 0
+          fi
+          printf '%s' "${KEYSTORE_BASE64}" | base64 -d > perfcat-release.jks
+          chmod 600 perfcat-release.jks
+          cat > keystore.properties <<EOF
+          storeFile=perfcat-release.jks
+          storePassword=${KEYSTORE_PASSWORD}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASSWORD}
+          EOF
+          chmod 600 keystore.properties
+          echo "SIGNING_READY=1" >> "$GITHUB_ENV"
+          echo "Release signing configured (alias: ${KEY_ALIAS})."
+
       - name: Build native C root engine (arm64-v8a)
         run: |
           set -euo pipefail
@@ -60,8 +84,25 @@ jobs:
       - name: Build debug APK
         run: ./gradlew assembleDebug --no-daemon --stacktrace
 
-      - name: Build release APK (unsigned)
+      - name: Build release APK
         run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Verify release signature
+        run: |
+          set -euo pipefail
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          SIGNED="app/build/outputs/apk/release/app-release.apk"
+          UNSIGNED="app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ -f "${SIGNED}" ]; then
+            "${APKSIGNER}" verify --verbose --print-certs "${SIGNED}" | tee dist-signature.txt
+            echo "SIGNED_APK=${SIGNED}" >> "$GITHUB_ENV"
+          elif [ -f "${UNSIGNED}" ]; then
+            echo "::warning::Release APK is unsigned (no signing secrets)."
+            echo "UNSIGNED_APK=${UNSIGNED}" >> "$GITHUB_ENV"
+          else
+            echo "::error::No release APK produced."
+            exit 1
+          fi
 
       - name: Collect APKs
         id: meta
@@ -73,17 +114,21 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk "dist/PerfCat-${VERSION}-debug.apk"
-          if [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            cp app/build/outputs/apk/release/app-release-unsigned.apk \
-               "dist/PerfCat-${VERSION}-release-unsigned.apk"
+          if [ -n "${SIGNED_APK:-}" ]; then
+            cp "${SIGNED_APK}" "dist/PerfCat-${VERSION}-release.apk"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          elif [ -n "${UNSIGNED_APK:-}" ]; then
+            cp "${UNSIGNED_APK}" "dist/PerfCat-${VERSION}-release-unsigned.apk"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
           ls -lh dist
+          ( cd dist && sha256sum ./*.apk > SHA256SUMS.txt && cat SHA256SUMS.txt )
 
       - name: Upload APK artifacts
         uses: actions/upload-artifact@v4
         with:
           name: PerfCat-APK-${{ github.sha }}
-          path: dist/*.apk
+          path: dist/*
           if-no-files-found: error
           retention-days: 30
 
@@ -107,7 +152,7 @@ jobs:
           prerelease: true
           generate_release_notes: false
           fail_on_unmatched_files: true
-          files: dist/*.apk
+          files: dist/*
           body: |
             Rolling build of the latest `main` commit.
 
@@ -115,6 +160,11 @@ jobs:
 
             PerfCat — root + Shizuku performance suite for Xiaomi Duchamp
             (POCO X6 Pro / MT6897 Dimensity 8300-Ultra, Mali-G615 MC6).
+            Also runs on other devices with generic fallbacks and without root via Shizuku.
+
+            `PerfCat-*-release.apk` is signed with the project release key when
+            signing secrets are configured; otherwise an `*-release-unsigned.apk` is attached.
+            `SHA256SUMS.txt` contains the checksums.
 
             Credits: FPS monitoring backend — https://github.com/rdevz-ph/FPS-Meter-Android
             MediaTek / Duchamp tooling — https://github.com/Chandan977808/Duchamp-Essential
@@ -138,14 +188,20 @@ jobs:
           tag_name: ${{ github.ref_name }}
           generate_release_notes: true
           fail_on_unmatched_files: true
-          files: dist/*.apk
+          files: dist/*
           body: |
             PerfCat ${{ github.ref_name }} — root + Shizuku performance suite for
             Xiaomi Duchamp (POCO X6 Pro / MT6897 Dimensity 8300-Ultra, Mali-G615 MC6).
+            Also runs on other devices with generic fallbacks and without root via Shizuku.
 
             Built automatically from `${{ github.sha }}` by GitHub Actions.
-            `*-debug.apk` is installable as-is; the `*-release-unsigned.apk` needs
-            your own signing key (`apksigner` / `zipalign`).
+
+            - `PerfCat-*-release.apk` — signed release build (install over older builds signed with the same key).
+            - `PerfCat-*-debug.apk` — debug build, installable as-is, but signed with the debug key.
+            - `SHA256SUMS.txt` — checksums for all attached APKs.
+
+            Duchamp-only features (bypass charging, thermal `sconfig` unlock, FCC tiers,
+            Guardian Daemon) stay locked unless the device is a Duchamp running Root mode.
 
             Credits: FPS monitoring backend — https://github.com/rdevz-ph/FPS-Meter-Android
             MediaTek / Duchamp tooling — https://github.com/Chandan977808/Duchamp-Essential
