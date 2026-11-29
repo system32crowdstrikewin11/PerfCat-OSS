@@ -114,18 +114,22 @@ jobs:
       - name: Verify Java 11 bytecode
         run: |
           set -euo pipefail
-          CLS="$(find app/build -path '*kotlin-classes*' -name '*.class' | head -n 1)"
-          if [ -z "${CLS}" ]; then
+          COUNT=0
+          BAD=0
+          while IFS= read -r CLS; do
+            COUNT=$((COUNT + 1))
+            MAJOR="$(od -An -t u1 -j 6 -N 2 "${CLS}" | awk '{print $1*256+$2}')"
+            if [ "${MAJOR}" -ne 55 ]; then
+              echo "::error::${CLS} has class-file major ${MAJOR}, expected 55 (Java 11)"
+              BAD=$((BAD + 1))
+            fi
+          done < <(find app/build -path '*kotlin-classes*' -name '*.class' -print)
+          echo "Checked ${COUNT} compiled class files; ${BAD} not Java 11 (major 55)."
+          if [ "${COUNT}" -eq 0 ]; then
             echo "::error::No compiled classes found"
             exit 1
           fi
-          MAJOR="$(od -An -t u1 -j 6 -N 2 "${CLS}" | awk '{print $1*256+$2}')"
-          echo "Sample class: ${CLS}"
-          echo "Class file major version: ${MAJOR} (55 = Java 11)"
-          if [ "${MAJOR}" -ne 55 ]; then
-            echo "::error::Expected Java 11 bytecode (55), got ${MAJOR}"
-            exit 1
-          fi
+          [ "${BAD}" -eq 0 ]
 
       - name: Verify release signature
         run: |
