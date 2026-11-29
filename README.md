@@ -2,18 +2,46 @@
 
 [![Build APK](https://github.com/system32crowdstrikewin11/PerfCat-releases/actions/workflows/build-apk.yml/badge.svg)](https://github.com/system32crowdstrikewin11/PerfCat-releases/actions/workflows/build-apk.yml)
 
-Native Kotlin root telemetry, hardware tuner, FPS recorder, and custom bypass-charging suite tailored for **Xiaomi Duchamp (POCO X6 Pro / MT6897 Dimensity 8300-Ultra, Mali-G615 MC6)** — engineered to compile cleanly on-device in **Termux + Gradle**.
+Native Kotlin performance-monitoring and tuning suite built primarily for **Xiaomi Duchamp (POCO X6 Pro / Redmi K70E — MT6897 Dimensity 8300-Ultra, Mali-G615 MC6)**, but **not limited to it**:
+
+- **Works on other devices** — PerfCat detects the SoC, GPU backend, CPU clusters and sysfs layout at runtime and falls back to generic paths, so it is usable on non-Duchamp MediaTek, Qualcomm and Exynos phones. Duchamp-specific controls simply stay hidden/locked there.
+- **Works without root** — **Shizuku mode** runs the FPS meter, overlays, overview telemetry, process manager, refresh-rate switcher and app freezer through the Shizuku ADB shell.
+- **Duchamp-only features are locked** — bypass charging, Xiaomi thermal `sconfig` unlock, MT6897 DDR reference steps, FCC tiers and the Guardian Daemon require **Duchamp + Root**; everywhere else they are shown as `LOCKED (non-duchamp device)` or `LOCKED (needs Root mode)`.
 
 Prebuilt APKs are published on the [Releases](https://github.com/system32crowdstrikewin11/PerfCat-releases/releases) page.
 
+## Compatibility & Privilege Matrix
+
+| Capability | Shizuku (no root) | Root — any device | Root — Duchamp |
+|---|:--:|:--:|:--:|
+| Overview telemetry (CPU / RAM / battery / thermal) | ✅ | ✅ | ✅ |
+| Floating overlays (7 monitors) | ✅ | ✅ | ✅ |
+| FPS meter, recorder, session charts & CSV export | ✅ | ✅ | ✅ |
+| Process manager | ✅ force-stop | ✅ kill | ✅ kill |
+| Refresh-rate switcher, app freezer, node probe | ✅ | ✅ | ✅ |
+| CPU/GPU governor & frequency tuning | ❌ | ✅ generic | ✅ + MT6897 profiles |
+| ZRAM, DDR/UFS DVFS, I/O scheduler | ❌ | ✅ generic | ✅ + reference steps |
+| Bypass charging, status spoof, FCC tiers | ❌ | ❌ | ✅ |
+| Xiaomi thermal `sconfig` unlock, Guardian Daemon | ❌ | ❌ | ✅ |
+
+- **GPU backends**: MediaTek Mali (`gpufreqv2` / `mtk-dvfsrc`), Qualcomm Adreno (`kgsl-3d0`) and Samsung Exynos (`sgpu` / Xclipse) are auto-detected; anything else falls back to scanning `/sys/class/devfreq/*gpu*`.
+- **Other SoCs**: CPU clusters, cpusets, governors, ZRAM and UFS paths are discovered at runtime, so generic root tuning works outside MediaTek too. Missing device-specific nodes are skipped instead of failing.
+- **Duchamp detection**: codename/board `duchamp` or model `2311DRK48*` (POCO X6 Pro / Redmi K70E).
+- **Privilege resolution**: `Auto (Root → Shizuku fallback)` by default; the active mode is shown in the UI and in the hardware probe.
+
+## Requirements
+- Android 12+ (`minSdk 31`), `arm64-v8a`.
+- **Either** root (`su` from KernelSU Next / Magisk) **or** [Shizuku](https://shizuku.rikka.app/) for non-root operation. Most telemetry and tools need one of the two; without either the app installs and opens but hardware data stays unavailable.
+- Duchamp-only features additionally need the device to actually be a Duchamp **and** Root mode.
+
 ## Included Features
-- **Overview Dashboard**: Live RAM/Swap ring & bars (`SwapCached`, `Dirty`, drop caches), Mali-G615 MC6 GPU clock/load/driver readback, top CPU processes, 8-core (`4+3+1`) per-core histograms & clocks, live wattage, voltage, battery temp, uptime, DDR & UFS clocks.
-- **6 Draggable Floating Overlays**: Classical Monitor (3 rings + monospace cluster readout), Mini Monitor bar, Temperature Monitor (`BAT/CPU/GPU/DDR/SOC`), FPS Recorder pill (tap to start/stop recording), Process Monitor, and Thread Monitor.
-- **FPS & Full Telemetry Recorder**: SurfaceFlinger `--latency` frame timestamp capture, JSONL session storage, CSV export, editable notes, 2x4 KPI grid (`MAX/MIN/AVG/VARIANCE`, `≥45FPS`, `5% Low`, `MAX Temp`, `AVG W`), and 8 custom Canvas charts (FPS+Temp, Frame Time spikes, CPU Usage/Freq per cluster, GPU Freq/Usage, DDR MHz, Power/Capacity, CPU Temp).
-- **MT6897 CPU & GPU Tuner**: `cpuset` editor, Cluster 0/1/2 frequency & governor pickers with Xiaomi `thermal_message/sconfig=6` unlock & OEM reset, 4 Duchamp Essential GPU profiles (`Stock Balanced`, `Gaming Dynamic`, `Battery Saver`, `Extreme Beast`), GED & Mali power policy controls, and `CPU0`–`CPU7` online toggles.
-- **Custom Duchamp Bypass Charging Toolbox**: Original PerfCat bypass-charging engine (`battery/constant_charge_current=0`, saved normal restore, `su -mm` tmpfs bind-mount status spoof `"Not charging"`, optional `current_now` cable-draw spoof with `bms/current_now` real fallback, live 5-sample average & peak USB cable draw, auto-restore on unplug, threshold automation, and Quick Settings Tile), plus `input_suspend` Charge Limit Control (80/85/90/95%) and 25–67W FCC tiers.
-- **Memory & Storage Control**: ZRAM resize/algorithm/swappiness, LPDDR5X DVFS (`mtk-dvfsrc-devfreq`), UFS 4.0 DVFS (`112b0000.ufshci`), and UFS block I/O scheduler across all LUNs.
-- **System Utilities**: Live Process Manager with kill, Global Refresh Rate switcher (OEM Auto / 60 / 90 / 120 Hz), App Freezer, and Live Node Probe.
+- **Overview Dashboard** *(Root & Shizuku, any device)*: Live RAM/Swap ring & bars (`SwapCached`, `Dirty`, drop caches), GPU clock/load/driver readback, top CPU processes, per-core histograms & clocks, live wattage, voltage, battery temp, uptime, DDR & UFS clocks. Mali-G615 MC6 values are the Duchamp reference; other GPUs are read through their own backends.
+- **7 Draggable Floating Overlays** *(Root & Shizuku)*: Classical Monitor (3 rings + monospace cluster readout), Mini Monitor bar, Temperature Monitor (`BAT/CPU/GPU/DDR/SOC`), FPS Recorder pill (tap to start/stop recording), Process Monitor, Thread Monitor, and the RTSS-style Afterburner overlay.
+- **FPS & Full Telemetry Recorder** *(Root & Shizuku)*: SurfaceFlinger `--latency` frame timestamp capture, JSONL session storage, CSV export, editable notes, 2x4 KPI grid (`MAX/MIN/AVG/VARIANCE`, `≥45FPS`, `5% Low`, `MAX Temp`, `AVG W`), and 8 custom Canvas charts (FPS+Temp, Frame Time spikes, CPU Usage/Freq per cluster, GPU Freq/Usage, DDR MHz, Power/Capacity, CPU Temp).
+- **CPU & GPU Tuner** *(Root only)*: `cpuset` editor, cluster frequency & governor pickers, and `CPU0`–`CPUn` online toggles discovered at runtime. On Duchamp/MT6897 this adds the Xiaomi `thermal_message/sconfig=6` unlock & OEM reset, 4 Duchamp Essential GPU profiles (`Stock Balanced`, `Gaming Dynamic`, `Battery Saver`, `Extreme Beast`), and GED & Mali power policy controls. On other devices only the generic controls are exposed.
+- **Duchamp Bypass Charging Toolbox** *(Duchamp + Root only — locked elsewhere)*: Original PerfCat bypass-charging engine (`battery/constant_charge_current=0`, saved normal restore, `su -mm` tmpfs bind-mount status spoof `"Not charging"`, optional `current_now` cable-draw spoof with `bms/current_now` real fallback, live 5-sample average & peak USB cable draw, auto-restore on unplug, threshold automation, and Quick Settings Tile), plus `input_suspend` Charge Limit Control (80/85/90/95%) and 25–67W FCC tiers.
+- **Memory & Storage Control** *(Root only)*: ZRAM resize/algorithm/swappiness, LPDDR5X DVFS (`mtk-dvfsrc-devfreq` on MTK, generic devfreq elsewhere), UFS DVFS (`112b0000.ufshci` on Duchamp), and UFS block I/O scheduler across all LUNs.
+- **System Utilities** *(Root & Shizuku)*: Live Process Manager with kill, Global Refresh Rate switcher (OEM Auto / 60 / 90 / 120 Hz), App Freezer, and Live Node Probe.
 
 ## Building in Termux (ARM64)
 1. Ensure packages are installed in Termux:
