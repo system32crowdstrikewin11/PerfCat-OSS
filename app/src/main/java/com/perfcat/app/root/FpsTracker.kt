@@ -194,7 +194,7 @@ object FpsTracker {
 
     fun detectRenderResolution(pkg: String, preferredLayer: String?): String {
         if (pkg.isBlank()) return ""
-        val escPkg = pkg.replace("'", "'\''")
+        val escPkg = pkg.replace("'", "'\\''")
         val dump = RootShell.execFps(
             "dumpsys SurfaceFlinger 2>/dev/null | grep -F -A 22 '$escPkg' | head -n 260"
         )
@@ -645,8 +645,11 @@ object FpsTracker {
                         resProbeAttempts = 0
                     }
                 }
-                if (currentRenderRes.isBlank() && resProbeAttempts < 3 && (tickCounter % 3 == 0)) {
-                    resProbeAttempts++
+                // Keep re-probing the real render resolution (as in 6.2.x): quickly while unknown,
+                // and every 5 ticks afterwards so splash/loading-screen buffers and dynamic
+                // resolution changes never leave a stale ("fake") value on screen.
+                val resProbeDue = if (currentRenderRes.isBlank()) (tickCounter % 2 == 0) else (tickCounter % 5 == 0)
+                if (resProbeDue) {
                     val res = detectRenderResolution(fgPkg, currentTargetLayer)
                     if (res.isNotBlank()) currentRenderRes = res
                 }

@@ -74,11 +74,18 @@ class AfterburnerOverlayView(context: Context) : View(context) {
         color = Color.parseColor("#FF7A00")
     }
 
+    private val graphDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.parseColor("#FF7A00")
+    }
+
     private val bgRect = RectF()
     private val graphRect = RectF()
     private val graphPath = Path()
 
     private val ftHistory = ArrayDeque<Float>(48)
+    private var idleStreak = 0
+    private var lastGoodFt = 0f
     private var snapshot: LiveTelemetry = LiveTelemetry()
 
     /** 0 = Opaque Dark Box (default), 1 = Opaque Dark Box + Frametime Graph, 2 = Transparent OSD */
@@ -121,11 +128,16 @@ class AfterburnerOverlayView(context: Context) : View(context) {
     fun updateTelemetry(s: LiveTelemetry) {
         snapshot = s
         if (s.fps >= 0.1f) {
+            idleStreak = 0
             val ft = if (s.maxFrameTimeMs > 0.5f) s.maxFrameTimeMs else (1000f / s.fps)
-            ftHistory.addLast(ft.coerceIn(4f, 66.7f))
+            lastGoodFt = ft.coerceIn(4f, 66.7f)
+            ftHistory.addLast(lastGoodFt)
             while (ftHistory.size > 44) ftHistory.removeFirst()
         } else if (ftHistory.isNotEmpty()) {
-            ftHistory.addLast(0f)
+            // A momentary 0 FPS sample (latency poll hiccup) must not tear the line apart:
+            // hold the last good value for up to 2 ticks, only then break the line.
+            idleStreak++
+            ftHistory.addLast(if (idleStreak <= 2 && lastGoodFt > 0f) lastGoodFt else 0f)
             while (ftHistory.size > 44) ftHistory.removeFirst()
         }
         invalidate()
@@ -320,18 +332,32 @@ class AfterburnerOverlayView(context: Context) : View(context) {
                 val stepX = gw / 43f
                 val startIdx = (44 - ftHistory.size).coerceAtLeast(0)
                 var started = false
+                var segLen = 0
+                var lastX = 0f
+                var lastY = 0f
+                // A segment of exactly one point draws nothing with a Path, so render it as a dot
+                fun flushLoneDot() {
+                    if (started && segLen == 1) {
+                        canvas.drawCircle(lastX, lastY, graphLinePaint.strokeWidth * 0.75f, graphDotPaint)
+                    }
+                }
                 for (i in ftHistory.indices) {
                     val ft = ftHistory[i]
-                    if (ft <= 0f) { started = false; continue }
+                    if (ft <= 0f) { flushLoneDot(); started = false; segLen = 0; continue }
                     val x = gLeft + (startIdx + i) * stepX
                     val y = gBot - (ft.coerceIn(0f, 50f) / 50f) * (graphH - 2f * density) - 1f * density
                     if (!started) {
                         graphPath.moveTo(x, y)
                         started = true
+                        segLen = 1
                     } else {
                         graphPath.lineTo(x, y)
+                        segLen++
                     }
+                    lastX = x
+                    lastY = y
                 }
+                flushLoneDot()
                 canvas.drawPath(graphPath, graphLinePaint)
             }
         }

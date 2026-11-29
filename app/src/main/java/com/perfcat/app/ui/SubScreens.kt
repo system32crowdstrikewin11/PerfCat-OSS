@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
 import androidx.core.content.FileProvider
+import com.perfcat.app.data.ReportImageExporter
 import android.provider.Settings
 import android.util.LruCache
 import android.widget.Toast
@@ -390,40 +391,47 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
 
     if (showExportDialog && s != null) {
         val exportOptions = listOf(
+            "Full Benchmark Log (Image)",
+            "Quick FPS Summary (Image)",
             "Summary Data (CSV)",
             "Full Detailed Data (CSV)",
-            "Full Detailed Data (JSON)",
-            "Summary Data (CSV) + Share",
-            "Full Detailed Data (CSV) + Share"
+            "Full Detailed Data (JSON)"
         )
         MiuixChoiceDialog(
             title = "Export Performance Data",
             options = exportOptions,
             onDismiss = { showExportDialog = false }
         ) { idx ->
+            showExportDialog = false
             scope.launch(Dispatchers.IO) {
-                val (file, mime, shareAfter) = when (idx) {
-                    0 -> Triple(recorder.exportSummaryCsv(s), "text/csv", false)
-                    1 -> Triple(recorder.exportDetailedCsv(s), "text/csv", false)
-                    2 -> Triple(recorder.exportDetailedJson(s), "application/json", false)
-                    3 -> Triple(recorder.exportSummaryCsv(s), "text/csv", true)
-                    else -> Triple(recorder.exportDetailedCsv(s), "text/csv", true)
+                val result = runCatching {
+                    val images = ReportImageExporter(context)
+                    when (idx) {
+                        0 -> images.exportFullReport(s).let { Triple(it, "image/png", images.saveToGallery(it)) }
+                        1 -> images.exportQuickSummary(s).let { Triple(it, "image/png", images.saveToGallery(it)) }
+                        2 -> Triple(recorder.exportSummaryCsv(s), "text/csv", false)
+                        3 -> Triple(recorder.exportDetailedCsv(s), "text/csv", false)
+                        else -> Triple(recorder.exportDetailedJson(s), "application/json", false)
+                    }
                 }
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "Exported: ${file.absolutePath}", Toast.LENGTH_LONG).show()
-                    if (shareAfter) {
-                        try {
-                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = mime
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, "PerfCat ${s.appLabel} Report")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(Intent.createChooser(sendIntent, "Share Performance Data"))
-                        } catch (_: Throwable) {
-                            Toast.makeText(context, "Saved to ${file.name}", Toast.LENGTH_SHORT).show()
+                    val (file, mime, inGallery) = result.getOrNull() ?: run {
+                        Toast.makeText(context, "Export failed: ${result.exceptionOrNull()?.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
+                        return@withContext
+                    }
+                    val where = if (inGallery) "Pictures/PerfCat" else file.absolutePath
+                    Toast.makeText(context, "Exported: $where", Toast.LENGTH_LONG).show()
+                    try {
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = mime
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "PerfCat ${s.appLabel} Report")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
+                        context.startActivity(Intent.createChooser(sendIntent, "Share Performance Data"))
+                    } catch (_: Throwable) {
+                        // Sharing is optional; the file is already saved
                     }
                 }
             }
@@ -1111,7 +1119,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v6.3.4 Universal GPU + Basic/Shizuku/Root + RTSS", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
+                    MiuixValueRow("PerfCat", "v6.3.5 Universal GPU + Basic/Shizuku/Root + RTSS", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 SmallTitle(text = "Credits")
