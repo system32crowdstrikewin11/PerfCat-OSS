@@ -18,13 +18,13 @@ Prebuilt APKs are published on the [Releases](https://github.com/system32crowdst
 ## Building in Termux (ARM64)
 1. Ensure packages are installed in Termux:
    ```bash
-   pkg install openjdk-17 aapt2 unzip
+   pkg install git openjdk-17 aapt2 unzip clang
    ```
    The Gradle version is pinned by the bundled wrapper (`gradle/wrapper`, Gradle 8.11.1) so the incompatible Gradle 9.x package is not needed.
-2. Unzip and run the automated Termux builder (auto-detects the Termux ARM64 `aapt2`, `$ANDROID_HOME` platform API, and Build Tools):
+2. Clone the repo and run the automated Termux builder (auto-detects the Termux ARM64 `aapt2`, `$ANDROID_HOME` platform API, and Build Tools):
    ```bash
-   unzip DuchampPerfSuite-Termux.zip
-   cd DuchampPerfSuite
+   git clone https://github.com/system32crowdstrikewin11/PerfCat-releases.git
+   cd PerfCat-releases
    chmod +x build-termux.sh gradlew
    ./build-termux.sh assembleDebug
    ```
