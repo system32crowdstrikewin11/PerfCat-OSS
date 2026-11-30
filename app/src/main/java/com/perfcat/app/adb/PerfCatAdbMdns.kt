@@ -289,25 +289,33 @@ class PerfCatAdbMdns(
         val bestAddr = matchedAddrs.firstOrNull { it is Inet4Address } ?: matchedAddrs.firstOrNull()
         val resolvedHost = bestAddr?.hostAddress?.substringBefore('%').orEmpty()
 
-        // Accept any local-interface or loopback-scoped endpoint with a valid port (1..65535)
+        val hostText = candidateAddrs.joinToString { it.hostAddress ?: "?" }
         if (candidateAddrs.isNotEmpty() && bestAddr == null) {
-            diag("port $port rejected: host ${candidateAddrs.joinToString { it.hostAddress ?: "?" }} not on this device")
+            // Android often hides our own interfaces from apps (NetworkInterface comes back empty/partial),
+            // so the address match can fail even for this device's own Wi-Fi IP. Fall back to hard proof:
+            // if something is genuinely listening on this port on loopback, the service is local.
+            if (!PerfCatAdbPorts.isListeningLocally(port)) {
+                diag("port $port rejected: host $hostText not local and port not listening on loopback")
+                return
+            }
+            diag("accepted port $port (listening on loopback; address match unavailable, host $hostText)")
+            report(ResolvedAdbEndpoint("127.0.0.1", port), info.serviceName)
             return
         }
-        // Shizuku-style: only trust a port that is genuinely listening on this device
-        // (checked on loopback and on the resolved local address).
+        // Shizuku-style: only trust a port that is genuinely listening on this device.
         if (!PerfCatAdbPorts.isListeningLocally(port, resolvedHost)) {
             diag("port $port rejected: nothing listening (stale)")
             return
         }
-        if (candidateAddrs.isEmpty() || bestAddr != null) {
-            diag("accepted port $port host=$resolvedHost")
-            val ep = ResolvedAdbEndpoint(host = resolvedHost.ifBlank { "127.0.0.1" }, port = port)
-            if (ep != lastReported) {
-                lastReported = ep
-                reportedName = info.serviceName
-                onEndpointChanged(ep)
-            }
+        diag("accepted port $port host=$resolvedHost")
+        report(ResolvedAdbEndpoint(host = resolvedHost.ifBlank { "127.0.0.1" }, port = port), info.serviceName)
+    }
+
+    private fun report(ep: ResolvedAdbEndpoint, name: String?) {
+        if (ep != lastReported) {
+            lastReported = ep
+            reportedName = name
+            onEndpointChanged(ep)
         }
     }
 
