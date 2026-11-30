@@ -222,9 +222,9 @@ fun OverviewScreen(isVisible: Boolean = true) {
                                     .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.05f))
                                     .padding(horizontal = 7.dp, vertical = 5.dp)
                             ) {
-                                ChipBadgeArtwork(profile = chipProfile, size = 34.dp)
+                                ChipBadgeArtwork(profile = chipProfile, size = 38.dp)
                                 Column(modifier = Modifier.weight(1f)) {
-                                    val displayChip = chipProfile.marketingName.ifBlank { s.socName }
+                                    val displayChip = chipProfile.compactName.ifBlank { chipProfile.marketingName.ifBlank { s.socName } }
                                     Text(text = displayChip, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     val subMeta = buildString {
                                         append(s.socName)
@@ -342,8 +342,8 @@ internal fun ChipBadgeArtwork(profile: ChipProfile, size: Dp) {
             Image(
                 bitmap = imgBmp,
                 contentDescription = profile.marketingName,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize().padding(3.dp)
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
         } else {
             Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
