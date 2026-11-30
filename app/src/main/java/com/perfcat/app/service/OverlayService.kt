@@ -462,7 +462,6 @@ class OverlayService : Service() {
             }
         } else if (!p.overlayAfterburner && afterburnerView != null) {
             safeRemove(afterburnerView); afterburnerView = null
-        safeRemove(pcHudView); pcHudView = null
         }
 
         if (p.overlayPcHud && pcHudView == null) {
@@ -623,6 +622,7 @@ class OverlayService : Service() {
         safeRemove(procView); procView = null
         safeRemove(threadView); threadView = null
         safeRemove(afterburnerView); afterburnerView = null
+        safeRemove(pcHudView); pcHudView = null
     }
 
     private fun safeRemove(v: View?) {
