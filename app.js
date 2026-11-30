@@ -28,6 +28,7 @@
     activeId: null,
     compareId: "",
     hoverIndex: -1,
+    chartHighlights: {},
     chartEntries: []
   };
 
@@ -351,7 +352,7 @@
 
     const fpsSeries = [
       { name: "FPS", values: s.map((x) => x.fps), color: PALETTE.white },
-      { name: "Temp", values: s.map((x) => x.batTempC), color: PALETTE.tempOrange, useRightAxis: true }
+      { name: "Temp °C", values: s.map((x) => x.batTempC), color: PALETTE.tempOrange, useRightAxis: true }
     ];
     let fpsLegend = "■ FPS (White)   ■ Temp °C (Orange)";
     if (compareSession?.samples?.length) {
@@ -422,7 +423,7 @@
         id: "ft",
         title: "Frame Time (ms)",
         legend: `MAX: ${maxFt.toFixed(2)} ms`,
-        series: [{ name: "FT", values: ftVisible, color: PALETTE.barBlue, asBars: true }],
+        series: [{ name: "Frame Time", values: ftVisible, color: PALETTE.barBlue, asBars: true }],
         leftRange: [0, Math.max(50, Math.min(160, maxFt))],
         rightRange: null
       },
@@ -431,9 +432,9 @@
         title: "CPU Usage (%)",
         legend: "■ C0 (Purple)   ■ C1 (Cyan)   ■ C2 (Orange)",
         series: [
-          { name: "0-3", values: s.map((x) => x.cpuC0Pct), color: PALETTE.purple },
-          { name: "4-6", values: s.map((x) => x.cpuC1Pct), color: PALETTE.cyan },
-          { name: "7", values: s.map((x) => x.cpuC2Pct), color: PALETTE.orange }
+          { name: "Cluster 0", values: s.map((x) => x.cpuC0Pct), color: PALETTE.purple },
+          { name: "Cluster 1", values: s.map((x) => x.cpuC1Pct), color: PALETTE.cyan },
+          { name: "Cluster 2", values: s.map((x) => x.cpuC2Pct), color: PALETTE.orange }
         ],
         leftRange: [0, 100],
         rightRange: null
@@ -443,9 +444,9 @@
         title: "CPU Frequency (MHz)",
         legend: `■ C0 (Purple)  ■ C1 (Cyan)  ■ C2 (Orange)  ·  MAX ${peakCpu} MHz${advCpu > 0 ? ` / CAP ${advCpu}` : ""}`,
         series: [
-          { name: "0-3", values: s.map((x) => x.cpuC0Mhz), color: PALETTE.purple },
-          { name: "4-6", values: s.map((x) => x.cpuC1Mhz), color: PALETTE.cyan },
-          { name: "7", values: s.map((x) => x.cpuC2Mhz), color: PALETTE.orange }
+          { name: "Cluster 0", values: s.map((x) => x.cpuC0Mhz), color: PALETTE.purple },
+          { name: "Cluster 1", values: s.map((x) => x.cpuC1Mhz), color: PALETTE.cyan },
+          { name: "Cluster 2", values: s.map((x) => x.cpuC2Mhz), color: PALETTE.orange }
         ],
         leftRange: [0, cpuCap],
         rightRange: null
@@ -455,8 +456,8 @@
         title: "GPU Frequency (MHz) & Usage (%)",
         legend: `■ Freq MAX ${peakGpu} / AVG ${avgGpu} MHz${advGpu > 0 ? ` (CAP ${advGpu})` : ""}   ■ Load AVG ${avgGpuLoad}%`,
         series: [
-          { name: "Freq", values: gFreqs, color: PALETTE.lightBlue },
-          { name: "Usage", values: gPcts, color: PALETTE.deepBlue, useRightAxis: true }
+          { name: "GPU Freq", values: gFreqs, color: PALETTE.lightBlue },
+          { name: "GPU Load", values: gPcts, color: PALETTE.deepBlue, useRightAxis: true }
         ],
         leftRange: [0, gpuCap],
         rightRange: [0, 100]
@@ -465,7 +466,7 @@
         id: "ddr",
         title: "DDR (MHz)",
         legend: `■ DDR   MAX ${peakDdr} MHz · AVG ${avgDdr} MHz`,
-        series: [{ name: "DDR", values: dFreqs, color: PALETTE.iceBlue }],
+        series: [{ name: "DDR Freq", values: dFreqs, color: PALETTE.iceBlue }],
         leftRange: [0, ddrCap],
         rightRange: null
       },
@@ -474,8 +475,8 @@
         title: "Power (W) & Capacity (%)",
         legend: `MAX: ${maxP.toFixed(2)}W   MIN: ${minP.toFixed(2)}W   AVG: ${avgP.toFixed(2)}W`,
         series: [
-          { name: "Power", values: absP, color: PALETTE.lightBlue },
-          { name: "Cap", values: s.map((x) => x.batteryPct), color: PALETTE.deepBlue, useRightAxis: true }
+          { name: "Power (W)", values: absP, color: PALETTE.lightBlue },
+          { name: "Battery %", values: s.map((x) => x.batteryPct), color: PALETTE.deepBlue, useRightAxis: true }
         ],
         leftRange: [0, Math.max(10, Math.ceil(maxP + 2))],
         rightRange: [0, 100]
@@ -484,14 +485,14 @@
         id: "ctemp",
         title: "CPU Temperature (°C)",
         legend: `MAX: ${maxCt.toFixed(1)}°C   MIN: ${minCt.toFixed(1)}°C   AVG: ${avgCt.toFixed(1)}°C`,
-        series: [{ name: "CPU", values: ct, color: PALETTE.iceBlue }],
+        series: [{ name: "CPU Temp", values: ct, color: PALETTE.iceBlue }],
         leftRange: [0, Math.max(100, Math.ceil(maxCt + 10))],
         rightRange: null
       }
     ];
   }
 
-  function drawChart(canvas, spec, durationMs, hoverFrac) {
+  function drawChart(canvas, spec, durationMs, hoverFrac, highlightedIndex = null) {
     const dpr = window.devicePixelRatio || 1;
     const rect = canvas.getBoundingClientRect();
     const cssW = Math.max(240, Math.round(rect.width));
@@ -507,6 +508,11 @@
     ctx.clearRect(0, 0, cssW, cssH);
 
     const hasRight = spec.rightRange !== null;
+    const activeIdx = (typeof highlightedIndex === "number" && highlightedIndex >= 0 && highlightedIndex < spec.series.length)
+      ? highlightedIndex
+      : null;
+    const activeSr = activeIdx !== null ? spec.series[activeIdx] : null;
+
     const padL = 42;
     const padR = hasRight ? 38 : 12;
     const padT = 10;
@@ -520,9 +526,11 @@
     const rMax = Math.max(rMaxRaw, rMin + 1);
 
     ctx.font = "10.5px ui-monospace, Menlo, Consolas, monospace";
-    ctx.fillStyle = PALETTE.muted;
     ctx.strokeStyle = PALETTE.grid;
     ctx.lineWidth = 1;
+
+    const leftActive = !activeSr || !activeSr.useRightAxis || !hasRight;
+    const rightActive = !activeSr || activeSr.useRightAxis;
 
     // 5 dashed horizontal grid lines + left/right ticks
     for (let i = 0; i <= 4; i++) {
@@ -536,15 +544,25 @@
       ctx.stroke();
       ctx.restore();
 
+      ctx.save();
       ctx.textAlign = "right";
+      ctx.fillStyle = activeSr ? (leftActive ? activeSr.color : PALETTE.muted) : PALETTE.muted;
+      ctx.globalAlpha = leftActive ? 1 : 0.28;
       ctx.fillText(fmtTick(lMin + (lMax - lMin) * frac), padL - 6, y + 3.5);
+      ctx.restore();
+
       if (hasRight) {
+        ctx.save();
         ctx.textAlign = "left";
+        ctx.fillStyle = activeSr ? (rightActive ? activeSr.color : PALETTE.muted) : PALETTE.muted;
+        ctx.globalAlpha = rightActive ? 1 : 0.28;
         ctx.fillText(fmtTick(rMin + (rMax - rMin) * frac), padL + cw + 6, y + 3.5);
+        ctx.restore();
       }
     }
 
     // X-axis time ticks
+    ctx.fillStyle = PALETTE.muted;
     ctx.textAlign = "center";
     const durSec = Math.max(1, durationMs / 1000);
     for (let i = 0; i <= 4; i++) {
@@ -555,13 +573,23 @@
       ctx.fillText(lbl, x, cssH - 5);
     }
 
-    // Series plotting
-    for (const sr of spec.series) {
+    // Draw dimmed series first, then highlighted series on top
+    const order = activeIdx !== null
+      ? spec.series.map((_, idx) => idx).filter((idx) => idx !== activeIdx).concat([activeIdx])
+      : spec.series.map((_, idx) => idx);
+
+    for (const idx of order) {
+      const sr = spec.series[idx];
       const vals = sr.values;
       if (!vals || !vals.length) continue;
+      const isHighlighted = activeIdx === idx;
+      const isDimmed = activeIdx !== null && activeIdx !== idx;
       const minV = sr.useRightAxis && hasRight ? rMin : lMin;
       const maxV = sr.useRightAxis && hasRight ? rMax : lMax;
       const span = Math.max(0.001, maxV - minV);
+
+      ctx.save();
+      ctx.globalAlpha = isDimmed ? 0.14 : 1.0;
 
       if (sr.asBars) {
         ctx.fillStyle = sr.color;
@@ -574,9 +602,8 @@
           ctx.fillRect(x, topY, bw, padT + ch - topY);
         }
       } else {
-        ctx.save();
         ctx.strokeStyle = sr.color;
-        ctx.lineWidth = 2;
+        ctx.lineWidth = isHighlighted ? 2.8 : (isDimmed ? 1.2 : 2.0);
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
         if (sr.dashed) ctx.setLineDash([5, 4]);
@@ -590,8 +617,23 @@
           else ctx.lineTo(x, y);
         }
         ctx.stroke();
-        ctx.restore();
       }
+
+      // Highlighted series dashed average guide line
+      if (isHighlighted) {
+        const avgV = vals.reduce((a, b) => a + b, 0) / vals.length;
+        const avgNorm = Math.max(0, Math.min(1, (avgV - minV) / span));
+        const avgY = padT + ch * (1 - avgNorm);
+        ctx.globalAlpha = 0.55;
+        ctx.strokeStyle = sr.color;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(padL, avgY);
+        ctx.lineTo(padL + cw, avgY);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Synchronized vertical hover hairline
@@ -620,7 +662,8 @@
       ? state.hoverIndex / (active.samples.length - 1)
       : -1;
     for (const entry of state.chartEntries) {
-      entry.geom = drawChart(entry.canvas, entry.spec, metrics.durationMs, hoverFrac);
+      const hi = entry.spec.id in state.chartHighlights ? state.chartHighlights[entry.spec.id] : null;
+      entry.geom = drawChart(entry.canvas, entry.spec, metrics.durationMs, hoverFrac, hi);
     }
     updateScrubStrip(active);
   }
@@ -691,6 +734,7 @@
         if (state.activeId === s.id) state.activeId = state.sessions[0]?.id || null;
         if (state.compareId === s.id) state.compareId = "";
         state.hoverIndex = -1;
+        state.chartHighlights = {};
         renderUI();
       });
       btn.appendChild(xBtn);
@@ -698,6 +742,7 @@
         state.activeId = s.id;
         if (state.compareId === s.id) state.compareId = "";
         state.hoverIndex = -1;
+        state.chartHighlights = {};
         renderUI();
       });
       tabsEl.appendChild(btn);
@@ -835,13 +880,55 @@
         const card = document.createElement("div");
         card.className = "card chart-card";
         card.innerHTML = `
-          <h3 class="chart-title">${escapeHtml(spec.title)}</h3>
+          <div class="chart-head-row">
+            <h3 class="chart-title">${escapeHtml(spec.title)}</h3>
+            <button type="button" class="chart-reset-btn hidden">Reset</button>
+          </div>
           <div class="chart-canvas-wrap"><canvas class="chart-canvas"></canvas></div>
+          <div class="chart-legend-chips"></div>
           <div class="chart-legend">${escapeHtml(spec.legend)}</div>
         `;
         const canvas = card.querySelector("canvas");
+        const chipsBox = card.querySelector(".chart-legend-chips");
+        const resetBtn = card.querySelector(".chart-reset-btn");
         const entry = { canvas, spec, geom: { padL: 42, cw: 300 } };
         state.chartEntries.push(entry);
+
+        const syncChipsUi = () => {
+          const curHi = spec.id in state.chartHighlights ? state.chartHighlights[spec.id] : null;
+          resetBtn.classList.toggle("hidden", curHi === null);
+          const btns = chipsBox.querySelectorAll(".legend-chip");
+          btns.forEach((b, idx) => {
+            const sr = spec.series[idx];
+            const isSel = curHi === idx;
+            const isDim = curHi !== null && !isSel;
+            b.classList.toggle("active", isSel);
+            b.classList.toggle("dimmed", isDim);
+            b.style.borderColor = isSel ? sr.color : "";
+            b.style.background = isSel ? `${sr.color}2e` : "";
+          });
+        };
+
+        spec.series.forEach((sr, idx) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "legend-chip";
+          btn.innerHTML = `<span class="legend-swatch" style="background:${sr.color}"></span><span>${escapeHtml(sr.name)}</span>`;
+          btn.addEventListener("click", () => {
+            const cur = spec.id in state.chartHighlights ? state.chartHighlights[spec.id] : null;
+            state.chartHighlights[spec.id] = (cur === idx) ? null : idx;
+            syncChipsUi();
+            redrawAllCharts();
+          });
+          chipsBox.appendChild(btn);
+        });
+
+        resetBtn.addEventListener("click", () => {
+          state.chartHighlights[spec.id] = null;
+          syncChipsUi();
+          redrawAllCharts();
+        });
+        syncChipsUi();
 
         const handlePointer = (clientX) => {
           const r = canvas.getBoundingClientRect();
@@ -1206,6 +1293,7 @@
     }
     if (added > 0) {
       state.hoverIndex = -1;
+      state.chartHighlights = {};
       renderUI();
     }
   }
@@ -1240,6 +1328,7 @@
     state.sessions.push(demo);
     state.activeId = demo.id;
     state.hoverIndex = -1;
+    state.chartHighlights = {};
     renderUI();
   };
   $("btnDemo").addEventListener("click", loadDemo);
@@ -1259,6 +1348,7 @@
     state.activeId = null;
     state.compareId = "";
     state.hoverIndex = -1;
+    state.chartHighlights = {};
     renderUI();
   });
 
