@@ -10,6 +10,9 @@ import android.util.LruCache
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +44,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -589,21 +593,37 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                     val peakFps = samples.maxOf { it.fps }
                     val fpsCap = maxOf(60f, kotlin.math.ceil(peakFps / 10f) * 10f)
                     val tempMax = maxOf(50f, kotlin.math.ceil((samples.maxOf { it.batTempC } + 2f) / 5f) * 5f)
-                    ChartCard("FPS & Temperature (°C)", "■ FPS (White)   ■ Temp °C (Orange)",
-                        listOf(ChartSeries("FPS", samples.map { it.fps }, Color(0xFFE5E7EB)), ChartSeries("Temp", samples.map { it.batTempC }, Color(0xFFEA580C), useRightAxis = true)),
-                        0f to fpsCap, 20f to tempMax, dur)
+                    ChartCard(
+                        "FPS & Temperature (°C)",
+                        String.format(Locale.US, "AVG %.1f FPS · MAX %.1f°C", s.avgFps, s.maxTempC),
+                        listOf(
+                            ChartSeries("FPS", samples.map { it.fps }, Color(0xFFE5E7EB)),
+                            ChartSeries("Temp °C", samples.map { it.batTempC }, Color(0xFFEA580C), useRightAxis = true)
+                        ),
+                        0f to fpsCap, 20f to tempMax, dur
+                    )
                 }
                 item(key = "chart_ft") {
                     val spikes = samples.flatMap { it.frameTimeSpikes.ifEmpty { listOf(it.maxFrameTimeMs) } }
                     val maxFt = spikes.maxOrNull() ?: 0f
-                    ChartCard("Frame Time (ms)", String.format("MAX: %.2f ms", maxFt),
-                        listOf(ChartSeries("FT", spikes.takeLast(180), Color(0xFF60A5FA), asBars = true)),
-                        0f to maxOf(50f, maxFt.coerceAtMost(160f)), null, dur, 160.dp)
+                    ChartCard(
+                        "Frame Time (ms)",
+                        String.format(Locale.US, "MAX: %.2f ms", maxFt),
+                        listOf(ChartSeries("Frame Time", spikes.takeLast(180), Color(0xFF60A5FA), asBars = true)),
+                        0f to maxOf(50f, maxFt.coerceAtMost(160f)), null, dur, 160.dp
+                    )
                 }
                 item(key = "chart_cpu_pct") {
-                    ChartCard("CPU Usage (%)", "■ CPU 0~3 (Purple)   ■ CPU 4~6 (Cyan)   ■ CPU 7 (Orange)",
-                        listOf(ChartSeries("0-3", samples.map { it.cpuC0Pct.toFloat() }, Color(0xFFA855F7)), ChartSeries("4-6", samples.map { it.cpuC1Pct.toFloat() }, Color(0xFF22D3EE)), ChartSeries("7", samples.map { it.cpuC2Pct.toFloat() }, Color(0xFFF97316))),
-                        0f to 100f, null, dur)
+                    ChartCard(
+                        "CPU Usage (%)",
+                        "Tap a cluster chip to isolate",
+                        listOf(
+                            ChartSeries("Cluster 0", samples.map { it.cpuC0Pct.toFloat() }, Color(0xFFA855F7)),
+                            ChartSeries("Cluster 1", samples.map { it.cpuC1Pct.toFloat() }, Color(0xFF22D3EE)),
+                            ChartSeries("Cluster 2", samples.map { it.cpuC2Pct.toFloat() }, Color(0xFFF97316))
+                        ),
+                        0f to 100f, null, dur
+                    )
                 }
                 item(key = "chart_cpu_mhz") {
                     val peakCpu = samples.maxOf { maxOf(it.cpuC0Mhz, it.cpuC1Mhz, it.cpuC2Mhz) }
@@ -613,9 +633,16 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                         maxOf(1000f, kotlin.math.ceil(peakCpu / 200f) * 200f)
                     }
                     val cpuCapTag = if (s.maxCpuMhz > 0) " / CAP ${s.maxCpuMhz} MHz" else ""
-                    ChartCard("CPU Frequency (MHz)", "■ C0 (Purple)  ■ C1 (Cyan)  ■ C2 (Orange)  ·  MAX ${peakCpu}${cpuCapTag}",
-                        listOf(ChartSeries("0-3", samples.map { it.cpuC0Mhz.toFloat() }, Color(0xFFA855F7)), ChartSeries("4-6", samples.map { it.cpuC1Mhz.toFloat() }, Color(0xFF22D3EE)), ChartSeries("7", samples.map { it.cpuC2Mhz.toFloat() }, Color(0xFFF97316))),
-                        0f to cpuCap, null, dur)
+                    ChartCard(
+                        "CPU Frequency (MHz)",
+                        "MAX ${peakCpu} MHz${cpuCapTag}",
+                        listOf(
+                            ChartSeries("Cluster 0", samples.map { it.cpuC0Mhz.toFloat() }, Color(0xFFA855F7)),
+                            ChartSeries("Cluster 1", samples.map { it.cpuC1Mhz.toFloat() }, Color(0xFF22D3EE)),
+                            ChartSeries("Cluster 2", samples.map { it.cpuC2Mhz.toFloat() }, Color(0xFFF97316))
+                        ),
+                        0f to cpuCap, null, dur
+                    )
                 }
                 item(key = "chart_gpu") {
                     val gFreqs = samples.map { it.gpuMhz }
@@ -631,8 +658,11 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                     val gpuCapTag = if (s.maxGpuMhz > 0) " (CAP ${s.maxGpuMhz})" else ""
                     ChartCard(
                         "GPU Frequency (MHz) & Usage (%)",
-                        "■ Freq MAX ${peakGpu} / AVG ${avgGpu} MHz${gpuCapTag}   ■ Load AVG ${avgLoad}%",
-                        listOf(ChartSeries("Freq", gFreqs.map { it.toFloat() }, Color(0xFF93C5FD)), ChartSeries("Usage", gPcts.map { it.toFloat() }, Color(0xFF2563EB), useRightAxis = true)),
+                        "Freq MAX ${peakGpu} / AVG ${avgGpu} MHz${gpuCapTag} · Load AVG ${avgLoad}%",
+                        listOf(
+                            ChartSeries("GPU Freq", gFreqs.map { it.toFloat() }, Color(0xFF93C5FD)),
+                            ChartSeries("GPU Load", gPcts.map { it.toFloat() }, Color(0xFF2563EB), useRightAxis = true)
+                        ),
                         0f to gpuCap, 0f to 100f, dur
                     )
                 }
@@ -647,24 +677,33 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                     }
                     ChartCard(
                         "DDR (MHz)",
-                        "■ DDR   MAX ${peakDdr} MHz · AVG ${avgDdr} MHz",
-                        listOf(ChartSeries("DDR", dFreqs.map { it.toFloat() }, Color(0xFF7DD3FC))),
+                        "MAX ${peakDdr} MHz · AVG ${avgDdr} MHz",
+                        listOf(ChartSeries("DDR Freq", dFreqs.map { it.toFloat() }, Color(0xFF7DD3FC))),
                         0f to ddrCap, null, dur, 150.dp
                     )
                 }
                 item(key = "chart_pwr") {
                     val absP = samples.map { abs(it.powerW) }
                     val maxP = absP.maxOrNull() ?: 0f; val minP = absP.minOrNull() ?: 0f; val avgP = if (absP.isEmpty()) 0f else absP.average().toFloat()
-                    ChartCard("Power (W) & Capacity (%)", String.format("MAX: %.2fW   MIN: %.2fW   AVG: %.2fW", maxP, minP, avgP),
-                        listOf(ChartSeries("Power", absP, Color(0xFF93C5FD)), ChartSeries("Cap", samples.map { it.batteryPct.toFloat() }, Color(0xFF2563EB), useRightAxis = true)),
-                        0f to maxOf(10f, maxP + 2f), 0f to 100f, dur)
+                    ChartCard(
+                        "Power (W) & Capacity (%)",
+                        String.format(Locale.US, "MAX %.2fW · MIN %.2fW · AVG %.2fW", maxP, minP, avgP),
+                        listOf(
+                            ChartSeries("Power (W)", absP, Color(0xFF93C5FD)),
+                            ChartSeries("Battery %", samples.map { it.batteryPct.toFloat() }, Color(0xFF2563EB), useRightAxis = true)
+                        ),
+                        0f to maxOf(10f, maxP + 2f), 0f to 100f, dur
+                    )
                 }
                 item(key = "chart_ctemp") {
                     val ct = samples.map { it.cpuTempC }
                     val maxCt = ct.maxOrNull() ?: 0f; val minCt = ct.minOrNull() ?: 0f; val avgCt = if (ct.isEmpty()) 0f else ct.average().toFloat()
-                    ChartCard("CPU Temperature (°C)", String.format("MAX: %.1f°C   MIN: %.1f°C   AVG: %.1f°C", maxCt, minCt, avgCt),
-                        listOf(ChartSeries("CPU", ct, Color(0xFF7DD3FC))),
-                        0f to maxOf(100f, maxCt + 10f), null, dur, 155.dp)
+                    ChartCard(
+                        "CPU Temperature (°C)",
+                        String.format(Locale.US, "MAX %.1f°C · MIN %.1f°C · AVG %.1f°C", maxCt, minCt, avgCt),
+                        listOf(ChartSeries("CPU Temp", ct, Color(0xFF7DD3FC))),
+                        0f to maxOf(100f, maxCt + 10f), null, dur, 155.dp
+                    )
                 }
             }
         }
@@ -672,14 +711,101 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ChartCard(title: String, legend: String, series: List<ChartSeries>, leftRange: Pair<Float, Float>, rightRange: Pair<Float, Float>? = null, durationMs: Long, height: Dp = 170.dp) {
+private fun ChartCard(
+    title: String,
+    legend: String,
+    series: List<ChartSeries>,
+    leftRange: Pair<Float, Float>,
+    rightRange: Pair<Float, Float>? = null,
+    durationMs: Long,
+    height: Dp = 170.dp
+) {
+    var highlightedIdx by remember(title, series.size) { mutableStateOf<Int?>(null) }
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(text = title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = title,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                if (highlightedIdx != null) {
+                    Text(
+                        text = "Reset",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { highlightedIdx = null }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
-            TelemetryChart(series = series, leftRange = leftRange, rightRange = rightRange, totalDurationMs = durationMs, modifier = Modifier.fillMaxWidth().height(height))
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(text = legend, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            TelemetryChart(
+                series = series,
+                leftRange = leftRange,
+                rightRange = rightRange,
+                totalDurationMs = durationMs,
+                highlightedIndex = highlightedIdx,
+                modifier = Modifier.fillMaxWidth().height(height)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+            ) {
+                series.forEachIndexed { idx, s ->
+                    val isSel = highlightedIdx == idx
+                    val isDim = highlightedIdx != null && !isSel
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .alpha(if (isDim) 0.36f else 1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(
+                                if (isSel) s.color.copy(alpha = 0.22f)
+                                else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)
+                            )
+                            .border(
+                                width = if (isSel) 1.dp else 0.5.dp,
+                                color = if (isSel) s.color.copy(alpha = 0.85f)
+                                else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .clickable { highlightedIdx = if (isSel) null else idx }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(s.color)
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = s.name,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSel) MiuixTheme.colorScheme.onSurface
+                            else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                        )
+                    }
+                }
+            }
+            if (legend.isNotBlank()) {
+                Spacer(modifier = Modifier.height(5.dp))
+                Text(
+                    text = legend,
+                    fontSize = 10.5.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
+            }
         }
     }
 }
@@ -1290,7 +1416,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.0.1", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.1.0", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Web CSV Analyzer",
                         value = "Open",

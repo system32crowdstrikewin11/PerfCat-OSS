@@ -11,7 +11,7 @@
     <img src="https://img.shields.io/github/commit-activity/m/system32crowdstrikewin11/PerfCat-releases?color=22c55e" alt="Commit Activity">
   </a>
   <img src="https://img.shields.io/badge/Android-7.0%20--%2016%20(API%2024--36)-3ddc84?logo=android&logoColor=white" alt="Android 7.0 - 16">
-  <img src="https://img.shields.io/badge/ABI-arm64--v8a-6366f1" alt="ARM64">
+  <img src="https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a%20%7C%20x86__64-6366f1" alt="ABIs: arm64-v8a, armeabi-v7a, x86_64">
   <a href="https://system32crowdstrikewin11.github.io/PerfCat-releases/">
     <img src="https://img.shields.io/badge/Web%20Analyzer-CSV%20%2F%20JSON-38bdf8?logo=githubpages&logoColor=white" alt="Web CSV Analyzer">
   </a>
@@ -45,7 +45,7 @@
 - **8 Customizable Floating Overlays** —
   - **MSI Afterburner / RTSS OSD**: Custom Canvas renderer with bundled RTSS condensed font (`rtss_afterburner.ttf`), color-coded `GPU`, `CPU`, `SOC`, `BAT`, `RAM`, `DDR`, `FPS`, `0.1% Low`, and `OGL`/`VK` or viewport rows, plus tap-to-cycle styles (**Dark Box** → **Dark Box + Frametime Graph** → **Transparent OSD**).
   - **Classical Monitor**, **Mini Monitor**, **Temperature Monitor**, **PC HUD**, **FPS Recorder Pill**, **Process Monitor**, and **Thread Monitor**, with adjustable size, font scale, background opacity, and per-stat visibility toggles.
-- **Synchronized FPS & Frametime Recorder** — Samples FPS and full system telemetry on a synchronized **1.0 s (1 Hz)** cycle (**500 ms / 2 Hz** in Precision Mode) using `SurfaceFlinger --latency` → `--timestats` → `gfxinfo` (or `Choreographer` in Basic Mode). Saves sessions with **AVG / MIN / MAX / 5% Low / 0.1% Low / Smoothness** KPIs, 8 dynamic chip-scaled charts, 1080p PNG report export, and CSV/JSON exports.
+- **Synchronized FPS & Frametime Recorder** — Samples FPS and full system telemetry on a synchronized **1.0 s (1 Hz)** cycle (**500 ms / 2 Hz** in Precision Mode) using `SurfaceFlinger --latency` → `--timestats` → `gfxinfo` (or `Choreographer` in Basic Mode). Saves sessions with **AVG / MIN / MAX / 5% Low / 0.1% Low / Smoothness** KPIs, 8 dynamic chip-scaled charts with tappable series highlighting, 1080p PNG report export, and CSV/JSON exports.
 - **Companion Web CSV Analyzer** — Drag and drop PerfCat `*_detailed.csv`, `*_summary.csv`, or `.json` files into [**PerfCat Web Analyzer**](https://system32crowdstrikewin11.github.io/PerfCat-releases/) (100% local in-browser, zero uploads) for synchronized 8-chart scrubbing, side-by-side session comparison, raw table inspection, and PNG export.
 - **Isolated Interactive PTY Terminal** — Built-in Termux-grade VT100/xterm-256color emulator (`libperfcat_pty.so`, isolated under `com.perfcat.term.*` with zero interference with Termux) supporting multi-tab **Root (PTY)**, **Basic (PTY)**, **Shizuku**, and **ADB** shells, pinch-to-zoom, hardware keyboards, and a 2-row Extra Keys bar.
 - **Built-In USB & On-Device Wireless ADB** — Elevate PerfCat to UID 2000 directly on-device via Android 11+ Wireless Debugging (`SPAKE2 + TLS 1.3`) without needing Shizuku or a PC, running on a dedicated loopback port range (`47891–47899`).
@@ -74,7 +74,7 @@
 
 ## Requirements
 
-- **Android 7.0 (API 24) through Android 16 (API 36)**, `arm64-v8a` (`minSdk 24`, `targetSdk 36`, `compileSdk 36`).
+- **Android 7.0 (API 24) through Android 16 (API 36)** — separate per-ABI APKs for `arm64-v8a`, `armeabi-v7a`, and `x86_64` (`minSdk 24`, `targetSdk 36`, `compileSdk 36`).
 - **Basic Mode:** Only **Display over other apps** if using floating overlays.
 - **Wireless ADB / Shizuku Mode:** Android 11+ Wireless Debugging (built directly into PerfCat) or [Shizuku](https://shizuku.rikka.app/).
 - **Root Mode:** `su` from KernelSU / KernelSU Next / Magisk / APatch.

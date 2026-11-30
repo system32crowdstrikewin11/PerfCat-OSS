@@ -254,10 +254,15 @@ fun TelemetryChart(
     leftRange: Pair<Float, Float>,
     rightRange: Pair<Float, Float>? = null,
     totalDurationMs: Long = 0L,
+    highlightedIndex: Int? = null,
     modifier: Modifier = Modifier
 ) {
     val gridColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.14f)
-    val labelColorInt = MiuixTheme.colorScheme.onSurfaceVariantSummary.toArgb()
+    val baseLabelColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+    val labelColorInt = baseLabelColor.toArgb()
+    val dimLabelColorInt = baseLabelColor.copy(alpha = 0.28f).toArgb()
+    val activeIdx = highlightedIndex?.takeIf { it in series.indices }
+    val activeSeries = activeIdx?.let { series[it] }
 
     Canvas(modifier = modifier) {
         val density = this.density
@@ -279,16 +284,29 @@ fun TelemetryChart(
             textSize = 9.5f * density
         }
 
+        val leftAxisColor = when {
+            activeSeries == null -> labelColorInt
+            !activeSeries.useRightAxis || rightRange == null -> activeSeries.color.toArgb()
+            else -> dimLabelColorInt
+        }
+        val rightAxisColor = when {
+            activeSeries == null -> labelColorInt
+            activeSeries.useRightAxis -> activeSeries.color.toArgb()
+            else -> dimLabelColorInt
+        }
+
         for (i in 0..4) {
             val frac = i / 4f
             val y = padT + chartH * (1f - frac)
             drawLine(gridColor, Offset(padL, y), Offset(padL + chartW, y), 1f * density, pathEffect = dash)
             drawIntoCanvas { canvas ->
                 val lVal = lMin + (lMax - lMin) * frac
+                textPaint.color = leftAxisColor
                 textPaint.textAlign = Paint.Align.RIGHT
                 canvas.nativeCanvas.drawText(formatTick(lVal), padL - 4f * density, y + 3f * density, textPaint)
                 if (rightRange != null) {
                     val rVal = rMin + (rMax - rMin) * frac
+                    textPaint.color = rightAxisColor
                     textPaint.textAlign = Paint.Align.LEFT
                     canvas.nativeCanvas.drawText(formatTick(rVal), padL + chartW + 4f * density, y + 3f * density, textPaint)
                 }
@@ -296,6 +314,7 @@ fun TelemetryChart(
         }
 
         drawIntoCanvas { canvas ->
+            textPaint.color = labelColorInt
             textPaint.textAlign = Paint.Align.CENTER
             for (i in 0..4) {
                 val frac = i / 4f
@@ -306,9 +325,26 @@ fun TelemetryChart(
             }
         }
 
-        for (s in series) {
+        // Draw unhighlighted series first, then highlighted series on top for crisp visual focus
+        val drawOrder = if (activeIdx != null) {
+            series.indices.filter { it != activeIdx } + listOf(activeIdx)
+        } else {
+            series.indices.toList()
+        }
+
+        for (idx in drawOrder) {
+            val s = series[idx]
             val vals = s.values
             if (vals.isEmpty()) continue
+            val isHighlighted = activeIdx == idx
+            val isDimmed = activeIdx != null && activeIdx != idx
+            val drawColor = if (isDimmed) s.color.copy(alpha = 0.14f) else s.color
+            val strokeW = when {
+                isHighlighted -> 2.5f * density
+                isDimmed -> 1.15f * density
+                else -> 1.8f * density
+            }
+
             val minV = if (s.useRightAxis && rightRange != null) rMin else lMin
             val maxV = if (s.useRightAxis && rightRange != null) rMax else lMax
             val span = (maxV - minV).coerceAtLeast(0.001f)
@@ -320,7 +356,7 @@ fun TelemetryChart(
                     val norm = ((vals[i] - minV) / span).coerceIn(0f, 1f)
                     val x = padL + i * step
                     val top = padT + chartH * (1f - norm)
-                    drawRect(s.color, Offset(x, top), Size(barW, padT + chartH - top))
+                    drawRect(drawColor, Offset(x, top), Size(barW, padT + chartH - top))
                 }
             } else {
                 val path = Path()
@@ -331,7 +367,21 @@ fun TelemetryChart(
                     val y = padT + chartH * (1f - norm)
                     if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                 }
-                drawPath(path, s.color, style = Stroke(1.8f * density, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(path, drawColor, style = Stroke(strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+
+            // When a series is explicitly highlighted, show a subtle dashed average guide line
+            if (isHighlighted) {
+                val avgV = vals.average().toFloat()
+                val avgNorm = ((avgV - minV) / span).coerceIn(0f, 1f)
+                val avgY = padT + chartH * (1f - avgNorm)
+                drawLine(
+                    color = s.color.copy(alpha = 0.55f),
+                    start = Offset(padL, avgY),
+                    end = Offset(padL + chartW, avgY),
+                    strokeWidth = 1.1f * density,
+                    pathEffect = dash
+                )
             }
         }
     }

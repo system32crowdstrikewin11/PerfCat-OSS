@@ -33,12 +33,14 @@ android {
         applicationId = "com.perfcat.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 34
-        versionName = "7.0.1"
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
-        if (!isAndroidHost) {
+        versionCode = 35
+        versionName = "7.1.0"
+        if (isAndroidHost) {
+            // Termux local single-ABI build (cannot conflict with splits.abi below)
+            ndk {
+                abiFilters += listOf("arm64-v8a")
+            }
+        } else {
             externalNativeBuild {
                 cmake {
                     arguments += listOf("-DANDROID_STL=none")
@@ -48,6 +50,15 @@ android {
     }
 
     if (!isAndroidHost) {
+        // Produce separate per-architecture APKs only (no universal fat APK)
+        splits {
+            abi {
+                isEnable = true
+                reset()
+                include("arm64-v8a", "armeabi-v7a", "x86_64")
+                isUniversalApk = false
+            }
+        }
         externalNativeBuild {
             cmake {
                 path = file("src/main/c/CMakeLists.txt")
