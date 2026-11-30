@@ -56,6 +56,9 @@ object MtkHardware {
     const val GED_GPU_LOADING = "/sys/module/ged/parameters/gpu_loading"
     const val GED_DVFS_ENABLE = "/sys/module/ged/parameters/gpu_dvfs_enable"
     const val GPUFREQV2_STATUS = "/proc/gpufreqv2/gpufreq_status"
+    const val GPUFREQ_V1_VAR = "/proc/gpufreq/gpufreq_var_dump"
+    const val GPUFREQ_V1_OPP = "/proc/gpufreq/gpufreq_opp_dump"
+    const val GPUFREQ_V1_SET = "/proc/gpufreq/gpufreq_opp_freq"
 
     const val THERMAL_SCONFIG = "/sys/class/thermal/thermal_message/sconfig"
     const val THERMAL_CPU_LIMITS = "/sys/class/thermal/thermal_message/cpu_limits"
@@ -80,6 +83,10 @@ object MtkHardware {
     @Volatile var gpuLoadPath: String? = null
         private set
     @Volatile var gpufreqStatusPath: String? = null
+        private set
+    @Volatile var gpufreqV1VarPath: String? = null
+        private set
+    @Volatile var gpufreqV1OppPath: String? = null
         private set
     @Volatile var pvrStatusPath: String? = null
         private set
@@ -183,6 +190,8 @@ object MtkHardware {
                     "ufs_clk" -> ufsClkPath = v
                     "gpuload" -> gpuLoadPath = v
                     "gpufreq_st" -> gpufreqStatusPath = v
+                    "gpufreq_v1" -> gpufreqV1VarPath = v
+                    "gpufreq_opp" -> gpufreqV1OppPath = v
                     "pvr_st" -> pvrStatusPath = v
                     "tz_cpu" -> tzCpuPath = v
                     "tz_gpu" -> tzGpuPath = v
@@ -200,7 +209,7 @@ object MtkHardware {
             appendLine("echo '---GPUVENDOR---'")
             appendLine("[ -d '$KGSL_DIR' ] && echo 'qcom_kgsl'")
             appendLine("([ -d /sys/module/pvrsrvkm ] || [ -d /sys/class/pvr ] || [ -r /sys/kernel/debug/pvr/status ]) && echo 'powervr'")
-            appendLine("[ -r '$GPUFREQV2_STATUS' ] && echo 'mtk_mali'")
+            appendLine("([ -r '$GPUFREQV2_STATUS' ] || [ -r '$GPUFREQ_V1_VAR' ] || [ -r '$GPUFREQ_V1_OPP' ]) && echo 'mtk_mali'")
             appendLine("[ -d '$EXYNOS_GPU_DIR' ] && echo 'exynos'")
             appendLine("echo '---MALI---'")
             for (p in MALI_DEVFREQ_CANDIDATES) appendLine("[ -d '$p' ] && echo '$p'")
@@ -211,6 +220,11 @@ object MtkHardware {
                 "$KGSL_DIR/clock_mhz",
                 "$KGSL_DIR/devfreq/cur_freq",
                 "$EXYNOS_GPU_DIR/gpu_clock",
+                "/sys/kernel/ged/hal/current_freqency",
+                "/sys/kernel/ged/hal/current_frequency",
+                "/sys/kernel/debug/ged/hal/current_freqency",
+                "/d/ged/hal/current_freqency",
+                "/sys/class/misc/mali0/device/clock",
                 "/sys/kernel/debug/pvr/gpu_freq"
             )) appendLine("[ -r '$p' ] && echo '$p'")
             appendLine("echo '---DDR---'")
@@ -224,6 +238,8 @@ object MtkHardware {
                 "$KGSL_DIR/gpu_busy_percentage",
                 "$KGSL_DIR/gpubusy",
                 GED_UTILIZATION,
+                "/sys/kernel/debug/ged/hal/gpu_utilization",
+                "/d/ged/hal/gpu_utilization",
                 "$EXYNOS_GPU_DIR/gpu_busy",
                 "/sys/class/drm/card0/device/gpu_busy_percent",
                 "/sys/class/drm/card1/device/gpu_busy_percent",
@@ -277,10 +293,10 @@ object MtkHardware {
         }?.first ?: tzMap.firstOrNull { (_, t) ->
             (t.contains("cpu") || t == "mid" || t == "little") && !t.contains("step")
         }?.first
-        tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t == "g3d" || t.contains("pvr") || t.contains("rgx")) && !t.contains("step") }?.first
+        tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t.contains("mfg") || t == "g3d" || t.contains("pvr") || t.contains("rgx")) && !t.contains("step") }?.first
         tzDdrPath = tzMap.firstOrNull { (_, t) -> t.contains("ddr") || t.contains("dram") }?.first
         tzSocPath = tzMap.firstOrNull { (_, t) ->
-            t.contains("soc_max") || t.contains("soc_thermal") || t.contains("ap_ntc") ||
+            t.contains("soc_max") || t.contains("soc_thermal") || t.contains("ap_ntc") || t.contains("mtktsap") || t.contains("mtktsabb") ||
                 t.contains("tsallts") || t.contains("xo-therm") || t.contains("skin")
         }?.first ?: tzCpuPath
     }
@@ -418,7 +434,10 @@ object MtkHardware {
             "$KGSL_DIR/devfreq/cur_freq",
             "$EXYNOS_GPU_DIR/gpu_clock",
             "/sys/devices/platform/soc/13000000.mali/devfreq/13000000.mali/cur_freq",
-            "/sys/class/devfreq/13000000.mali/cur_freq"
+            "/sys/class/devfreq/13000000.mali/cur_freq",
+            "/sys/kernel/ged/hal/current_freqency",
+            "/sys/kernel/ged/hal/current_frequency",
+            "/sys/class/misc/mali0/device/clock"
         ).firstOrNull { readFileDirect(it).isNotEmpty() }
 
         gpuLoadPath = listOf(
@@ -453,10 +472,10 @@ object MtkHardware {
             }?.first ?: tzMap.firstOrNull { (_, t) ->
                 (t.contains("cpu") || t == "mid" || t == "little") && !t.contains("step")
             }?.first
-            tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t == "g3d" || t.contains("pvr") || t.contains("rgx")) && !t.contains("step") }?.first
+            tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t.contains("mfg") || t == "g3d" || t.contains("pvr") || t.contains("rgx")) && !t.contains("step") }?.first
             tzDdrPath = tzMap.firstOrNull { (_, t) -> t.contains("ddr") || t.contains("dram") }?.first
             tzSocPath = tzMap.firstOrNull { (_, t) ->
-                t.contains("soc_max") || t.contains("soc_thermal") || t.contains("ap_ntc") ||
+                t.contains("soc_max") || t.contains("soc_thermal") || t.contains("ap_ntc") || t.contains("mtktsap") || t.contains("mtktsabb") ||
                     t.contains("tsallts") || t.contains("xo-therm") || t.contains("skin")
             }?.first ?: tzCpuPath
         } catch (_: Exception) {}
@@ -668,6 +687,9 @@ object MtkHardware {
                 appendLine("_r '$mali/max_freq' max")
                 appendLine("_r '$mali/governor' gov")
             }
+            if (gCur == null && mali == null) {
+                appendLine("[ -r '$GPUFREQ_V1_VAR' ] && grep -E 'g_cur_opp_freq|g_cur_gpu_freq' '$GPUFREQ_V1_VAR' 2>/dev/null | head -n 1 | sed -E 's/.*=[[:space:]]*([0-9]+).*/gpufreqv1=\1/'")
+            }
             if (gpuLoad != null) appendLine("_r '$gpuLoad' load")
             appendLine("_r '$MALI_POWER_POLICY' pp")
             appendLine("echo '@@SUBSYS@@'")
@@ -732,7 +754,7 @@ object MtkHardware {
         val coreMap = HashMap<Int, CoreSnapshot>(12)
 
         var parsedVendor = gpuVendor
-        var gpuCur = 0; var gpuFreqV2 = 0; var gpuPwr = -1
+        var gpuCur = 0; var gpuFreqV2 = 0; var gpuFreqV1 = 0; var gpuPwr = -1
         var gpuMin = 0; var gpuMax = 0; var gpuLoadPct = 0; var gpuGov = "—"; var gpuPp = "—"
         var ddrLiveMhz = 0; var ddrDevfreqMhz = 0; var ufsLiveMhz = 0; var ufsCurMhz = 0; var ufsTargetMhz = 0
         val batMap = HashMap<String, String>(24)
@@ -834,6 +856,7 @@ object MtkHardware {
                             "vendor" -> if (v.isNotEmpty()) parsedVendor = v
                             "cur" -> gpuCur = normalizeFreqToMhz(v.toLongOrNull() ?: 0L)
                             "gpufreqv2" -> gpuFreqV2 = normalizeFreqToMhz(v.toLongOrNull() ?: 0L)
+                            "gpufreqv1" -> gpuFreqV1 = normalizeFreqToMhz(v.toLongOrNull() ?: 0L)
                             "gpupwr" -> gpuPwr = v.toIntOrNull() ?: -1
                             "min" -> { val m = normalizeFreqToMhz(v.toLongOrNull() ?: 0L); if (m > 0) gpuMin = m }
                             "max" -> { val m = normalizeFreqToMhz(v.toLongOrNull() ?: 0L); if (m > 0) gpuMax = m }
@@ -897,12 +920,17 @@ object MtkHardware {
 
         val effectiveGpuMhz: Int
         val effectiveGpuLoad: Int
+        val liveBestGpuMhz = when {
+            gpuFreqV2 > 0 -> gpuFreqV2
+            gpuCur > 0 -> gpuCur
+            else -> gpuFreqV1
+        }
         if (gpuPwr == 0) {
             effectiveGpuLoad = 0
-            effectiveGpuMhz = if (gpuMin > 0) gpuMin else gpuCur
+            effectiveGpuMhz = if (gpuMin > 0) gpuMin else liveBestGpuMhz
         } else {
             effectiveGpuLoad = gpuLoadPct
-            effectiveGpuMhz = if (gpuFreqV2 > 0) gpuFreqV2 else gpuCur
+            effectiveGpuMhz = liveBestGpuMhz
         }
 
         val effectiveDdrMhz = if (ddrLiveMhz > 0) ddrLiveMhz else ddrDevfreqMhz
@@ -1242,8 +1270,37 @@ object MtkHardware {
     fun readGpuInfo(): SubsystemClockInfo {
         initIfNeeded()
         val label = if (glRenderer.isNotBlank()) "GPU ($glRenderer)" else "GPU"
-        val dir = maliDevfreqDir ?: return SubsystemClockInfo(label, "", false, 0, 0, 0, emptyList(), 1_000_000.0)
-        return readDevfreqInfo(label, dir)
+        val dir = maliDevfreqDir
+        if (dir != null) return readDevfreqInfo(label, dir)
+
+        // Legacy MediaTek Helio (/proc/gpufreq/gpufreq_opp_dump & gpufreq_var_dump)
+        val oppPath = gpufreqV1OppPath ?: GPUFREQ_V1_OPP
+        val oppRaw = RootShell.readFile(oppPath)
+        if (oppRaw.isNotBlank()) {
+            val freqRe = Regex("freq\s*=\s*(\d+)", RegexOption.IGNORE_CASE)
+            val freqs = freqRe.findAll(oppRaw)
+                .mapNotNull { it.groupValues[1].toLongOrNull() }
+                .filter { it in 50_000L..5_000_000L }
+                .distinct()
+                .sorted()
+                .toList()
+            if (freqs.isNotEmpty()) {
+                val varRaw = RootShell.readFile(gpufreqV1VarPath ?: GPUFREQ_V1_VAR)
+                val curMatch = Regex("(?:g_cur_opp_freq|g_cur_gpu_freq)\s*=\s*(\d+)").find(varRaw)
+                val curKhz = curMatch?.groupValues?.getOrNull(1)?.toLongOrNull() ?: freqs.first()
+                return SubsystemClockInfo(
+                    name = label,
+                    path = GPUFREQ_V1_SET,
+                    available = true,
+                    curFreqRaw = curKhz,
+                    minFreqRaw = freqs.first(),
+                    maxFreqRaw = freqs.last(),
+                    availableFreqsRaw = freqs,
+                    divisorToMhz = 1_000.0
+                )
+            }
+        }
+        return SubsystemClockInfo(label, "", false, 0, 0, 0, emptyList(), 1_000_000.0)
     }
 
     fun readGpuGovernors(): Pair<String, List<String>> {
@@ -1281,10 +1338,20 @@ object MtkHardware {
     fun applyGpuBounds(minRaw: Long, maxRaw: Long, governor: String? = null): Boolean {
         if (!DeviceCaps.canUseRootTuning()) return false
         initIfNeeded()
-        val dir = maliDevfreqDir ?: return false
-        val ok = applyDevfreqOrdered(dir, minRaw, maxRaw)
-        if (!governor.isNullOrBlank()) RootShell.writeFile("$dir/governor", governor)
-        return ok
+        val dir = maliDevfreqDir
+        if (dir != null) {
+            val ok = applyDevfreqOrdered(dir, minRaw, maxRaw)
+            if (!governor.isNullOrBlank()) RootShell.writeFile("$dir/governor", governor)
+            return ok
+        }
+        // Legacy MediaTek Helio frequency lock via /proc/gpufreq/gpufreq_opp_freq (0 = dynamic DVFS)
+        val info = readGpuInfo()
+        if (info.available && info.path == GPUFREQ_V1_SET) {
+            val isFullRange = minRaw <= (info.availableFreqsRaw.firstOrNull() ?: 0L) &&
+                maxRaw >= (info.availableFreqsRaw.lastOrNull() ?: Long.MAX_VALUE)
+            return RootShell.writeFile(GPUFREQ_V1_SET, if (isFullRange) "0" else maxRaw.toString())
+        }
+        return false
     }
 
     fun applyGpuProfile(prefs: PrefsStore, profileId: String): Boolean {
@@ -1475,6 +1542,8 @@ object MtkHardware {
             echo "GPU Dir    : ${maliDevfreqDir ?: "NONE"}"
             echo "GPU Cur    : ${gpuCurPath ?: "NONE"}"
             echo "GPU Status : ${gpufreqStatusPath ?: "NONE"}"
+            echo "GPU v1 Var : ${gpufreqV1VarPath ?: "NONE"}"
+            echo "GPU v1 OPP : ${gpufreqV1OppPath ?: "NONE"}"
             echo "PVR Status : ${pvrStatusPath ?: "NONE"}"
             echo "GPU Load   : ${gpuLoadPath ?: "NONE"} = ${'$'}(cat ${gpuLoadPath ?: "/dev/null"} 2>/dev/null)"
             [ -r /sys/class/drm/card0/device/gpu_busy_percent ] && echo "DRM Busy   : ${'$'}(cat /sys/class/drm/card0/device/gpu_busy_percent 2>/dev/null)%"

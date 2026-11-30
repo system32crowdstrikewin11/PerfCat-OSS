@@ -25,6 +25,10 @@ static char g_gpu_gov[320]     = "";
 static char g_gpu_load[320]    = "";
 static char g_gpu_load_alt[320]= ""; /* e.g. kgsl gpubusy ("busy total") */
 static char g_gpufreq_st[128]  = "";
+static char g_gpufreq_v1[128]  = "";
+static char g_gpufreq_opp[128] = "";
+static unsigned long long g_v1_min_khz = 0;
+static unsigned long long g_v1_max_khz = 0;
 static char g_pvr_status[128]  = "";
 static char g_ddr_dir[320]     = "";
 static char g_dvfsrc_dump[320] = "";
@@ -195,6 +199,54 @@ static void find_dvfsrc_dump_in(const char *base_dir) {
     closedir(d);
 }
 
+static void scan_platform_dvfsrc(void) {
+    if (g_dvfsrc_dump[0] != '\0') return;
+    static const char *bases[] = { "/sys/devices/platform", "/sys/devices/platform/soc", NULL };
+    for (int b = 0; bases[b] && !g_dvfsrc_dump[0]; b++) {
+        DIR *d = opendir(bases[b]);
+        if (!d) continue;
+        struct dirent *de;
+        char low[256], dirpath[320];
+        while ((de = readdir(d)) != NULL && !g_dvfsrc_dump[0]) {
+            if (de->d_name[0] == '.') continue;
+            to_lower_copy(de->d_name, low, sizeof(low));
+            if (strstr(low, "dvfsrc")) {
+                snprintf(dirpath, sizeof(dirpath), "%.180s/%.120s", bases[b], de->d_name);
+                find_dvfsrc_dump_in(dirpath);
+            }
+        }
+        closedir(d);
+    }
+}
+
+static void parse_gpufreq_v1_opp_bounds(void) {
+    if (!g_gpufreq_opp[0]) return;
+    char buf[8192];
+    if (read_small_file(g_gpufreq_opp, buf, sizeof(buf)) <= 0) return;
+    unsigned long long mn = 0, mx = 0;
+    char *save = NULL;
+    char *line = strtok_r(buf, "\n", &save);
+    while (line) {
+        char low[256];
+        to_lower_copy(line, low, sizeof(low));
+        char *fp = strstr(low, "freq");
+        if (fp) {
+            char *p = line + (fp - low) + 4;
+            while (*p && !isdigit((unsigned char)*p)) p++;
+            if (*p) {
+                unsigned long long v = strtoull(p, NULL, 10);
+                if (v >= 50000ULL && v <= 5000000ULL) {
+                    if (mn == 0 || v < mn) mn = v;
+                    if (v > mx) mx = v;
+                }
+            }
+        }
+        line = strtok_r(NULL, "\n", &save);
+    }
+    g_v1_min_khz = mn;
+    g_v1_max_khz = mx;
+}
+
 static void probe_cpu_count(void) {
     int cnt = 0;
     char p[128];
@@ -314,8 +366,18 @@ static void probe_gpu(void) {
                  strstr(g_mali_dir, "rgx") != NULL ||
                  strstr(g_mali_dir, "powervr") != NULL;
 
+    if (file_readable("/proc/gpufreq/gpufreq_var_dump")) {
+        snprintf(g_gpufreq_v1, sizeof(g_gpufreq_v1), "/proc/gpufreq/gpufreq_var_dump");
+    }
+    if (file_readable("/proc/gpufreq/gpufreq_opp_dump")) {
+        snprintf(g_gpufreq_opp, sizeof(g_gpufreq_opp), "/proc/gpufreq/gpufreq_opp_dump");
+        parse_gpufreq_v1_opp_bounds();
+    }
+
     if (file_readable("/proc/gpufreqv2/gpufreq_status")) {
         snprintf(g_gpufreq_st, sizeof(g_gpufreq_st), "/proc/gpufreqv2/gpufreq_status");
+        snprintf(g_gpu_vendor, sizeof(g_gpu_vendor), is_pvr ? "powervr" : "mtk_mali");
+    } else if (g_gpufreq_v1[0] || g_gpufreq_opp[0] || dir_exists("/sys/kernel/ged/hal") || dir_exists("/sys/kernel/debug/ged/hal")) {
         snprintf(g_gpu_vendor, sizeof(g_gpu_vendor), is_pvr ? "powervr" : "mtk_mali");
     } else if (strstr(g_mali_dir, "kgsl") != NULL) {
         snprintf(g_gpu_vendor, sizeof(g_gpu_vendor), "qcom_kgsl");
@@ -339,8 +401,19 @@ static void probe_gpu(void) {
         if (!g_gpu_max[0]) { snprintf(cand, sizeof(cand), "%.290s/max_freq", g_mali_dir); if (file_readable(cand)) snprintf(g_gpu_max, sizeof(g_gpu_max), "%.319s", cand); }
         if (!g_gpu_gov[0]) { snprintf(cand, sizeof(cand), "%.290s/governor", g_mali_dir); if (file_readable(cand)) snprintf(g_gpu_gov, sizeof(g_gpu_gov), "%.319s", cand); }
     }
-    if (!g_gpu_cur[0] && file_readable("/sys/kernel/debug/pvr/gpu_freq")) {
-        snprintf(g_gpu_cur, sizeof(g_gpu_cur), "/sys/kernel/debug/pvr/gpu_freq");
+    /* MediaTek Helio / GED direct GPU clock fallbacks (note MediaTek's official spelling: current_freqency!) */
+    static const char *mtk_cur_cands[] = {
+        "/sys/kernel/ged/hal/current_freqency",
+        "/sys/kernel/ged/hal/current_frequency",
+        "/sys/kernel/debug/ged/hal/current_freqency",
+        "/sys/kernel/debug/ged/hal/current_frequency",
+        "/d/ged/hal/current_freqency",
+        "/sys/class/misc/mali0/device/clock",
+        "/sys/kernel/debug/pvr/gpu_freq",
+        NULL
+    };
+    for (int i = 0; mtk_cur_cands[i] && !g_gpu_cur[0]; i++) {
+        if (file_readable(mtk_cur_cands[i])) snprintf(g_gpu_cur, sizeof(g_gpu_cur), "%s", mtk_cur_cands[i]);
     }
     if (!g_gpu_cur[0]) scan_platform_file("kgsl", "kgsl/kgsl-3d0/gpuclk", g_gpu_cur, sizeof(g_gpu_cur));
     if (!g_gpu_cur[0]) scan_platform_file("mali", "clock", g_gpu_cur, sizeof(g_gpu_cur));
@@ -351,6 +424,8 @@ static void probe_gpu(void) {
 
     static const char *gpuload_cands[] = {
         "/sys/kernel/ged/hal/gpu_utilization",
+        "/sys/kernel/debug/ged/hal/gpu_utilization",
+        "/d/ged/hal/gpu_utilization",
         "/sys/kernel/gpu/gpu_busy",
         "/sys/class/drm/card0/device/gpu_busy_percent",
         "/sys/class/drm/card1/device/gpu_busy_percent",
@@ -402,11 +477,13 @@ static void probe_hardware(void) {
     scan_devfreq_match("llcc", g_ddr_dir, sizeof(g_ddr_dir));
     scan_devfreq_match("mif", g_ddr_dir, sizeof(g_ddr_dir));
 
-    /* Live MediaTek DVFSRC hardware DDR frequency dump */
+    /* Live MediaTek DVFSRC hardware DDR frequency dump (Dimensity 1c00f000 + Helio G85/G80/G90T/G95 10012000 + dynamic scan) */
     static const char *dump_cands[] = {
         "/sys/devices/platform/soc/1c00f000.dvfsrc/1c00f000.dvfsrc:dvfsrc-debug/dvfsrc_dump",
         "/sys/devices/platform/soc/1c00f000.dvfsrc/mtk-dvfsrc-helper/dvfsrc_dump",
         "/sys/devices/platform/1c00f000.dvfsrc/helio-dvfsrc/dvfsrc_dump",
+        "/sys/devices/platform/10012000.dvfsrc/helio-dvfsrc/dvfsrc_dump",
+        "/sys/devices/platform/soc/10012000.dvfsrc/helio-dvfsrc/dvfsrc_dump",
         "/sys/kernel/helio-dvfsrc/dvfsrc_dump",
         "/sys/kernel/debug/dvfsrc/dvfsrc_dump",
         NULL
@@ -419,6 +496,9 @@ static void probe_hardware(void) {
     }
     find_dvfsrc_dump_in("/sys/devices/platform/soc/1c00f000.dvfsrc");
     find_dvfsrc_dump_in("/sys/devices/platform/1c00f000.dvfsrc");
+    find_dvfsrc_dump_in("/sys/devices/platform/10012000.dvfsrc");
+    find_dvfsrc_dump_in("/sys/devices/platform/soc/10012000.dvfsrc");
+    scan_platform_dvfsrc();
 
     /* UFS devfreq (MTK + Qualcomm + Exynos) */
     static const char *ufs_cands[] = {
@@ -474,14 +554,14 @@ static void probe_hardware(void) {
             } else if (!cpu_fb[0] && (strstr(low, "cpu") || strcmp(low, "mid") == 0 || strcmp(low, "little") == 0) && !strstr(low, "step")) {
                 snprintf(cpu_fb, sizeof(cpu_fb), "%s", tpath);
             }
-            if (!g_tz_gpu[0] && (strstr(low, "gpu") || strstr(low, "mali") || strcmp(low, "g3d") == 0 || strstr(low, "pvr") || strstr(low, "rgx")) && !strstr(low, "step")) {
+            if (!g_tz_gpu[0] && (strstr(low, "gpu") || strstr(low, "mali") || strstr(low, "mfg") || strcmp(low, "g3d") == 0 || strstr(low, "pvr") || strstr(low, "rgx")) && !strstr(low, "step")) {
                 snprintf(g_tz_gpu, sizeof(g_tz_gpu), "%s", tpath);
             }
             if (!g_tz_ddr[0] && (strstr(low, "ddr") || strstr(low, "dram"))) {
                 snprintf(g_tz_ddr, sizeof(g_tz_ddr), "%s", tpath);
             }
             if (!g_tz_soc[0] && (strstr(low, "soc_max") || strstr(low, "soc_thermal") ||
-                strstr(low, "ap_ntc") || strstr(low, "tsallts") || strstr(low, "xo-therm") || strstr(low, "skin"))) {
+                strstr(low, "ap_ntc") || strstr(low, "mtktsap") || strstr(low, "mtktsabb") || strstr(low, "tsallts") || strstr(low, "xo-therm") || strstr(low, "skin"))) {
                 snprintf(g_tz_soc, sizeof(g_tz_soc), "%s", tpath);
             }
         }
@@ -513,9 +593,10 @@ static unsigned long long read_live_ddr_from_dump(void) {
             strstr(low, "opp") == NULL && strstr(low, "req") == NULL &&
             strstr(low, "qos") == NULL && strstr(low, "bw") == NULL &&
             strstr(low, "vcore") == NULL && strstr(low, "emi") == NULL) {
-            char *colon = strchr(line, ':');
-            if (colon) {
-                char *p = colon + 1;
+            char *sep = strchr(line, ':');
+            if (!sep) sep = strchr(line, '=');
+            if (sep && strstr(low, "level") == NULL && strstr(low, "force") == NULL && strstr(low, "cnt") == NULL) {
+                char *p = sep + 1;
                 while (*p && !isdigit((unsigned char)*p)) p++;
                 if (*p) {
                     unsigned long long val = strtoull(p, NULL, 10);
@@ -569,6 +650,63 @@ static void emit_live_gpufreqv2(void) {
     }
     if (power_on >= 0) printf("gpupwr=%d\n", power_on);
     if (freq_khz > 0) printf("gpufreqv2=%llu\n", freq_khz);
+}
+
+static void emit_live_gpufreq_v1(void) {
+    if (!g_gpufreq_v1[0]) return;
+    char buf[8192];
+    if (read_small_file(g_gpufreq_v1, buf, sizeof(buf)) <= 0) return;
+
+    unsigned long long freq_khz = 0;
+    unsigned long long min_khz = g_v1_min_khz;
+    unsigned long long max_khz = g_v1_max_khz;
+
+    char *save = NULL;
+    char *line = strtok_r(buf, "\n", &save);
+    while (line) {
+        char low[256];
+        to_lower_copy(line, low, sizeof(low));
+
+        /* Matches Kernel 4.14/4.19 Helio G85/G80/G90T/G95 (`g_cur_opp_freq = 950000`) & 3.18/4.4/4.9 (`g_cur_gpu_freq = 950000`) */
+        if (freq_khz == 0 && (strstr(low, "g_cur_opp_freq") != NULL || strstr(low, "g_cur_gpu_freq") != NULL)) {
+            char *k = strstr(low, "g_cur_opp_freq");
+            if (!k) k = strstr(low, "g_cur_gpu_freq");
+            char *p = line + (k - low);
+            while (*p && !isdigit((unsigned char)*p)) p++;
+            if (*p) {
+                unsigned long long v = strtoull(p, NULL, 10);
+                if (v >= 50000ULL && v <= 5000000ULL) freq_khz = v;
+            }
+        }
+        if (max_khz == 0 && strstr(low, "max_freq") != NULL && strstr(low, "limited") == NULL) {
+            char *p = strchr(line, '=');
+            if (!p) p = strchr(line, ':');
+            if (p) {
+                while (*p && !isdigit((unsigned char)*p)) p++;
+                if (*p) {
+                    unsigned long long v = strtoull(p, NULL, 10);
+                    if (v >= 50000ULL && v <= 5000000ULL) max_khz = v;
+                }
+            }
+        }
+        if (min_khz == 0 && strstr(low, "min_freq") != NULL && strstr(low, "limited") == NULL) {
+            char *p = strchr(line, '=');
+            if (!p) p = strchr(line, ':');
+            if (p) {
+                while (*p && !isdigit((unsigned char)*p)) p++;
+                if (*p) {
+                    unsigned long long v = strtoull(p, NULL, 10);
+                    if (v >= 50000ULL && v <= 5000000ULL) min_khz = v;
+                }
+            }
+        }
+        line = strtok_r(NULL, "\n", &save);
+    }
+
+    if (freq_khz > 0) printf("gpufreqv1=%llu\n", freq_khz);
+    if (!g_gpu_min[0] && min_khz > 0) printf("min=%llu\n", min_khz);
+    if (!g_gpu_max[0] && max_khz > 0) printf("max=%llu\n", max_khz);
+    if (!g_gpu_gov[0] && (freq_khz > 0 || g_gpufreq_opp[0])) puts("gov=mtk_gpufreq");
 }
 
 static void emit_live_pvr_status(void) {
@@ -625,6 +763,8 @@ static void handle_init(void) {
     printf("ufs_clk=%s\n", g_ufs_clk);
     printf("gpuload=%s\n", g_gpu_load[0] ? g_gpu_load : g_gpu_load_alt);
     printf("gpufreq_st=%s\n", g_gpufreq_st);
+    printf("gpufreq_v1=%s\n", g_gpufreq_v1);
+    printf("gpufreq_opp=%s\n", g_gpufreq_opp);
     printf("pvr_st=%s\n", g_pvr_status);
     printf("tz_cpu=%s\n", g_tz_cpu);
     printf("tz_gpu=%s\n", g_tz_gpu);
@@ -762,6 +902,7 @@ static void handle_telem(void) {
         }
     }
     emit_live_gpufreqv2();
+    emit_live_gpufreq_v1();
     emit_live_pvr_status();
     emit_kv_file("pp", "/sys/class/misc/mali0/device/power_policy");
 

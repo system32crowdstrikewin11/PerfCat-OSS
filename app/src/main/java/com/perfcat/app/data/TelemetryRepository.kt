@@ -210,6 +210,7 @@ class TelemetryRepository(
                             maxDisplayHz = maxHz
                         )
                         publishFpsImmediately(sample)
+                        FpsTracker.refreshMetadataAfterSample()
                     } catch (_: Exception) {}
                     val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
                     // Synchronized 1.0s (1 Hz) accurate cadence (or 500ms in Precision Mode)
