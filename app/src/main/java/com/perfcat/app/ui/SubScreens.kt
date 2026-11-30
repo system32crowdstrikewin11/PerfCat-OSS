@@ -46,7 +46,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -952,6 +955,17 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     val shizuku by ShizukuBridge.state.collectAsState()
     val chipProfile by ChipDatabase.profile.collectAsState()
     var onlineChipDb by remember { mutableStateOf(prefs.onlineChipDbEnabled) }
+    var showChipEditor by remember { mutableStateOf(false) }
+
+    val pickChipImgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            ChipDatabase.saveCustomChipImage(context, uri) { _, msg ->
+                scope.launch(Dispatchers.Main) {
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     var prefMode by remember { mutableStateOf(prefs.preferredMode) }
     var showModeDialog by remember { mutableStateOf(false) }
@@ -1005,6 +1019,28 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                 }
             }
         }
+    }
+
+    if (showChipEditor) {
+        ChipGraphicEditorDialog(
+            profile = chipProfile,
+            rawSocName = live.socName,
+            onDismiss = { showChipEditor = false },
+            onPickGallery = { pickChipImgLauncher.launch("image/*") },
+            onRestoreAutoGraphic = {
+                ChipDatabase.clearCustomChipImage(context)
+                if (prefs.onlineChipDbEnabled) ChipDatabase.ensureResolved(context, live.socName, forceRefresh = true)
+                Toast.makeText(context, "Restored auto chipset graphic", Toast.LENGTH_SHORT).show()
+            },
+            onUpdateFraming = { autoCrop, zoom, offX, offY, customName ->
+                prefs.chipAutoCrop = autoCrop
+                prefs.chipImageZoom = zoom
+                prefs.chipImageOffsetX = offX
+                prefs.chipImageOffsetY = offY
+                prefs.chipCustomName = customName
+                ChipDatabase.reloadFramingAndCustom(context)
+            }
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
@@ -1172,27 +1208,32 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                             }
                         }
                     }
-                    if (onlineChipDb || chipProfile.imageCached || chipProfile.onlineEnriched) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp, top = 2.dp)
-                        ) {
-                            if (onlineChipDb) {
-                                PillButton(
-                                    text = if (chipProfile.loading) "Fetching..." else "Refresh Chip DB",
-                                    active = true,
-                                    enabled = !chipProfile.loading,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    ChipDatabase.ensureResolved(context, live.socName, forceRefresh = true)
-                                    Toast.makeText(context, "Fetching marketing name & chip image...", Toast.LENGTH_SHORT).show()
-                                }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 8.dp, top = 2.dp)
+                    ) {
+                        PillButton(
+                            text = "Crop & Customize Graphic",
+                            active = true,
+                            accentColor = Color(0xFF38BDF8),
+                            modifier = Modifier.weight(1f)
+                        ) { showChipEditor = true }
+                        if (onlineChipDb) {
+                            PillButton(
+                                text = if (chipProfile.loading) "..." else "Refresh",
+                                enabled = !chipProfile.loading,
+                                modifier = Modifier.weight(0.65f)
+                            ) {
+                                ChipDatabase.ensureResolved(context, live.socName, forceRefresh = true)
+                                Toast.makeText(context, "Fetching marketing name & chip graphic...", Toast.LENGTH_SHORT).show()
                             }
-                            if (chipProfile.imageCached || chipProfile.onlineEnriched) {
-                                PillButton(text = "Clear Cache", modifier = Modifier.weight(0.75f)) {
-                                    ChipDatabase.clearCache(context)
-                                    Toast.makeText(context, "Cleared cached chip data & image", Toast.LENGTH_SHORT).show()
-                                }
+                        }
+                    }
+                    if (chipProfile.imageCached || chipProfile.onlineEnriched || chipProfile.usingCustomImage) {
+                        Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
+                            PillButton(text = "Clear Cached Chip Data & Reset", modifier = Modifier.fillMaxWidth()) {
+                                ChipDatabase.clearCache(context)
+                                Toast.makeText(context, "Cleared cached chip data & reset framing", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
@@ -1262,5 +1303,197 @@ private fun openExternalUrl(context: android.content.Context, url: String) {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (_: Throwable) {
         Toast.makeText(context, "No browser available for $url", Toast.LENGTH_SHORT).show()
+    }
+}
+
+
+@Composable
+private fun ChipGraphicEditorDialog(
+    profile: com.perfcat.app.data.ChipProfile,
+    rawSocName: String,
+    onDismiss: () -> Unit,
+    onPickGallery: () -> Unit,
+    onRestoreAutoGraphic: () -> Unit,
+    onUpdateFraming: (autoCrop: Boolean, zoom: Float, offX: Float, offY: Float, customName: String) -> Unit
+) {
+    val prefs = PerfCatApp.instance.prefs
+    var autoCrop by remember { mutableStateOf(prefs.chipAutoCrop) }
+    var zoom by remember { mutableStateOf(prefs.chipImageZoom) }
+    var offX by remember { mutableStateOf(prefs.chipImageOffsetX) }
+    var offY by remember { mutableStateOf(prefs.chipImageOffsetY) }
+    var customName by remember { mutableStateOf(prefs.chipCustomName) }
+
+    fun pushUpdate() {
+        onUpdateFraming(autoCrop, zoom, offX, offY, customName)
+    }
+
+    val previewProfile = profile.copy(
+        autoCropEnabled = autoCrop,
+        zoom = zoom,
+        offsetX = offX,
+        offsetY = offY
+    )
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Chipset Graphic & Crop",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MiuixTheme.colorScheme.onSurface
+                )
+
+                // Live Preview: Large + Overview Badge size side-by-side
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    ChipBadgeArtwork(profile = previewProfile, size = 86.dp)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                        Text(text = "Overview Preview:", fontSize = 10.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                                .padding(horizontal = 7.dp, vertical = 5.dp)
+                        ) {
+                            ChipBadgeArtwork(profile = previewProfile, size = 38.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = customName.trim().ifBlank { profile.compactName.ifBlank { rawSocName } },
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = rawSocName,
+                                    fontSize = 9.5.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Auto-Crop Toggle
+                MiuixSwitchRow(
+                    title = "Smart Auto-Crop Borders",
+                    summary = "Automatically trims outer padding & bottom reflections to fit the chip die",
+                    checked = autoCrop
+                ) {
+                    autoCrop = it
+                    pushUpdate()
+                }
+
+                // Zoom Controls
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = String.format(Locale.US, "Zoom %.2fx", zoom),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.width(82.dp)
+                    )
+                    PillButton(text = "−", modifier = Modifier.weight(1f)) {
+                        zoom = (zoom - 0.10f).coerceIn(0.8f, 3.0f)
+                        pushUpdate()
+                    }
+                    PillButton(text = "1x", active = abs(zoom - 1.0f) < 0.02f, modifier = Modifier.weight(1f)) {
+                        zoom = 1.0f
+                        pushUpdate()
+                    }
+                    PillButton(text = "1.5x", active = abs(zoom - 1.5f) < 0.02f, modifier = Modifier.weight(1f)) {
+                        zoom = 1.5f
+                        pushUpdate()
+                    }
+                    PillButton(text = "+", modifier = Modifier.weight(1f)) {
+                        zoom = (zoom + 0.10f).coerceIn(0.8f, 3.0f)
+                        pushUpdate()
+                    }
+                }
+
+                // Horizontal & Vertical Pan Steppers
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "X ${(offX * 100).toInt()}%  Y ${(offY * 100).toInt()}%",
+                        fontSize = 11.5.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        modifier = Modifier.width(82.dp)
+                    )
+                    PillButton(text = "◀", modifier = Modifier.weight(1f)) {
+                        offX = (offX - 0.05f).coerceIn(-0.5f, 0.5f); pushUpdate()
+                    }
+                    PillButton(text = "▶", modifier = Modifier.weight(1f)) {
+                        offX = (offX + 0.05f).coerceIn(-0.5f, 0.5f); pushUpdate()
+                    }
+                    PillButton(text = "▲", modifier = Modifier.weight(1f)) {
+                        offY = (offY - 0.05f).coerceIn(-0.5f, 0.5f); pushUpdate()
+                    }
+                    PillButton(text = "▼", modifier = Modifier.weight(1f)) {
+                        offY = (offY + 0.05f).coerceIn(-0.5f, 0.5f); pushUpdate()
+                    }
+                }
+
+                // Optional Custom Chip Label Input
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                ) {
+                    if (customName.isEmpty()) {
+                        Text(
+                            text = "Custom chip label (optional, blank = auto)",
+                            fontSize = 12.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                    }
+                    BasicTextField(
+                        value = customName,
+                        onValueChange = {
+                            customName = it.take(40)
+                            pushUpdate()
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 12.5.sp),
+                        cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // Gallery Picker & Restore Controls
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    PillButton(text = "Pick Custom Image", active = true, modifier = Modifier.weight(1f)) {
+                        onPickGallery()
+                    }
+                    if (profile.usingCustomImage) {
+                        PillButton(text = "Auto Graphic", modifier = Modifier.weight(0.85f)) {
+                            onRestoreAutoGraphic()
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    PillButton(text = "Reset Framing", modifier = Modifier.weight(1f)) {
+                        autoCrop = true; zoom = 1.0f; offX = 0f; offY = 0f; customName = ""
+                        pushUpdate()
+                    }
+                    PillButton(text = "Done", active = true, modifier = Modifier.weight(1f)) { onDismiss() }
+                }
+            }
+        }
     }
 }

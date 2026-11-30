@@ -38,6 +38,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
@@ -343,7 +344,15 @@ internal fun ChipBadgeArtwork(profile: ChipProfile, size: Dp) {
                 bitmap = imgBmp,
                 contentDescription = profile.marketingName,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val z = profile.zoom.coerceIn(0.8f, 3.0f)
+                        scaleX = z
+                        scaleY = z
+                        translationX = profile.offsetX * this.size.width
+                        translationY = profile.offsetY * this.size.height
+                    }
             )
         } else {
             Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {

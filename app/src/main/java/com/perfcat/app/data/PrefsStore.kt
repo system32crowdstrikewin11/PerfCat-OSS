@@ -118,6 +118,42 @@ class PrefsStore(context: Context) {
         get() = prefs.getString("cached_device_marketing_name", "") ?: ""
         set(v) = prefs.edit().putString("cached_device_marketing_name", v).apply()
 
+    /** Chipset graphic framing & custom user overrides (all controlled from Settings) */
+    var chipAutoCrop: Boolean
+        get() = prefs.getBoolean("chip_auto_crop", true)
+        set(v) = prefs.edit().putBoolean("chip_auto_crop", v).apply()
+
+    var chipImageZoom: Float
+        get() = prefs.getFloat("chip_img_zoom", 1.0f).coerceIn(0.8f, 3.0f)
+        set(v) = prefs.edit().putFloat("chip_img_zoom", v.coerceIn(0.8f, 3.0f)).apply()
+
+    /** Horizontal shift in fraction of badge width (-0.50f .. +0.50f) */
+    var chipImageOffsetX: Float
+        get() = prefs.getFloat("chip_img_off_x", 0f).coerceIn(-0.5f, 0.5f)
+        set(v) = prefs.edit().putFloat("chip_img_off_x", v.coerceIn(-0.5f, 0.5f)).apply()
+
+    /** Vertical shift in fraction of badge height (-0.50f .. +0.50f) */
+    var chipImageOffsetY: Float
+        get() = prefs.getFloat("chip_img_off_y", 0f).coerceIn(-0.5f, 0.5f)
+        set(v) = prefs.edit().putFloat("chip_img_off_y", v.coerceIn(-0.5f, 0.5f)).apply()
+
+    var chipCustomName: String
+        get() = prefs.getString("chip_custom_name", "") ?: ""
+        set(v) = prefs.edit().putString("chip_custom_name", v).apply()
+
+    var chipUsingCustomImage: Boolean
+        get() = prefs.getBoolean("chip_using_custom_img", false)
+        set(v) = prefs.edit().putBoolean("chip_using_custom_img", v).apply()
+
+    fun resetChipFraming() {
+        prefs.edit()
+            .putBoolean("chip_auto_crop", true)
+            .putFloat("chip_img_zoom", 1.0f)
+            .putFloat("chip_img_off_x", 0f)
+            .putFloat("chip_img_off_y", 0f)
+            .apply()
+    }
+
     /** Per-install random auth token for localhost ADB loopback daemon */
     val adbAuthToken: String
         get() {
