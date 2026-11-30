@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -158,7 +159,15 @@ fun MiuixValueRow(
             summary = summary,
             rightActions = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(text = value, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = valueColor)
+                    Text(
+                        text = value,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = valueColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 170.dp)
+                    )
                     if (onClick != null) Text(text = "›", fontSize = 19.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
             }
