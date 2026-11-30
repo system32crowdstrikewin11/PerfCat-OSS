@@ -1106,11 +1106,49 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                 }
             }
             item(key = "chip_db_card") {
-                SmallTitle(text = "Online Chip & Device Database (Opt-In)")
+                SmallTitle(text = "Chip & Device Database (Opt-In)")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp)
+                    ) {
+                        ChipBadgeArtwork(profile = chipProfile, size = 54.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = chipProfile.marketingName.ifBlank { live.socName },
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MiuixTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${live.socName}${if (chipProfile.processNode.isNotBlank()) " · ${chipProfile.processNode}" else ""}",
+                                fontSize = 11.5.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = chipProfile.deviceMarketingName.ifBlank { DeviceCaps.deviceCodename },
+                                fontSize = 11.5.sp,
+                                color = Color(0xFF38BDF8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = chipProfile.statusText,
+                                fontSize = 10.5.sp,
+                                color = if (chipProfile.imageCached) Color(0xFF22C55E) else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     MiuixSwitchRow(
-                        title = "Online Chip Marketing Name & Images",
-                        summary = "Opt-in: resolves device & SoC marketing names and caches chip images via jsDelivr + Wikipedia",
+                        title = "Online Chip DB & Images (Opt-In)",
+                        summary = "Fetches marketing names & chip images (cached locally; zero traffic when OFF)",
                         checked = onlineChipDb
                     ) { wantOn ->
                         if (!wantOn) {
@@ -1125,7 +1163,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                                         onlineChipDb = true
                                         prefs.onlineChipDbEnabled = true
                                         ChipDatabase.ensureResolved(context, live.socName, forceRefresh = true)
-                                        Toast.makeText(context, "Online Chip DB enabled — syncing...", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "Online Chip DB enabled — fetching chip image...", Toast.LENGTH_SHORT).show()
                                     } else {
                                         Toast.makeText(context, "Network access blocked by ROM firewall — allow it in App Info", Toast.LENGTH_LONG).show()
                                         PerfCatAdbPorts.requestOrOpenNetworkSettings(context, openAppSettings = true)
@@ -1134,22 +1172,27 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                             }
                         }
                     }
-                    MiuixValueRow(
-                        title = "Detected Chip",
-                        value = chipProfile.marketingName.ifBlank { live.socName },
-                        summary = "${chipProfile.deviceMarketingName.ifBlank { DeviceCaps.deviceCodename }} · ${chipProfile.statusText}",
-                        valueColor = if (chipProfile.onlineEnriched) Color(0xFF22C55E) else Color(0xFF38BDF8)
-                    ) {
-                        if (onlineChipDb) {
-                            ChipDatabase.ensureResolved(context, live.socName, forceRefresh = true)
-                            Toast.makeText(context, "Refreshing chip database...", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    if (chipProfile.imageCached || chipProfile.onlineEnriched) {
-                        Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp, top = 2.dp)) {
-                            PillButton(text = "Clear Cached Chip Data & Images", modifier = Modifier.fillMaxWidth()) {
-                                ChipDatabase.clearCache(context)
-                                Toast.makeText(context, "Cleared cached chip data", Toast.LENGTH_SHORT).show()
+                    if (onlineChipDb || chipProfile.imageCached || chipProfile.onlineEnriched) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp, top = 2.dp)
+                        ) {
+                            if (onlineChipDb) {
+                                PillButton(
+                                    text = if (chipProfile.loading) "Fetching..." else "Refresh Chip DB",
+                                    active = true,
+                                    enabled = !chipProfile.loading,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    ChipDatabase.ensureResolved(context, live.socName, forceRefresh = true)
+                                    Toast.makeText(context, "Fetching marketing name & chip image...", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            if (chipProfile.imageCached || chipProfile.onlineEnriched) {
+                                PillButton(text = "Clear Cache", modifier = Modifier.weight(0.75f)) {
+                                    ChipDatabase.clearCache(context)
+                                    Toast.makeText(context, "Cleared cached chip data & image", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         }
                     }
