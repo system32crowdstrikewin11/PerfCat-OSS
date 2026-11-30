@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PerfCat — Telemetry &amp; CSV Analyzer</title>
+  <meta name="description" content="Local client-side CSV &amp; JSON benchmark chart analyzer for PerfCat Android." />
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img src="assets/icon.svg" alt="PerfCat" class="brand-logo" width="32" height="32" />
+        <div class="brand-text">
+          <span class="brand-title">PerfCat</span>
+          <span class="badge-pill">CSV Analyzer</span>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <label class="pill-btn pill-primary" for="fileInput">Open CSV / JSON</label>
+        <input id="fileInput" type="file" accept=".csv,.json,text/csv,application/json" multiple hidden />
+        <button id="btnDemo" class="pill-btn" type="button">Load Sample</button>
+        <button id="btnExportPng" class="pill-btn" type="button" disabled>Export PNG</button>
+        <a class="pill-btn" href="https://github.com/system32crowdstrikewin11/PerfCat-releases/releases" target="_blank" rel="noopener">APK</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Dropzone / File Loader -->
+    <section id="dropZone" class="card dropzone" aria-label="Drop PerfCat CSV or JSON files">
+      <div class="dropzone-inner">
+        <img src="assets/icon.svg" alt="PerfCat" class="drop-icon" width="52" height="52" />
+        <h1>Drop PerfCat CSV or JSON reports here</h1>
+        <p class="muted">
+          Supports <code>*_detailed.csv</code>, <code>*_summary.csv</code>, <code>*_detailed.json</code>, and raw <code>sess_*.json</code> exports.
+          Drop multiple files to switch or compare sessions side-by-side. Everything runs locally in your browser.
+        </p>
+        <div class="drop-actions">
+          <label class="pill-btn pill-primary" for="fileInput">Select Files</label>
+          <button id="btnDemoHero" class="pill-btn" type="button">Preview Sample Session</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Loaded Sessions Bar & Comparison Selector -->
+    <section id="sessionBar" class="session-bar hidden">
+      <div class="session-tabs" id="sessionTabs"></div>
+      <div class="session-controls">
+        <label class="compare-wrap">
+          <span class="muted small">Compare with:</span>
+          <select id="compareSelect" class="select-input">
+            <option value="">None</option>
+          </select>
+        </label>
+        <button id="btnToggleTable" class="pill-btn small-btn" type="button">Raw Table</button>
+        <button id="btnClearAll" class="pill-btn small-btn danger-btn" type="button">Clear</button>
+      </div>
+    </section>
+
+    <!-- Active Report Area -->
+    <div id="reportRoot" class="report-root hidden">
+      <!-- Meta Card (matches SessionDetailScreen + ReportImageExporter) -->
+      <section class="card meta-card">
+        <div class="meta-top">
+          <div class="app-icon-box">
+            <img src="assets/icon.svg" alt="" width="28" height="28" />
+          </div>
+          <div class="meta-titles">
+            <div class="meta-app-row">
+              <h2 id="metaAppLabel">—</h2>
+              <span id="metaSourceBadge" class="tag-chip">CSV</span>
+            </div>
+            <div id="metaPackage" class="muted mono small">—</div>
+          </div>
+        </div>
+
+        <div class="meta-grid-4">
+          <div class="meta-kv">
+            <span class="kv-label">Platform</span>
+            <span id="metaPlatform" class="kv-val">—</span>
+          </div>
+          <div class="meta-kv">
+            <span class="kv-label">Model</span>
+            <span id="metaModel" class="kv-val">—</span>
+          </div>
+          <div class="meta-kv">
+            <span class="kv-label">OS</span>
+            <span id="metaSdk" class="kv-val">—</span>
+          </div>
+          <div class="meta-kv">
+            <span class="kv-label">Samples</span>
+            <span id="metaSamples" class="kv-val">—</span>
+          </div>
+        </div>
+
+        <div class="meta-pill-bar">
+          <div class="pill-col">
+            <span class="kv-label">Graphics API</span>
+            <span id="metaApi" class="pill-val">—</span>
+          </div>
+          <div class="pill-col">
+            <span class="kv-label">Render Viewport</span>
+            <span id="metaViewport" class="pill-val">—</span>
+          </div>
+          <div class="pill-col">
+            <span class="kv-label">Duration</span>
+            <span id="metaDuration" class="pill-val">—</span>
+          </div>
+        </div>
+
+        <div id="metaNoteBox" class="note-box hidden"></div>
+      </section>
+
+      <!-- Side-by-side Delta Comparison Banner (visible when 2nd session chosen) -->
+      <section id="compareCard" class="card compare-card hidden">
+        <div class="card-head">
+          <h3>Session Comparison</h3>
+          <span id="compareSubtitle" class="muted small"></span>
+        </div>
+        <div id="compareGrid" class="compare-grid"></div>
+      </section>
+
+      <!-- 3x3 KPI Grid (exact SessionDetailScreen order & sky-blue styling) -->
+      <section class="card kpi-card">
+        <div class="kpi-header">
+          <span id="kpiDate" class="muted small">—</span>
+          <span id="kpiBatRange" class="muted small mono"></span>
+        </div>
+        <div id="kpiGrid" class="kpi-grid"></div>
+      </section>
+
+      <!-- Live Synchronized Crosshair Readout Strip -->
+      <section id="scrubStrip" class="card scrub-strip hidden">
+        <div class="scrub-header">
+          <span class="scrub-dot"></span>
+          <span id="scrubTime" class="mono bold">Hover or drag any chart to inspect samples</span>
+          <span id="scrubHint" class="muted small">All 8 charts stay synchronized</span>
+        </div>
+        <div id="scrubValues" class="scrub-values mono"></div>
+      </section>
+
+      <!-- Summary-Only Breakdown Card (shown when a *_summary.csv has no per-second samples) -->
+      <section id="summaryOnlyCard" class="card hidden">
+        <div class="card-head">
+          <h3>Hardware &amp; Thermal Summary</h3>
+          <span class="muted small">Exported from PerfCat Summary CSV</span>
+        </div>
+        <div id="summaryDetailsGrid" class="summary-details-grid"></div>
+      </section>
+
+      <!-- 8 App-Consistent Canvas Charts -->
+      <section id="chartsGrid" class="charts-grid"></section>
+
+      <!-- Optional Expandable Sample Table -->
+      <section id="tableCard" class="card table-card hidden">
+        <div class="card-head">
+          <h3>Sample Data Table</h3>
+          <span id="tableCount" class="muted small mono"></span>
+        </div>
+        <div class="table-scroll">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Time</th>
+                <th>FPS</th>
+                <th>Max FT</th>
+                <th>CPU %</th>
+                <th>C0/C1/C2 MHz</th>
+                <th>GPU MHz</th>
+                <th>GPU %</th>
+                <th>DDR MHz</th>
+                <th>Power W</th>
+                <th>Bat °C</th>
+                <th>CPU °C</th>
+                <th>Bat %</th>
+              </tr>
+            </thead>
+            <tbody id="tableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <span>PerfCat Companion Analyzer · Local-only processing (no uploads)</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
