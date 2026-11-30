@@ -146,7 +146,7 @@ class PerfCatAdbPairingService : Service() {
         _isSearching.value = true
         _discoveredPairingPort.value = -1
 
-        adbMdns = PerfCatAdbMdns(this, PerfCatAdbMdns.TLS_PAIRING) { ep ->
+        adbMdns = PerfCatAdbMdns(this, PerfCatAdbMdns.TLS_PAIRING, onEndpointChanged = { ep ->
             Log.i(TAG, "Pairing service endpoint update: $ep")
             currentEndpoint = ep
             _discoveredPairingPort.value = ep?.port ?: -1
@@ -159,7 +159,14 @@ class PerfCatAdbPairingService : Service() {
                     nm.notify(NOTIFICATION_ID, buildSearchingNotification())
                 }
             }
-        }.apply { start() }
+        }, onDiag = { d ->
+            mainHandler.post {
+                if (searching && currentEndpoint == null) {
+                    getSystemService(NotificationManager::class.java)
+                        .notify(NOTIFICATION_ID, buildSearchingNotification(d))
+                }
+            }
+        }).apply { start() }
     }
 
     private fun stopSearch(clearSavedEndpoint: Boolean = false) {
@@ -288,7 +295,7 @@ class PerfCatAdbPairingService : Service() {
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, builder.build())
     }
 
-    private fun buildSearchingNotification(): Notification {
+    private fun buildSearchingNotification(detail: String? = null): Notification {
         val stopPi = PendingIntent.getService(
             this,
             REQ_STOP,
@@ -298,6 +305,7 @@ class PerfCatAdbPairingService : Service() {
         return Notification.Builder(this, NOTIFICATION_CHANNEL)
             .setSmallIcon(R.drawable.ic_bypass_tile)
             .setContentTitle("Searching for pairing service")
+            .apply { if (detail != null) setContentText(detail) }
             .addAction(Notification.Action.Builder(null, "Stop searching", stopPi).build())
             .build()
     }

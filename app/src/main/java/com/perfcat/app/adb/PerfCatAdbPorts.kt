@@ -22,11 +22,19 @@ object PerfCatAdbPorts {
      * Shizuku-style liveness check: if we cannot bind 127.0.0.1:[port], something is really
      * listening there (adbd). A port we CAN bind is stale / not in use.
      */
-    fun isListeningLocally(port: Int): Boolean = try {
-        ServerSocket().use { it.bind(InetSocketAddress("127.0.0.1", port), 1) }
-        false
-    } catch (_: IOException) {
-        true
+    fun isListeningLocally(port: Int, extraHost: String = ""): Boolean {
+        val hosts = LinkedHashSet<String>().apply {
+            add("127.0.0.1")
+            if (extraHost.isNotBlank() && !extraHost.contains(':')) add(extraHost)
+        }
+        for (h in hosts) {
+            try {
+                ServerSocket().use { it.bind(InetSocketAddress(h, port), 1) }
+            } catch (_: IOException) {
+                return true
+            }
+        }
+        return false
     }
 
     fun requireUsable(port: Int) {

@@ -31,8 +31,18 @@ data class ResolvedAdbEndpoint(
 class PerfCatAdbMdns(
     context: Context,
     private val serviceType: String,
-    private val onEndpointChanged: (ResolvedAdbEndpoint?) -> Unit
+    private val onEndpointChanged: (ResolvedAdbEndpoint?) -> Unit,
+    private val onDiag: ((String) -> Unit)? = null
 ) {
+    @Volatile private var seenCount = 0
+    @Volatile private var resolvedCount = 0
+    @Volatile private var discoveryRetries = 0
+
+    private fun diag(msg: String) {
+        Log.i(TAG, msg)
+        onDiag?.invoke("seen=$seenCount resolved=$resolvedCount last=$msg")
+    }
+
     private val appContext = context.applicationContext
     private val nsdManager: NsdManager = appContext.getSystemService(NsdManager::class.java)
     private val executor = Executors.newSingleThreadExecutor()
@@ -51,12 +61,28 @@ class PerfCatAdbMdns(
     private val discoveryListener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(regType: String) {
             registered = true
+            diag("discovery started")
         }
 
         override fun onStartDiscoveryFailed(regType: String, errorCode: Int) {
             Log.w(TAG, "onStartDiscoveryFailed($regType): $errorCode")
             registered = false
-            running = false
+            diag("discovery failed code=$errorCode")
+            if (running && discoveryRetries < 3) {
+                discoveryRetries++
+                executor.execute {
+                    try { Thread.sleep(1000L) } catch (_: InterruptedException) {}
+                    if (running) {
+                        try {
+                            nsdManager.discoverServices(serviceType, NsdManager.PROTOCOL_DNS_SD, this)
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "discoverServices retry failed", e)
+                        }
+                    }
+                }
+            } else {
+                running = false
+            }
         }
 
         override fun onDiscoveryStopped(regType: String) {
@@ -70,11 +96,14 @@ class PerfCatAdbMdns(
 
         override fun onServiceFound(serviceInfo: NsdServiceInfo) {
             if (!running) return
+            seenCount++
+            diag("service found: ${serviceInfo.serviceName}")
+            // Shizuku-proven legacy resolve ALWAYS runs; the API 34 callback is an extra path.
+            // Both feed handleResolved(), which de-duplicates identical endpoints.
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 registerApi34InfoCallback(serviceInfo)
-            } else {
-                enqueueLegacyResolve(serviceInfo)
             }
+            enqueueLegacyResolve(serviceInfo)
         }
 
         override fun onServiceLost(serviceInfo: NsdServiceInfo) {
@@ -239,14 +268,10 @@ class PerfCatAdbMdns(
 
     private fun handleResolved(info: NsdServiceInfo) {
         if (!running) return
+        resolvedCount++
         val port = info.port
         if (!PerfCatAdbPorts.isUsable(port)) {
             Log.w(TAG, "Ignoring service ${info.serviceName} on unusable/blocked port $port")
-            return
-        }
-        // Shizuku-style: only trust a port that is genuinely listening on this device.
-        if (!PerfCatAdbPorts.isListeningLocally(port)) {
-            Log.i(TAG, "Ignoring stale/non-local mDNS port $port")
             return
         }
 
@@ -265,7 +290,18 @@ class PerfCatAdbMdns(
         val resolvedHost = bestAddr?.hostAddress?.substringBefore('%').orEmpty()
 
         // Accept any local-interface or loopback-scoped endpoint with a valid port (1..65535)
+        if (candidateAddrs.isNotEmpty() && bestAddr == null) {
+            diag("port $port rejected: host ${candidateAddrs.joinToString { it.hostAddress ?: "?" }} not on this device")
+            return
+        }
+        // Shizuku-style: only trust a port that is genuinely listening on this device
+        // (checked on loopback and on the resolved local address).
+        if (!PerfCatAdbPorts.isListeningLocally(port, resolvedHost)) {
+            diag("port $port rejected: nothing listening (stale)")
+            return
+        }
         if (candidateAddrs.isEmpty() || bestAddr != null) {
+            diag("accepted port $port host=$resolvedHost")
             val ep = ResolvedAdbEndpoint(host = resolvedHost.ifBlank { "127.0.0.1" }, port = port)
             if (ep != lastReported) {
                 lastReported = ep
