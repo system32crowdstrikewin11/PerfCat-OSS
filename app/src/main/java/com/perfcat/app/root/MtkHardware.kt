@@ -688,7 +688,7 @@ object MtkHardware {
                 appendLine("_r '$mali/governor' gov")
             }
             if (gCur == null && mali == null) {
-                appendLine("[ -r '$GPUFREQ_V1_VAR' ] && grep -E 'g_cur_opp_freq|g_cur_gpu_freq' '$GPUFREQ_V1_VAR' 2>/dev/null | head -n 1 | sed -E 's/.*=[[:space:]]*([0-9]+).*/gpufreqv1=\1/'")
+                appendLine("[ -r '$GPUFREQ_V1_VAR' ] && grep -E 'g_cur_opp_freq|g_cur_gpu_freq' '$GPUFREQ_V1_VAR' 2>/dev/null | head -n 1 | sed -E 's/.*=[[:space:]]*([0-9]+).*/gpufreqv1=\\1/'")
             }
             if (gpuLoad != null) appendLine("_r '$gpuLoad' load")
             appendLine("_r '$MALI_POWER_POLICY' pp")
@@ -1277,7 +1277,7 @@ object MtkHardware {
         val oppPath = gpufreqV1OppPath ?: GPUFREQ_V1_OPP
         val oppRaw = RootShell.readFile(oppPath)
         if (oppRaw.isNotBlank()) {
-            val freqRe = Regex("freq\s*=\s*(\d+)", RegexOption.IGNORE_CASE)
+            val freqRe = Regex("freq\\s*=\\s*(\\d+)", RegexOption.IGNORE_CASE)
             val freqs = freqRe.findAll(oppRaw)
                 .mapNotNull { it.groupValues[1].toLongOrNull() }
                 .filter { it in 50_000L..5_000_000L }
@@ -1286,7 +1286,7 @@ object MtkHardware {
                 .toList()
             if (freqs.isNotEmpty()) {
                 val varRaw = RootShell.readFile(gpufreqV1VarPath ?: GPUFREQ_V1_VAR)
-                val curMatch = Regex("(?:g_cur_opp_freq|g_cur_gpu_freq)\s*=\s*(\d+)").find(varRaw)
+                val curMatch = Regex("(?:g_cur_opp_freq|g_cur_gpu_freq)\\s*=\\s*(\\d+)").find(varRaw)
                 val curKhz = curMatch?.groupValues?.getOrNull(1)?.toLongOrNull() ?: freqs.first()
                 return SubsystemClockInfo(
                     name = label,
