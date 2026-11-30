@@ -9,6 +9,8 @@ import android.os.Build
 import android.provider.Settings
 import com.perfcat.app.adb.PerfCatAdbKey
 import com.perfcat.app.adb.PerfCatAdbPairingClient
+import androidx.compose.ui.window.Dialog
+import com.perfcat.app.adb.NetworkAccessCheck
 import com.perfcat.app.adb.PerfCatAdbPorts
 import com.perfcat.app.adb.PerfCatAdbPairingService
 import com.perfcat.app.adb.PerfCatInvalidPairingCodeException
@@ -378,6 +380,22 @@ fun AdbSetupScreen(onBack: () -> Unit) {
     var manualPort by remember { mutableStateOf("") }
     var manualCode by remember { mutableStateOf("") }
     var manualPairing by remember { mutableStateOf(false) }
+    var netAccess by remember { mutableStateOf(NetworkAccessCheck(allowed = true)) }
+    var showNetAccessDialog by remember { mutableStateOf(false) }
+
+    fun verifyNetworkAllowedOrPrompt(onAllowed: () -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val chk = PerfCatAdbPorts.checkNetworkSocketAccess(context)
+            withContext(Dispatchers.Main) {
+                netAccess = chk
+                if (chk.allowed) {
+                    onAllowed()
+                } else {
+                    showNetAccessDialog = true
+                }
+            }
+        }
+    }
 
     LaunchedEffect(foundPairPort) {
         if (PerfCatAdbPorts.isUsable(foundPairPort) && manualPort.isBlank()) {
@@ -386,10 +404,53 @@ fun AdbSetupScreen(onBack: () -> Unit) {
     }
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
+        val chk = withContext(Dispatchers.IO) {
             scriptPath = AdbBridge.prepareStartScript(context)
-            AdbBridge.probeNow()
+            val c = PerfCatAdbPorts.checkNetworkSocketAccess(context)
+            if (c.allowed) AdbBridge.probeNow()
             wirelessTcpOn = AdbBridge.isWirelessAdbTcpActive()
+            c
+        }
+        netAccess = chk
+    }
+
+    if (showNetAccessDialog) {
+        Dialog(onDismissRequest = { showNetAccessDialog = false }) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Network Access Required",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFEF4444)
+                    )
+                    Text(
+                        text = "${netAccess.reason}
+
+Wireless Debugging communicates with your phone's local adbd over 127.0.0.1. Enable 'Allow network access' (Mobile data & Wi-Fi) in PerfCat's App Info, or uninstall & reinstall cleanly if upgrading from an older build.",
+                        fontSize = 12.5.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                    PillButton(text = "Allow Network Access (App Settings)", active = true, modifier = Modifier.fillMaxWidth()) {
+                        showNetAccessDialog = false
+                        PerfCatAdbPorts.requestOrOpenNetworkSettings(context, openAppSettings = true)
+                    }
+                    PillButton(text = "Re-check Network Access", modifier = Modifier.fillMaxWidth()) {
+                        scope.launch(Dispatchers.IO) {
+                            val chk = PerfCatAdbPorts.checkNetworkSocketAccess(context)
+                            withContext(Dispatchers.Main) {
+                                netAccess = chk
+                                if (chk.allowed) {
+                                    showNetAccessDialog = false
+                                    Toast.makeText(context, "Network access OK!", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "Still blocked — toggle Allow network access in App Info", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -434,6 +495,41 @@ fun AdbSetupScreen(onBack: () -> Unit) {
         )
 
         LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 28.dp)) {
+            if (!netAccess.allowed) {
+                item(key = "net_blocked_banner") {
+                    SmallTitle(text = "Network / Firewall Access Required")
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "Local Network Sockets Blocked by ROM Firewall",
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFFEF4444)
+                            )
+                            Text(
+                                text = "${netAccess.reason} Tap below to open App Info -> Mobile data & Wi-Fi and enable Allow network access (needed for Wireless ADB & optional Online Chip DB).",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                PillButton(text = "Grant Network Access", active = true, accentColor = Color(0xFFEF4444), modifier = Modifier.weight(1f)) {
+                                    PerfCatAdbPorts.requestOrOpenNetworkSettings(context, openAppSettings = true)
+                                }
+                                PillButton(text = "Re-check", modifier = Modifier.weight(0.6f)) {
+                                    scope.launch(Dispatchers.IO) {
+                                        val chk = PerfCatAdbPorts.checkNetworkSocketAccess(context)
+                                        withContext(Dispatchers.Main) {
+                                            netAccess = chk
+                                            Toast.makeText(context, if (chk.allowed) "Network access granted!" else "Still blocked by firewall", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "adb_status") {
                 SmallTitle(text = "Local ADB Shell Engine (Port 47891+ · No Conflict with Shizuku)")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -512,9 +608,11 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                                                 )
                                             } catch (_: Throwable) {}
                                         } else {
-                                            PerfCatAdbPairingService.startSearching(context)
-                                            Toast.makeText(context, "Pairing service listening! Opening Developer Options...", Toast.LENGTH_SHORT).show()
-                                            openWirelessDevOptions()
+                                            verifyNetworkAllowedOrPrompt {
+                                                PerfCatAdbPairingService.startSearching(context)
+                                                Toast.makeText(context, "Pairing service listening! Opening Developer Options...", Toast.LENGTH_SHORT).show()
+                                                openWirelessDevOptions()
+                                            }
                                         }
                                     }
                                 }
@@ -531,9 +629,12 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                                 enabled = !wirelessState.running,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                PerfCatWirelessStarter.startWirelessAsync(context) { ok, msg ->
-                                    scope.launch(Dispatchers.Main) {
-                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                verifyNetworkAllowedOrPrompt {
+                                    PerfCatWirelessStarter.startWirelessAsync(context) { ok, msg ->
+                                        scope.launch(Dispatchers.Main) {
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
                                     }
                                 }
                             }
@@ -612,6 +713,7 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                                         Toast.makeText(context, "Enter valid port and 6-digit pairing code", Toast.LENGTH_SHORT).show()
                                         return@PillButton
                                     }
+                                    verifyNetworkAllowedOrPrompt {
                                     manualPairing = true
                                     scope.launch(Dispatchers.IO) {
                                         val res = runCatching {

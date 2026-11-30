@@ -105,6 +105,19 @@ class PrefsStore(context: Context) {
         get() = boomerPcPreset != 0
         set(v) { boomerPcPreset = if (v) 1 else 0 }
 
+    /** Strictly opt-in (default OFF): fetch chip marketing name, device name & chip image online */
+    var onlineChipDbEnabled: Boolean
+        get() = prefs.getBoolean("online_chip_db_enabled", false)
+        set(v) = prefs.edit().putBoolean("online_chip_db_enabled", v).apply()
+
+    var cachedChipMarketingName: String
+        get() = prefs.getString("cached_chip_marketing_name", "") ?: ""
+        set(v) = prefs.edit().putString("cached_chip_marketing_name", v).apply()
+
+    var cachedDeviceMarketingName: String
+        get() = prefs.getString("cached_device_marketing_name", "") ?: ""
+        set(v) = prefs.edit().putString("cached_device_marketing_name", v).apply()
+
     /** Per-install random auth token for localhost ADB loopback daemon */
     val adbAuthToken: String
         get() {

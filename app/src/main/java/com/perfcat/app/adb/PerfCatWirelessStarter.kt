@@ -64,6 +64,14 @@ object PerfCatWirelessStarter {
         emit(running = true)
 
         scope.launch {
+            val netCheck = PerfCatAdbPorts.checkNetworkSocketAccess(appCtx)
+            if (!netCheck.allowed) {
+                val msg = "${netCheck.reason} Open App Info -> Mobile data & Wi-Fi -> Allow network access, then retry."
+                sb.appendLine("[PerfCat] ERROR: $msg")
+                emit(running = false, ok = false)
+                onComplete?.invoke(false, msg)
+                return@launch
+            }
             var targetPort = explicitPort
             if (!PerfCatAdbPorts.isUsable(targetPort) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 sb.appendLine("[PerfCat] Searching mDNS for _adb-tls-connect._tcp...")

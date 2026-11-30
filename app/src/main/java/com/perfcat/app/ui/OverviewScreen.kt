@@ -2,6 +2,8 @@ package com.perfcat.app.ui
 
 import android.os.Build
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +23,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,8 +36,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.perfcat.app.PerfCatApp
+import com.perfcat.app.adb.PerfCatAdbPorts
+import com.perfcat.app.data.ChipDatabase
+import com.perfcat.app.data.ChipProfile
 import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.MtkHardware
 import com.perfcat.app.root.PrivilegeMode
@@ -49,8 +65,51 @@ import kotlin.math.abs
 fun OverviewScreen(isVisible: Boolean = true) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = PerfCatApp.instance.prefs
     val s = if (isVisible) PerfCatApp.instance.repository.telemetry.collectAsState().value else PerfCatApp.instance.repository.telemetry.value
     val shizuku by ShizukuBridge.state.collectAsState()
+    val chipProfile by ChipDatabase.profile.collectAsState()
+    var showChipDialog by remember { mutableStateOf(false) }
+    var onlineDbOn by remember { mutableStateOf(prefs.onlineChipDbEnabled) }
+
+    LaunchedEffect(s.socName, onlineDbOn) {
+        ChipDatabase.ensureResolved(context, s.socName)
+    }
+
+    if (showChipDialog) {
+        ChipDetailDialog(
+            profile = chipProfile,
+            rawSocDisplay = s.socName,
+            gpuRenderer = s.gpuRenderer,
+            onlineEnabled = onlineDbOn,
+            onDismiss = { showChipDialog = false },
+            onToggleOnline = { wantOn ->
+                if (!wantOn) {
+                    prefs.onlineChipDbEnabled = false
+                    onlineDbOn = false
+                    ChipDatabase.ensureResolved(context, s.socName, forceRefresh = true)
+                } else {
+                    scope.launch(Dispatchers.IO) {
+                        val chk = PerfCatAdbPorts.checkNetworkSocketAccess(context)
+                        withContext(Dispatchers.Main) {
+                            if (chk.allowed) {
+                                prefs.onlineChipDbEnabled = true
+                                onlineDbOn = true
+                                ChipDatabase.ensureResolved(context, s.socName, forceRefresh = true)
+                                Toast.makeText(context, "Online Chip DB enabled — fetching marketing name & chip image...", Toast.LENGTH_SHORT).show()
+                            } else {
+                                Toast.makeText(context, "Network access blocked — allow network in App Info first", Toast.LENGTH_LONG).show()
+                                PerfCatAdbPorts.requestOrOpenNetworkSettings(context, openAppSettings = true)
+                            }
+                        }
+                    }
+                }
+            },
+            onRefresh = {
+                ChipDatabase.ensureResolved(context, s.socName, forceRefresh = true)
+            }
+        )
+    }
 
     val sky = Color(0xFF38BDF8)
     val green = Color(0xFF22C55E)
@@ -196,8 +255,28 @@ fun OverviewScreen(isVisible: Boolean = true) {
                             Spacer(modifier = Modifier.height(4.dp))
                             CoreBarChart(samples = s.cpuTotalHistory, maxBars = 12, modifier = Modifier.fillMaxWidth().height(44.dp))
                             Spacer(modifier = Modifier.height(4.dp))
-                            Text(text = s.socName, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(text = "Load: ${s.cpuTotalPercent}%", fontSize = 11.5.sp, color = loadLevelColor(s.cpuTotalPercent))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.05f))
+                                    .clickable { showChipDialog = true }
+                                    .padding(horizontal = 7.dp, vertical = 5.dp)
+                            ) {
+                                ChipBadgeArtwork(profile = chipProfile, size = 32.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    val displayChip = chipProfile.marketingName.ifBlank { s.socName }
+                                    Text(text = displayChip, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val subMeta = buildString {
+                                        append(s.socName)
+                                        if (chipProfile.processNode.isNotBlank()) append(" · ${chipProfile.processNode}")
+                                    }
+                                    Text(text = subMeta, fontSize = 9.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(text = "Load: ${s.cpuTotalPercent}%", fontSize = 10.5.sp, color = loadLevelColor(s.cpuTotalPercent))
+                                }
+                            }
                         }
                     }
 
@@ -270,10 +349,133 @@ fun OverviewScreen(isVisible: Boolean = true) {
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             PerfCatIcon(PcIcon.MEMORY, sky, size = 15.dp)
-                            val subLine = if (s.ddrFreqMhz > 0 || s.ufsFreqMhz > 0) "DDR ${s.ddrFreqMhz} · UFS ${s.ufsFreqMhz}" else DeviceCaps.deviceCodename
+                            val devTag = chipProfile.deviceMarketingName.takeIf { chipProfile.onlineEnriched && it.isNotBlank() } ?: DeviceCaps.deviceCodename
+                            val subLine = if (s.ddrFreqMhz > 0 || s.ufsFreqMhz > 0) "DDR ${s.ddrFreqMhz} · UFS ${s.ufsFreqMhz}" else devTag
                             Text(text = subLine, fontSize = 11.5.sp, color = sky, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+
+@Composable
+internal fun ChipBadgeArtwork(profile: ChipProfile, size: Dp) {
+    val accent = when (profile.vendor) {
+        "MediaTek" -> Color(0xFFF59E0B)
+        "Qualcomm" -> Color(0xFFEF4444)
+        "Samsung" -> Color(0xFF3B82F6)
+        "Google" -> Color(0xFF22C55E)
+        "HiSilicon" -> Color(0xFFEC4899)
+        "Intel" -> Color(0xFF38BDF8)
+        else -> Color(0xFF8B5CF6)
+    }
+    val bmp = profile.imageBitmap
+    val imgBmp = remember(bmp) { bmp?.asImageBitmap() }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(8.dp))
+            .background(accent.copy(alpha = 0.14f))
+    ) {
+        if (imgBmp != null) {
+            Image(
+                bitmap = imgBmp,
+                contentDescription = profile.marketingName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
+                val w = this.size.width
+                val h = this.size.height
+                val inset = w * 0.16f
+                // Pins
+                val pinCol = accent.copy(alpha = 0.72f)
+                for (i in 0..2) {
+                    val p = inset + (w - inset * 2f) * (i + 0.5f) / 3f
+                    drawLine(pinCol, Offset(p, 0f), Offset(p, inset * 0.85f), strokeWidth = 2f)
+                    drawLine(pinCol, Offset(p, h - inset * 0.85f), Offset(p, h), strokeWidth = 2f)
+                    drawLine(pinCol, Offset(0f, p), Offset(inset * 0.85f, p), strokeWidth = 2f)
+                    drawLine(pinCol, Offset(w - inset * 0.85f, p), Offset(w, p), strokeWidth = 2f)
+                }
+                // Silicon package
+                drawRoundRect(
+                    color = accent.copy(alpha = 0.25f),
+                    topLeft = Offset(inset, inset),
+                    size = Size(w - inset * 2f, h - inset * 2f),
+                    cornerRadius = CornerRadius(4f, 4f)
+                )
+                // Inner die
+                val dieInset = w * 0.31f
+                drawRoundRect(
+                    color = accent,
+                    topLeft = Offset(dieInset, dieInset),
+                    size = Size(w - dieInset * 2f, h - dieInset * 2f),
+                    cornerRadius = CornerRadius(2.5f, 2.5f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChipDetailDialog(
+    profile: ChipProfile,
+    rawSocDisplay: String,
+    gpuRenderer: String,
+    onlineEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onToggleOnline: (Boolean) -> Unit,
+    onRefresh: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ChipBadgeArtwork(profile = profile, size = 56.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = profile.marketingName.ifBlank { rawSocDisplay },
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MiuixTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "$rawSocDisplay${if (profile.processNode.isNotBlank()) " · ${profile.processNode}" else ""}",
+                            fontSize = 11.5.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                        if (profile.deviceMarketingName.isNotBlank()) {
+                            Text(
+                                text = profile.deviceMarketingName,
+                                fontSize = 11.5.sp,
+                                color = Color(0xFF38BDF8)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "GPU: $gpuRenderer\nStatus: ${profile.statusText}",
+                    fontSize = 11.5.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                )
+                MiuixSwitchRow(
+                    title = "Online Chip DB & Images (Opt-In)",
+                    summary = "Fetches marketing names & chip images (cached locally; zero traffic when OFF)",
+                    checked = onlineEnabled,
+                    onCheckedChange = onToggleOnline
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (onlineEnabled) {
+                        PillButton(text = if (profile.loading) "Syncing..." else "Refresh", active = true, enabled = !profile.loading, modifier = Modifier.weight(1f)) {
+                            onRefresh()
+                        }
+                    }
+                    PillButton(text = "Close", modifier = Modifier.weight(1f)) { onDismiss() }
                 }
             }
         }

@@ -58,6 +58,8 @@ import com.perfcat.app.PerfCatApp
 import com.perfcat.app.data.ProcessStat
 import com.perfcat.app.data.RecordedSession
 import com.perfcat.app.data.SubsystemClockInfo
+import com.perfcat.app.adb.PerfCatAdbPorts
+import com.perfcat.app.data.ChipDatabase
 import com.perfcat.app.root.MtkHardware
 import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.PrivilegeMode
@@ -948,6 +950,8 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     val daemon by PerfCatDaemonService.status.collectAsState()
     val live by PerfCatApp.instance.repository.telemetry.collectAsState()
     val shizuku by ShizukuBridge.state.collectAsState()
+    val chipProfile by ChipDatabase.profile.collectAsState()
+    var onlineChipDb by remember { mutableStateOf(prefs.onlineChipDbEnabled) }
 
     var prefMode by remember { mutableStateOf(prefs.preferredMode) }
     var showModeDialog by remember { mutableStateOf(false) }
@@ -1101,6 +1105,56 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                     }
                 }
             }
+            item(key = "chip_db_card") {
+                SmallTitle(text = "Online Chip & Device Database (Opt-In)")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MiuixSwitchRow(
+                        title = "Online Chip Marketing Name & Images",
+                        summary = "Opt-in: resolves device & SoC marketing names and caches chip images via jsDelivr + Wikipedia",
+                        checked = onlineChipDb
+                    ) { wantOn ->
+                        if (!wantOn) {
+                            onlineChipDb = false
+                            prefs.onlineChipDbEnabled = false
+                            ChipDatabase.ensureResolved(context, live.socName, forceRefresh = true)
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                val chk = PerfCatAdbPorts.checkNetworkSocketAccess(context)
+                                withContext(Dispatchers.Main) {
+                                    if (chk.allowed) {
+                                        onlineChipDb = true
+                                        prefs.onlineChipDbEnabled = true
+                                        ChipDatabase.ensureResolved(context, live.socName, forceRefresh = true)
+                                        Toast.makeText(context, "Online Chip DB enabled — syncing...", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "Network access blocked by ROM firewall — allow it in App Info", Toast.LENGTH_LONG).show()
+                                        PerfCatAdbPorts.requestOrOpenNetworkSettings(context, openAppSettings = true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MiuixValueRow(
+                        title = "Detected Chip",
+                        value = chipProfile.marketingName.ifBlank { live.socName },
+                        summary = "${chipProfile.deviceMarketingName.ifBlank { DeviceCaps.deviceCodename }} · ${chipProfile.statusText}",
+                        valueColor = if (chipProfile.onlineEnriched) Color(0xFF22C55E) else Color(0xFF38BDF8)
+                    ) {
+                        if (onlineChipDb) {
+                            ChipDatabase.ensureResolved(context, live.socName, forceRefresh = true)
+                            Toast.makeText(context, "Refreshing chip database...", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    if (chipProfile.imageCached || chipProfile.onlineEnriched) {
+                        Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp, top = 2.dp)) {
+                            PillButton(text = "Clear Cached Chip Data & Images", modifier = Modifier.fillMaxWidth()) {
+                                ChipDatabase.clearCache(context)
+                                Toast.makeText(context, "Cleared cached chip data", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            }
             item(key = "settings_card") {
                 SmallTitle(text = "Monitor & FPS Engine")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -1131,7 +1185,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v6.7.5 Sticky Wireless ADB Discovery + GTX 1050 Sim + Shell Terminal", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
+                    MiuixValueRow("PerfCat", "v6.7.67 Wireless ADB + Network Guard + Opt-In Chip DB + GTX 1050 Sim", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 SmallTitle(text = "Credits")

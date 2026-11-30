@@ -68,6 +68,17 @@ class PerfCatAdbPairingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                val netCheck = PerfCatAdbPorts.checkNetworkSocketAccess(this)
+                if (!netCheck.allowed) {
+                    postResultNotification(
+                        title = "Network Access Blocked",
+                        text = "${netCheck.reason} Open PerfCat App Info -> Mobile data & Wi-Fi -> Allow network access.",
+                        showStartAction = false,
+                        showRetryAction = true
+                    )
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
                 val cur = currentEndpoint
                 val initNotif = if (cur != null && PerfCatAdbPorts.isUsable(cur.port)) {
                     buildInputNotification(cur)
