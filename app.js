@@ -28,6 +28,8 @@
     activeId: null,
     compareId: "",
     hoverIndex: -1,
+    hoverFrac: -1,
+    hoverChartId: null,
     chartHighlights: {},
     chartEntries: []
   };
@@ -636,18 +638,42 @@
       ctx.restore();
     }
 
-    // Synchronized vertical hover hairline
+    // Active-chart vertical hover hairline + point marker(s)
     if (hoverFrac >= 0 && hoverFrac <= 1) {
       const hx = padL + hoverFrac * cw;
       ctx.save();
-      ctx.strokeStyle = "rgba(56, 189, 248, 0.72)";
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.78)";
+      ctx.lineWidth = 1.3;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
       ctx.moveTo(hx, padT);
       ctx.lineTo(hx, padT + ch);
       ctx.stroke();
       ctx.restore();
+
+      for (const idx of order) {
+        const sr = spec.series[idx];
+        const vals = sr.values;
+        if (!vals || !vals.length || sr.asBars) continue;
+        const isDimmed = activeIdx !== null && activeIdx !== idx;
+        if (isDimmed) continue;
+        const vIdx = Math.round(hoverFrac * Math.max(0, vals.length - 1));
+        const val = vals[vIdx];
+        const minV = sr.useRightAxis && hasRight ? rMin : lMin;
+        const maxV = sr.useRightAxis && hasRight ? rMax : lMax;
+        const span = Math.max(0.001, maxV - minV);
+        const norm = Math.max(0, Math.min(1, (val - minV) / span));
+        const py = padT + ch * (1 - norm);
+        ctx.save();
+        ctx.fillStyle = sr.color;
+        ctx.beginPath();
+        ctx.arc(hx, py, activeIdx === idx ? 4.2 : 3.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = PALETTE.card;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     ctx.restore();
@@ -658,14 +684,25 @@
     const active = getActiveSession();
     if (!active || !active.samples.length) return;
     const metrics = computeMetrics(active);
-    const hoverFrac = state.hoverIndex >= 0 && active.samples.length > 1
-      ? state.hoverIndex / (active.samples.length - 1)
-      : -1;
     for (const entry of state.chartEntries) {
       const hi = entry.spec.id in state.chartHighlights ? state.chartHighlights[entry.spec.id] : null;
-      entry.geom = drawChart(entry.canvas, entry.spec, metrics.durationMs, hoverFrac, hi);
+      const chartFrac = (entry.spec.id === state.hoverChartId && state.hoverFrac >= 0)
+        ? state.hoverFrac
+        : -1;
+      entry.geom = drawChart(entry.canvas, entry.spec, metrics.durationMs, chartFrac, hi);
     }
     updateScrubStrip(active);
+  }
+
+  function formatSeriesVal(chartId, srName, val) {
+    if (chartId === "fps") return /temp/i.test(srName) ? `${val.toFixed(1)}°C` : `${val.toFixed(1)} FPS`;
+    if (chartId === "ft") return `${val.toFixed(2)} ms`;
+    if (chartId === "cpu_pct") return `${Math.round(val)}%`;
+    if (chartId === "cpu_mhz" || chartId === "ddr") return `${Math.round(val)} MHz`;
+    if (chartId === "gpu") return /load/i.test(srName) ? `${Math.round(val)}%` : `${Math.round(val)} MHz`;
+    if (chartId === "pwr") return /battery/i.test(srName) ? `${Math.round(val)}%` : `${val.toFixed(2)}W`;
+    if (chartId === "ctemp") return `${val.toFixed(1)}°C`;
+    return val.toFixed(1);
   }
 
   function updateScrubStrip(session) {
@@ -675,25 +712,30 @@
       return;
     }
     strip.classList.remove("hidden");
+    const activeEntry = state.hoverChartId
+      ? state.chartEntries.find((e) => e.spec.id === state.hoverChartId)
+      : null;
     const idx = state.hoverIndex;
-    if (idx < 0 || idx >= session.samples.length) {
-      $("scrubTime").textContent = "Hover or drag any chart to inspect samples";
+    if (!activeEntry || state.hoverFrac < 0 || idx < 0 || idx >= session.samples.length) {
+      $("scrubTime").textContent = "Touch or hover any chart to inspect samples";
+      $("scrubHint").textContent = "Inspects one chart at a time";
       $("scrubValues").innerHTML = "";
       return;
     }
     const x = session.samples[idx];
     const tSec = (x.elapsedMs / 1000).toFixed(1);
-    $("scrubTime").textContent = `Sample #${idx + 1} · t=${tSec}s`;
-    $("scrubValues").innerHTML = [
-      `<span style="color:${PALETTE.white}">FPS <b>${x.fps.toFixed(1)}</b></span>`,
-      `<span style="color:${PALETTE.barBlue}">FT <b>${x.maxFrameTimeMs.toFixed(1)}ms</b></span>`,
-      `<span style="color:${PALETTE.purple}">CPU <b>${x.cpuTotalPct}%</b> (${x.cpuC0Mhz}/${x.cpuC1Mhz}/${x.cpuC2Mhz}MHz)</span>`,
-      `<span style="color:${PALETTE.lightBlue}">GPU <b>${x.gpuMhz}MHz</b> (${x.gpuPct}%)</span>`,
-      `<span style="color:${PALETTE.iceBlue}">DDR <b>${x.ddrMhz}MHz</b></span>`,
-      `<span style="color:${PALETTE.sky}">PWR <b>${Math.abs(x.powerW).toFixed(2)}W</b></span>`,
-      `<span style="color:${PALETTE.tempOrange}">BAT <b>${x.batTempC.toFixed(1)}°C</b> (${x.batteryPct}%)</span>`,
-      `<span style="color:${PALETTE.iceBlue}">CPU <b>${x.cpuTempC.toFixed(1)}°C</b></span>`
-    ].join("");
+    const spec = activeEntry.spec;
+    const hi = spec.id in state.chartHighlights ? state.chartHighlights[spec.id] : null;
+    $("scrubTime").textContent = `${spec.title} · #${idx + 1} (t=${tSec}s)`;
+    $("scrubHint").textContent = "Active chart only";
+    $("scrubValues").innerHTML = spec.series.map((sr, sIdx) => {
+      const vals = sr.values || [];
+      if (!vals.length) return "";
+      const vIdx = Math.round(state.hoverFrac * Math.max(0, vals.length - 1));
+      const v = vals[vIdx];
+      const dimStyle = (hi !== null && hi !== sIdx) ? "opacity:0.38;" : "";
+      return `<span style="color:${sr.color};${dimStyle}">${escapeHtml(sr.name)} <b>${formatSeriesVal(spec.id, sr.name, v)}</b></span>`;
+    }).join("");
   }
 
   function getActiveSession() {
@@ -734,6 +776,8 @@
         if (state.activeId === s.id) state.activeId = state.sessions[0]?.id || null;
         if (state.compareId === s.id) state.compareId = "";
         state.hoverIndex = -1;
+        state.hoverFrac = -1;
+        state.hoverChartId = null;
         state.chartHighlights = {};
         renderUI();
       });
@@ -742,6 +786,8 @@
         state.activeId = s.id;
         if (state.compareId === s.id) state.compareId = "";
         state.hoverIndex = -1;
+        state.hoverFrac = -1;
+        state.hoverChartId = null;
         state.chartHighlights = {};
         renderUI();
       });
@@ -934,19 +980,26 @@
           const r = canvas.getBoundingClientRect();
           const x = clientX - r.left;
           const frac = Math.max(0, Math.min(1, (x - entry.geom.padL) / Math.max(1, entry.geom.cw)));
-          const idx = Math.round(frac * (active.samples.length - 1));
-          if (idx !== state.hoverIndex) {
+          const idx = Math.round(frac * Math.max(0, active.samples.length - 1));
+          if (state.hoverChartId !== spec.id || idx !== state.hoverIndex || Math.abs(frac - state.hoverFrac) > 0.002) {
+            state.hoverChartId = spec.id;
+            state.hoverFrac = frac;
             state.hoverIndex = idx;
             redrawAllCharts();
           }
         };
 
         canvas.addEventListener("mousemove", (ev) => handlePointer(ev.clientX));
+        canvas.addEventListener("touchstart", (ev) => {
+          if (ev.touches.length) handlePointer(ev.touches[0].clientX);
+        }, { passive: true });
         canvas.addEventListener("touchmove", (ev) => {
           if (ev.touches.length) handlePointer(ev.touches[0].clientX);
         }, { passive: true });
         canvas.addEventListener("mouseleave", () => {
-          if (state.hoverIndex !== -1) {
+          if (state.hoverChartId === spec.id) {
+            state.hoverChartId = null;
+            state.hoverFrac = -1;
             state.hoverIndex = -1;
             redrawAllCharts();
           }
@@ -1293,6 +1346,8 @@
     }
     if (added > 0) {
       state.hoverIndex = -1;
+      state.hoverFrac = -1;
+      state.hoverChartId = null;
       state.chartHighlights = {};
       renderUI();
     }
@@ -1328,6 +1383,8 @@
     state.sessions.push(demo);
     state.activeId = demo.id;
     state.hoverIndex = -1;
+    state.hoverFrac = -1;
+    state.hoverChartId = null;
     state.chartHighlights = {};
     renderUI();
   };
@@ -1348,6 +1405,8 @@
     state.activeId = null;
     state.compareId = "";
     state.hoverIndex = -1;
+    state.hoverFrac = -1;
+    state.hoverChartId = null;
     state.chartHighlights = {};
     renderUI();
   });

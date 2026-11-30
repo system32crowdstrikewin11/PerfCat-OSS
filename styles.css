@@ -504,7 +504,7 @@ code {
 /* Synchronized Scrub Strip */
 .scrub-strip {
   position: sticky;
-  top: 56px;
+  top: 64px;
   z-index: 15;
   padding: 10px 14px;
   background: rgba(22, 24, 31, 0.96);
