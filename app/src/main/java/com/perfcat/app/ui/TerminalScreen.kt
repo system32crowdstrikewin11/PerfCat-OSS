@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Settings
 import com.perfcat.app.adb.PerfCatAdbKey
 import com.perfcat.app.adb.PerfCatAdbPairingClient
+import com.perfcat.app.adb.PerfCatAdbPorts
 import com.perfcat.app.adb.PerfCatAdbPairingService
 import com.perfcat.app.adb.PerfCatInvalidPairingCodeException
 import com.perfcat.app.adb.PerfCatWirelessStarter
@@ -379,7 +380,7 @@ fun AdbSetupScreen(onBack: () -> Unit) {
     var manualPairing by remember { mutableStateOf(false) }
 
     LaunchedEffect(foundPairPort) {
-        if (foundPairPort in 1..65535 && manualPort.isBlank()) {
+        if (PerfCatAdbPorts.isUsable(foundPairPort) && manualPort.isBlank()) {
             manualPort = foundPairPort.toString()
         }
     }
@@ -556,7 +557,7 @@ fun AdbSetupScreen(onBack: () -> Unit) {
 
                             // Split-screen / freeform manual pairing fallback
                             Text(
-                                text = if (foundPairPort in 1..65535) "Manual Pair (auto-detected port $foundPairPort):" else "Manual Pair (for Split-Screen / Freeform mode):",
+                                text = if (PerfCatAdbPorts.isUsable(foundPairPort)) "Manual Pair (auto-detected port $foundPairPort):" else "Manual Pair (for Split-Screen / Freeform mode):",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary
@@ -603,6 +604,10 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                                 ) {
                                     val p = manualPort.toIntOrNull() ?: -1
                                     val c = manualCode.trim()
+                                    if (PerfCatAdbPorts.isBlocked(p)) {
+                                        Toast.makeText(context, "Port $p is reserved for Shizuku and can't be used", Toast.LENGTH_LONG).show()
+                                        return@PillButton
+                                    }
                                     if (p !in 1..65535 || c.length < 6) {
                                         Toast.makeText(context, "Enter valid port and 6-digit pairing code", Toast.LENGTH_SHORT).show()
                                         return@PillButton

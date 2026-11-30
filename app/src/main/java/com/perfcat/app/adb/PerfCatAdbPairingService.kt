@@ -69,7 +69,7 @@ class PerfCatAdbPairingService : Service() {
         when (intent?.action) {
             ACTION_START -> {
                 val cur = currentEndpoint
-                val initNotif = if (cur != null && cur.port in 1..65535) {
+                val initNotif = if (cur != null && PerfCatAdbPorts.isUsable(cur.port)) {
                     buildInputNotification(cur)
                 } else {
                     buildSearchingNotification()
@@ -83,7 +83,7 @@ class PerfCatAdbPairingService : Service() {
                 val cur = currentEndpoint
                 val port = intent.getIntExtra(EXTRA_PORT, cur?.port ?: -1)
                 val host = intent.getStringExtra(EXTRA_HOST) ?: cur?.host ?: "127.0.0.1"
-                if (port in 1..65535 && code.isNotEmpty()) {
+                if (PerfCatAdbPorts.isUsable(port) && code.isNotEmpty()) {
                     enterForeground(buildWorkingNotification("Pairing..."))
                     performPairing(code, host, port)
                 } else {
@@ -153,7 +153,7 @@ class PerfCatAdbPairingService : Service() {
             mainHandler.post {
                 if (!searching) return@post
                 val nm = getSystemService(NotificationManager::class.java)
-                if (ep != null && ep.port in 1..65535) {
+                if (ep != null && PerfCatAdbPorts.isUsable(ep.port)) {
                     nm.notify(NOTIFICATION_ID, buildInputNotification(ep))
                 } else {
                     nm.notify(NOTIFICATION_ID, buildSearchingNotification())
@@ -191,7 +191,7 @@ class PerfCatAdbPairingService : Service() {
             // If initialPort refused connection, check if mDNS updated to a newer pairing port right as the shade opened
             if (attemptRes.isFailure) {
                 val latest = currentEndpoint
-                if (latest != null && latest.port in 1..65535 && latest.port != initialPort) {
+                if (latest != null && PerfCatAdbPorts.isUsable(latest.port) && latest.port != initialPort) {
                     attemptRes = runCatching {
                         PerfCatAdbPairingClient("127.0.0.1", latest.port, code, key, listOf(latest.host) + fallbacks).use { it.start() }
                     }

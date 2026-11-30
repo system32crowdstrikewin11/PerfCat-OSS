@@ -41,6 +41,7 @@ class PerfCatAdbMdns(
     @Volatile private var registered = false
     @Volatile private var running = false
     @Volatile private var lastReported: ResolvedAdbEndpoint? = null
+    @Volatile private var reportedName: String? = null
 
     private val infoCallbacks = ConcurrentHashMap<String, Any>()
     private val resolveLock = Any()
@@ -80,7 +81,7 @@ class PerfCatAdbMdns(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 unregisterApi34InfoCallback(serviceInfo.serviceName)
             }
-            // Keep lastReported port sticky so transient mDNS "lost" events don't wipe out a found port
+            clearIfGone(serviceInfo.serviceName)
         }
     }
 
@@ -122,6 +123,16 @@ class PerfCatAdbMdns(
         releaseMulticastLock()
     }
 
+    /** Drop the reported endpoint only if its port is really no longer listening (ignores mDNS noise). */
+    private fun clearIfGone(name: String?) {
+        val last = lastReported ?: return
+        if (name != null && name != reportedName) return
+        if (PerfCatAdbPorts.isListeningLocally(last.port)) return
+        lastReported = null
+        reportedName = null
+        if (running) onEndpointChanged(null)
+    }
+
     private fun acquireMulticastLock() {
         try {
             val wm = appContext.getSystemService(WifiManager::class.java) ?: return
@@ -155,7 +166,7 @@ class PerfCatAdbMdns(
             }
 
             override fun onServiceLost() {
-                // Keep discovered endpoint sticky
+                clearIfGone(name)
             }
 
             override fun onServiceInfoCallbackUnregistered() {
@@ -229,7 +240,15 @@ class PerfCatAdbMdns(
     private fun handleResolved(info: NsdServiceInfo) {
         if (!running) return
         val port = info.port
-        if (port !in 1..65535) return
+        if (!PerfCatAdbPorts.isUsable(port)) {
+            Log.w(TAG, "Ignoring service ${info.serviceName} on unusable/blocked port $port")
+            return
+        }
+        // Shizuku-style: only trust a port that is genuinely listening on this device.
+        if (!PerfCatAdbPorts.isListeningLocally(port)) {
+            Log.i(TAG, "Ignoring stale/non-local mDNS port $port")
+            return
+        }
 
         val candidateAddrs = LinkedHashSet<InetAddress>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -250,6 +269,7 @@ class PerfCatAdbMdns(
             val ep = ResolvedAdbEndpoint(host = resolvedHost.ifBlank { "127.0.0.1" }, port = port)
             if (ep != lastReported) {
                 lastReported = ep
+                reportedName = info.serviceName
                 onEndpointChanged(ep)
             }
         }

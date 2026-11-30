@@ -47,6 +47,7 @@ class PerfCatAdbClient(
     private val out: DataOutputStream get() = if (useTls) tlsOut!! else plainOut!!
 
     fun connect() {
+        PerfCatAdbPorts.requireUsable(port)
         val candidates = LinkedHashSet<String>().apply {
             if (host.isNotBlank()) add(host)
             add("127.0.0.1")

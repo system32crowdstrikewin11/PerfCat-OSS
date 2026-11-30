@@ -75,6 +75,7 @@ class PerfCatAdbPairingClient(
     private var pairingContext: PerfCatPairingContext? = null
 
     fun start(): Boolean {
+        PerfCatAdbPorts.requireUsable(port)
         setupTlsAndSpake2()
         if (!exchangeSpake2Msgs()) return false
         if (!exchangePeerInfo()) return false

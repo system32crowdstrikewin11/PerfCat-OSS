@@ -65,13 +65,13 @@ object PerfCatWirelessStarter {
 
         scope.launch {
             var targetPort = explicitPort
-            if (targetPort !in 1..65535 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!PerfCatAdbPorts.isUsable(targetPort) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 sb.appendLine("[PerfCat] Searching mDNS for _adb-tls-connect._tcp...")
                 emit(running = true)
                 val found = AtomicReference<ResolvedAdbEndpoint?>(null)
                 val latch = CountDownLatch(1)
                 val mdns = PerfCatAdbMdns(appCtx, PerfCatAdbMdns.TLS_CONNECT) { ep ->
-                    if (ep != null && ep.port in 1..65535 && found.compareAndSet(null, ep)) {
+                    if (ep != null && PerfCatAdbPorts.isUsable(ep.port) && found.compareAndSet(null, ep)) {
                         latch.countDown()
                     }
                 }
@@ -83,15 +83,15 @@ object PerfCatWirelessStarter {
                 targetPort = found.get()?.port ?: -1
             }
 
-            if (targetPort !in 1..65535) {
+            if (!PerfCatAdbPorts.isUsable(targetPort)) {
                 val tcpPort = getLegacyAdbTcpPort()
-                if (tcpPort in 1..65535) {
+                if (PerfCatAdbPorts.isUsable(tcpPort)) {
                     targetPort = tcpPort
                     sb.appendLine("[PerfCat] Falling back to adbd TCP/IP port $targetPort")
                 }
             }
 
-            if (targetPort !in 1..65535) {
+            if (!PerfCatAdbPorts.isUsable(targetPort)) {
                 val msg = "Wireless Debugging connect port not found. Connect to Wi-Fi and toggle Wireless Debugging ON in Developer Options."
                 sb.appendLine("[PerfCat] ERROR: $msg")
                 emit(running = false, ok = false)
