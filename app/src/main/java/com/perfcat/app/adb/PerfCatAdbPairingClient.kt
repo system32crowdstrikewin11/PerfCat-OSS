@@ -77,9 +77,25 @@ class PerfCatAdbPairingClient(
     fun start(): Boolean {
         PerfCatAdbPorts.requireUsable(port)
         setupTlsAndSpake2()
-        if (!exchangeSpake2Msgs()) return false
-        if (!exchangePeerInfo()) return false
+        if (!stage("spake2 exchange") { exchangeSpake2Msgs() }) {
+            throw PerfCatPairingStageException("spake2 exchange: device rejected our message (wrong 6-digit code, or the pairing dialog was closed/regenerated)")
+        }
+        if (!stage("peer-info exchange") { exchangePeerInfo() }) {
+            throw PerfCatPairingStageException("peer-info exchange: device rejected pairing (wrong code or dialog closed)")
+        }
         return true
+    }
+
+    /** Runs [block]; any failure is rethrown with the stage name so the UI can show where it broke. */
+    private inline fun <T> stage(name: String, block: () -> T): T {
+        try {
+            return block()
+        } catch (e: PerfCatInvalidPairingCodeException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w("PerfCatAdbPairClient", "stage '$name' failed", e)
+            throw PerfCatPairingStageException("$name: ${e.javaClass.simpleName}: ${e.message}", e)
+        }
     }
 
     private fun exportKeyingMaterial(sslSocket: SSLSocket): ByteArray {
@@ -104,6 +120,7 @@ class PerfCatAdbPairingClient(
         var connectedSock: Socket? = null
         var connectedHost = host
         var lastConnErr: Throwable? = null
+        val connTrace = StringBuilder()
         for (cand in candidates) {
             try {
                 val s = Socket()
@@ -115,19 +132,25 @@ class PerfCatAdbPairingClient(
                 break
             } catch (e: Throwable) {
                 lastConnErr = e
+                connTrace.append(cand).append('=').append(e.javaClass.simpleName).append(": ").append(e.message).append("; ")
             }
         }
-        val rawSock = connectedSock ?: throw (lastConnErr ?: java.net.ConnectException("ECONNREFUSED on port $port"))
+        val rawSock = connectedSock ?: throw PerfCatPairingStageException(
+            "connect to port $port failed (${connTrace.toString().trim()})", lastConnErr
+        )
         socket = rawSock
 
-        val sslSocket = key.sslContext.socketFactory.createSocket(rawSock, connectedHost, port, true) as SSLSocket
-        sslSocket.startHandshake()
+        val sslSocket = stage("tls handshake with $connectedHost:$port") {
+            val ss = key.sslContext.socketFactory.createSocket(rawSock, connectedHost, port, true) as SSLSocket
+            ss.startHandshake()
+            ss
+        }
 
         inputStream = DataInputStream(sslSocket.inputStream)
         outputStream = DataOutputStream(sslSocket.outputStream)
 
         val codeBytes = pairCode.trim().toByteArray(Charsets.UTF_8)
-        val keyMaterial = exportKeyingMaterial(sslSocket)
+        val keyMaterial = stage("export keying material") { exportKeyingMaterial(sslSocket) }
         val password = ByteArray(codeBytes.size + keyMaterial.size)
         codeBytes.copyInto(password, 0)
         keyMaterial.copyInto(password, codeBytes.size)
@@ -195,3 +218,6 @@ class PerfCatAdbPairingClient(
         pairingContext = null
     }
 }
+
+/** Pairing failure that names the stage (connect / tls / spake2 / peer-info) where it broke. */
+class PerfCatPairingStageException(message: String, cause: Throwable? = null) : PerfCatAdbException(message, cause)

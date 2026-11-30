@@ -252,9 +252,10 @@ class PerfCatAdbPairingService : Service() {
             } else {
                 when (error) {
                     is PerfCatInvalidPairingCodeException -> "Pairing code is wrong. Re-open 'Pair device with pairing code' and try again."
-                    is SocketException -> "Port $lastFailedTarget closed when shade opened. Open Settings in a Floating Window / Split-Screen (or keep pairing dialog open) and tap Retry."
+                    is PerfCatPairingStageException -> "${error.message}\n(target $lastFailedTarget — if the connect failed the port closed; keep the 'Pair with code' dialog open)"
+                    is SocketException -> "Port $lastFailedTarget: ${error.javaClass.simpleName}: ${error.message}"
                     is PerfCatAdbKeyException -> "KeyStore error: ${error.cause?.message}"
-                    else -> error?.message ?: "Pairing failed"
+                    else -> error?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "Pairing failed (device rejected pairing)"
                 }
             }
             postResultNotification(title, text, showStartAction = success, showRetryAction = !success)
