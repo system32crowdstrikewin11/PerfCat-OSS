@@ -192,7 +192,7 @@ class PerfCatAdbPairingService : Service() {
             lastFailedTarget = "$initialHost:$initialPort"
             val fallbacks = listOf(initialHost, AdbBridge.getLocalWifiIp(), "127.0.0.1", "::1")
             var attemptRes = runCatching {
-                PerfCatAdbPairingClient("127.0.0.1", initialPort, code, key, fallbacks).use { it.start() }
+                PerfCatAdbPairingClient(initialHost, initialPort, code, key, fallbacks).use { it.start() }
             }
 
             // If initialPort refused connection, check if mDNS updated to a newer pairing port right as the shade opened
@@ -200,7 +200,7 @@ class PerfCatAdbPairingService : Service() {
                 val latest = currentEndpoint
                 if (latest != null && PerfCatAdbPorts.isUsable(latest.port) && latest.port != initialPort) {
                     attemptRes = runCatching {
-                        PerfCatAdbPairingClient("127.0.0.1", latest.port, code, key, listOf(latest.host) + fallbacks).use { it.start() }
+                        PerfCatAdbPairingClient(latest.host, latest.port, code, key, listOf(latest.host) + fallbacks).use { it.start() }
                     }
                 }
             }

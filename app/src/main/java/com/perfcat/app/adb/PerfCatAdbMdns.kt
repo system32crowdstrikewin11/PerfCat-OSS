@@ -298,8 +298,10 @@ class PerfCatAdbMdns(
                 diag("port $port rejected: host $hostText not local and port not listening on loopback")
                 return
             }
+            val v4 = candidateAddrs.firstOrNull { it is Inet4Address && !it.isLinkLocalAddress }
+            val useHost = v4?.hostAddress ?: "127.0.0.1"
             diag("accepted port $port (listening on loopback; address match unavailable, host $hostText)")
-            report(ResolvedAdbEndpoint("127.0.0.1", port), info.serviceName)
+            report(ResolvedAdbEndpoint(useHost, port), info.serviceName)
             return
         }
         // Shizuku-style: only trust a port that is genuinely listening on this device.
@@ -321,6 +323,14 @@ class PerfCatAdbMdns(
 
     private fun collectLocalInterfaceAddresses(): List<InetAddress> {
         val out = ArrayList<InetAddress>(8)
+        // Android hides our own interfaces from NetworkInterface on newer releases, so also ask
+        // ConnectivityManager for the addresses of every active network (Wi-Fi IP etc.).
+        try {
+            val cm = appContext.getSystemService(android.net.ConnectivityManager::class.java)
+            cm?.allNetworks?.forEach { net ->
+                cm.getLinkProperties(net)?.linkAddresses?.forEach { out.add(it.address) }
+            }
+        } catch (_: Throwable) {}
         try {
             val ifaces = NetworkInterface.getNetworkInterfaces() ?: return out
             while (ifaces.hasMoreElements()) {
