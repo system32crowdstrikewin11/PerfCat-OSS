@@ -607,8 +607,13 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                 }
                 item(key = "chart_cpu_mhz") {
                     val peakCpu = samples.maxOf { maxOf(it.cpuC0Mhz, it.cpuC1Mhz, it.cpuC2Mhz) }
-                    val cpuCap = maxOf(3350f, peakCpu.toFloat())
-                    ChartCard("CPU Frequency (MHz)", "■ 0~3 (Purple)  ■ 4~6 (Cyan)  ■ 7 (Orange)  ·  MAX ${peakCpu} MHz",
+                    val cpuCap = if (s.maxCpuMhz > 0) {
+                        maxOf(s.maxCpuMhz, peakCpu).toFloat()
+                    } else {
+                        maxOf(1000f, kotlin.math.ceil(peakCpu / 200f) * 200f)
+                    }
+                    val cpuCapTag = if (s.maxCpuMhz > 0) " / CAP ${s.maxCpuMhz} MHz" else ""
+                    ChartCard("CPU Frequency (MHz)", "■ C0 (Purple)  ■ C1 (Cyan)  ■ C2 (Orange)  ·  MAX ${peakCpu}${cpuCapTag}",
                         listOf(ChartSeries("0-3", samples.map { it.cpuC0Mhz.toFloat() }, Color(0xFFA855F7)), ChartSeries("4-6", samples.map { it.cpuC1Mhz.toFloat() }, Color(0xFF22D3EE)), ChartSeries("7", samples.map { it.cpuC2Mhz.toFloat() }, Color(0xFFF97316))),
                         0f to cpuCap, null, dur)
                 }
@@ -618,11 +623,15 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                     val peakGpu = gFreqs.maxOrNull() ?: 0
                     val avgGpu = if (gFreqs.isEmpty()) 0 else gFreqs.average().toInt()
                     val avgLoad = if (gPcts.isEmpty()) 0 else gPcts.average().toInt()
-                    // Exact hardware ceiling: Mali-G615 MC6 maxes at 1400 MHz (never fake 1500!)
-                    val gpuCap = maxOf(1400f, peakGpu.toFloat())
+                    val gpuCap = if (s.maxGpuMhz > 0) {
+                        maxOf(s.maxGpuMhz, peakGpu).toFloat()
+                    } else {
+                        maxOf(500f, kotlin.math.ceil(peakGpu / 100f) * 100f)
+                    }
+                    val gpuCapTag = if (s.maxGpuMhz > 0) " (CAP ${s.maxGpuMhz})" else ""
                     ChartCard(
                         "GPU Frequency (MHz) & Usage (%)",
-                        "■ Freq MAX ${peakGpu} / AVG ${avgGpu} MHz   ■ Load AVG ${avgLoad}%",
+                        "■ Freq MAX ${peakGpu} / AVG ${avgGpu} MHz${gpuCapTag}   ■ Load AVG ${avgLoad}%",
                         listOf(ChartSeries("Freq", gFreqs.map { it.toFloat() }, Color(0xFF93C5FD)), ChartSeries("Usage", gPcts.map { it.toFloat() }, Color(0xFF2563EB), useRightAxis = true)),
                         0f to gpuCap, 0f to 100f, dur
                     )
@@ -631,15 +640,14 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                     val dFreqs = samples.map { it.ddrMhz }
                     val peakDdr = dFreqs.maxOrNull() ?: 0
                     val avgDdr = if (dFreqs.isEmpty()) 0 else dFreqs.average().toInt()
-                    // Exact hardware ceiling: LPDDR5X maxes at 8533 MHz (never inflated 9386!)
-                    val ddrCap = when {
-                        peakDdr > 8533 -> peakDdr.toFloat()
-                        peakDdr > 4100 -> 8533f
-                        else -> maxOf(4100f, peakDdr.toFloat())
+                    val ddrCap = if (s.maxDdrMhz > 0) {
+                        maxOf(s.maxDdrMhz, peakDdr).toFloat()
+                    } else {
+                        maxOf(1600f, kotlin.math.ceil(peakDdr / 400f) * 400f)
                     }
                     ChartCard(
                         "DDR (MHz)",
-                        "■ LPDDR5X DVFSRC   MAX ${peakDdr} MHz · AVG ${avgDdr} MHz",
+                        "■ DDR   MAX ${peakDdr} MHz · AVG ${avgDdr} MHz",
                         listOf(ChartSeries("DDR", dFreqs.map { it.toFloat() }, Color(0xFF7DD3FC))),
                         0f to ddrCap, null, dur, 150.dp
                     )
@@ -1282,7 +1290,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.0.0", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.0.1", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Web CSV Analyzer",
                         value = "Open",

@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION_NAME: '7.0.0'
+  VERSION_NAME: '7.0.1'
 
 jobs:
   build:
@@ -200,21 +200,17 @@ jobs:
           fail_on_unmatched_files: true
           files: dist/*
           body: |
-            Rolling build of the latest `main` commit.
+            Rolling build of the latest `main` commit (`${{ github.sha }}`).
 
-            Commit: `${{ github.sha }}`
+            **PerfCat** is a universal Android performance monitoring, FPS/frametime analytics, floating overlay, interactive PTY terminal, and hardware tuning suite supporting **Basic**, **Wireless/USB ADB**, **Shizuku**, and **Root** modes across MediaTek, Qualcomm, Exynos/Xclipse, Tensor, and PowerVR devices.
 
-            PerfCat — root + Shizuku performance suite for Xiaomi Duchamp
-            (POCO X6 Pro / MT6897 Dimensity 8300-Ultra, Mali-G615 MC6).
-            Also runs on other devices with generic fallbacks and without root via Shizuku.
+            - `PerfCat-*-release.apk` — signed release APK (install over previous release builds).
+            - `PerfCat-*-debug.apk` — debug build.
+            - `SHA256SUMS.txt` — SHA-256 checksums for all attached APKs.
+            - **Web CSV Analyzer:** https://system32crowdstrikewin11.github.io/PerfCat-releases/
+            - **Optional Duchamp Extras:** see `docs/DUCHAMP.md`
 
-            `PerfCat-*-release.apk` is signed with the project release key when
-            signing secrets are configured; otherwise an `*-release-unsigned.apk` is attached.
-            `SHA256SUMS.txt` contains the checksums.
-
-            Credits: FPS monitoring backend — https://github.com/rdevz-ph/FPS-Meter-Android
-            MediaTek / Duchamp tooling — https://github.com/Chandan977808/Duchamp-Essential
-            Interactive PTY terminal (Apache 2.0) — https://github.com/termux/termux-app
+            Credits: FPS backend — https://github.com/rdevz-ph/FPS-Meter-Android · MTK tooling — https://github.com/Chandan977808/Duchamp-Essential · Interactive PTY terminal (Apache 2.0) — https://github.com/termux/termux-app
 
   release:
     name: Publish versioned release
@@ -238,20 +234,19 @@ jobs:
           fail_on_unmatched_files: true
           files: dist/*
           body: |
-            PerfCat ${{ github.ref_name }} — root + Shizuku performance suite for
-            Xiaomi Duchamp (POCO X6 Pro / MT6897 Dimensity 8300-Ultra, Mali-G615 MC6).
-            Also runs on other devices with generic fallbacks and without root via Shizuku.
+            **PerfCat ${{ github.ref_name }}** — Universal Android performance monitoring, FPS & frametime analytics, floating overlays, interactive PTY terminal, and hardware tuning suite.
+
+            Works across **MediaTek, Qualcomm, Samsung Exynos/Xclipse, Google Tensor, and PowerVR** devices in **Basic**, **USB/Wireless ADB**, **Shizuku**, and **Root** modes.
 
             Built automatically from `${{ github.sha }}` by GitHub Actions.
 
             - `PerfCat-*-release.apk` — signed release build (install over older builds signed with the same key).
-            - `PerfCat-*-debug.apk` — debug build, installable as-is, but signed with the debug key.
-            - `SHA256SUMS.txt` — checksums for all attached APKs.
-            - **Web CSV Analyzer:** https://system32crowdstrikewin11.github.io/PerfCat-releases/
+            - `PerfCat-*-debug.apk` — debug build, installable as-is, signed with the debug key.
+            - `SHA256SUMS.txt` — SHA-256 checksums for all attached APKs.
+            - **Companion Web CSV Analyzer:** https://system32crowdstrikewin11.github.io/PerfCat-releases/
+            - **Device-Specific Extras (Duchamp):** see `docs/DUCHAMP.md`
 
-            Duchamp-only features (bypass charging, thermal `sconfig` unlock, FCC tiers,
-            Guardian Daemon) stay locked unless the device is a Duchamp running Root mode.
-
-            Credits: FPS monitoring backend — https://github.com/rdevz-ph/FPS-Meter-Android
-            MediaTek / Duchamp tooling — https://github.com/Chandan977808/Duchamp-Essential
-            Interactive PTY terminal (Apache 2.0) — https://github.com/termux/termux-app
+            Credits:
+            - FPS monitoring backend — https://github.com/rdevz-ph/FPS-Meter-Android
+            - MediaTek tooling — https://github.com/Chandan977808/Duchamp-Essential
+            - Interactive PTY terminal (Apache 2.0) — https://github.com/termux/termux-app

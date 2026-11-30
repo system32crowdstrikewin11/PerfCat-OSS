@@ -1437,8 +1437,8 @@ object MtkHardware {
         val info = readGpuInfo()
         val dir = maliDevfreqDir ?: return false
         val freqs = info.availableFreqsRaw
-        val minAvail = freqs.firstOrNull() ?: 265_000_000L
-        val maxAvail = freqs.lastOrNull() ?: 1_400_000_000L
+        val minAvail = freqs.firstOrNull() ?: info.minFreqRaw.takeIf { it > 0L } ?: return false
+        val maxAvail = freqs.lastOrNull() ?: info.maxFreqRaw.takeIf { it > 0L } ?: return false
         val midBat = freqs.minByOrNull { kotlin.math.abs(info.toMhz(it) - 601) } ?: maxAvail
 
         val (lo, hi, gov, ged, pp, dvfs) = when (profileId) {
@@ -1466,6 +1466,89 @@ object MtkHardware {
     }
 
     private data class ProfileTuple(val lo: Long, val hi: Long, val gov: String, val ged: Int, val pp: String, val dvfs: Int)
+
+    @Volatile private var cachedAdvMaxCpuMhz = 0
+    @Volatile private var cachedAdvMaxGpuMhz = 0
+    @Volatile private var cachedAdvMaxDdrMhz = 0
+
+    private fun normalizeFreqToMhz(raw: Long): Int {
+        if (raw <= 0L) return 0
+        return when {
+            raw >= 100_000_000L -> (raw / 1_000_000L).toInt()
+            raw >= 100_000L -> (raw / 1_000L).toInt()
+            else -> raw.toInt()
+        }
+    }
+
+    /** Advertised hardware maximum CPU frequency (MHz) across all discovered CPU cores/policies. */
+    fun readAdvertisedMaxCpuMhz(): Int {
+        if (cachedAdvMaxCpuMhz > 0) return cachedAdvMaxCpuMhz
+        var maxKhz = 0L
+        val count = detectedCpuCount.coerceIn(4, 16)
+        for (i in 0 until count) {
+            val paths = listOf(
+                "/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq",
+                "/sys/devices/system/cpu/cpu$i/cpufreq/scaling_max_freq"
+            )
+            for (p in paths) {
+                val raw = try {
+                    val f = File(p)
+                    if (f.exists() && f.canRead()) f.readText().trim() else ""
+                } catch (_: Throwable) { "" }.ifBlank {
+                    if (RootShell.hasPrivilegedAccess()) RootShell.readFile(p) else ""
+                }
+                val v = raw.toLongOrNull() ?: 0L
+                if (v > maxKhz) maxKhz = v
+            }
+        }
+        val mhz = normalizeFreqToMhz(maxKhz)
+        if (mhz > 0) cachedAdvMaxCpuMhz = mhz
+        return mhz
+    }
+
+    /** Advertised hardware maximum GPU frequency (MHz) from devfreq, KGSL, Exynos, PowerVR, or MTK gpufreq. */
+    fun readAdvertisedMaxGpuMhz(): Int {
+        if (cachedAdvMaxGpuMhz > 0) return cachedAdvMaxGpuMhz
+        var bestMhz = 0
+        if (RootShell.hasPrivilegedAccess()) {
+            val info = readGpuInfo()
+            val topRaw = info.availableFreqsRaw.maxOrNull() ?: info.maxFreqRaw
+            bestMhz = maxOf(bestMhz, info.toMhz(topRaw))
+        }
+        if (bestMhz <= 0) {
+            val directNodes = listOf(
+                "/sys/class/kgsl/kgsl-3d0/max_gpuclk",
+                "/sys/class/kgsl/kgsl-3d0/max_clock_mhz",
+                "/sys/class/kgsl/kgsl-3d0/devfreq/max_freq",
+                "/sys/kernel/gpu/gpu_max_clock"
+            )
+            for (p in directNodes) {
+                val raw = try {
+                    val f = File(p)
+                    if (f.exists() && f.canRead()) f.readText().trim() else ""
+                } catch (_: Throwable) { "" }.ifBlank {
+                    if (RootShell.hasPrivilegedAccess()) RootShell.readFile(p) else ""
+                }
+                val v = raw.toLongOrNull() ?: 0L
+                val m = normalizeFreqToMhz(v)
+                if (m > bestMhz) bestMhz = m
+            }
+        }
+        if (bestMhz > 0) cachedAdvMaxGpuMhz = bestMhz
+        return bestMhz
+    }
+
+    /** Advertised hardware maximum DDR frequency (MHz) from devfreq / DVFSRC when exposed. */
+    fun readAdvertisedMaxDdrMhz(): Int {
+        if (cachedAdvMaxDdrMhz > 0) return cachedAdvMaxDdrMhz
+        if (RootShell.hasPrivilegedAccess()) {
+            val info = readDdrClockInfo()
+            val topRaw = info.availableFreqsRaw.maxOrNull() ?: info.maxFreqRaw
+            val m = info.toMhz(topRaw)
+            if (m > 0) cachedAdvMaxDdrMhz = m
+        }
+        return cachedAdvMaxDdrMhz
+    }
 
     fun readDdrClockInfo(): SubsystemClockInfo {
         initIfNeeded()

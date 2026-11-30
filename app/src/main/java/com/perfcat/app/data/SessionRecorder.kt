@@ -25,6 +25,9 @@ class SessionRecorder(private val context: Context) {
     private var activePlatform: String = ""
     private var activeGraphicsApi: String = ""
     private var activeRenderRes: String = ""
+    private var activeMaxCpuMhz: Int = 0
+    private var activeMaxGpuMhz: Int = 0
+    private var activeMaxDdrMhz: Int = 0
     private var startedAtMs: Long = 0L
     private val buffer = mutableListOf<SessionSample>()
 
@@ -59,6 +62,9 @@ class SessionRecorder(private val context: Context) {
         activePlatform = platform.ifBlank { DeviceCaps.safeBuildSocModel().ifBlank { Build.HARDWARE.uppercase() } }
         activeGraphicsApi = formatApiName(graphicsApi)
         activeRenderRes = renderResolution
+        activeMaxCpuMhz = com.perfcat.app.root.MtkHardware.readAdvertisedMaxCpuMhz()
+        activeMaxGpuMhz = com.perfcat.app.root.MtkHardware.readAdvertisedMaxGpuMhz()
+        activeMaxDdrMhz = com.perfcat.app.root.MtkHardware.readAdvertisedMaxDdrMhz()
         _isRecording.value = true
     }
 
@@ -88,6 +94,13 @@ class SessionRecorder(private val context: Context) {
         if (s.renderResolution.isNotBlank()) {
             activeRenderRes = s.renderResolution
         }
+
+        // Track dynamic advertised chip maximum frequencies from live telemetry
+        val liveCoreMax = s.cores.maxOfOrNull { maxOf(it.maxFreqMhz, it.curFreqMhz) } ?: 0
+        if (liveCoreMax > activeMaxCpuMhz) activeMaxCpuMhz = liveCoreMax
+        val liveGpuMax = maxOf(s.gpuMaxFreqMhz, s.gpuFreqMhz)
+        if (liveGpuMax > activeMaxGpuMhz) activeMaxGpuMhz = liveGpuMax
+        if (s.ddrFreqMhz > activeMaxDdrMhz) activeMaxDdrMhz = s.ddrFreqMhz
 
         val ranges = com.perfcat.app.root.MtkHardware.clusterRanges
         val r0 = ranges.getOrNull(0) ?: (0..3)
@@ -138,6 +151,9 @@ class SessionRecorder(private val context: Context) {
             sdkInt = Build.VERSION.SDK_INT,
             graphicsApi = activeGraphicsApi,
             renderResolution = activeRenderRes,
+            maxCpuMhz = activeMaxCpuMhz,
+            maxGpuMhz = activeMaxGpuMhz,
+            maxDdrMhz = activeMaxDdrMhz,
             note = "",
             samples = buffer.toList()
         )
@@ -157,6 +173,9 @@ class SessionRecorder(private val context: Context) {
             put("sdkInt", s.sdkInt)
             put("graphicsApi", s.graphicsApi)
             put("renderResolution", s.renderResolution)
+            put("maxCpuMhz", s.maxCpuMhz)
+            put("maxGpuMhz", s.maxGpuMhz)
+            put("maxDdrMhz", s.maxDdrMhz)
             put("note", s.note)
             val arr = JSONArray()
             for (x in s.samples) {
@@ -226,11 +245,14 @@ class SessionRecorder(private val context: Context) {
                 packageName = o.optString("packageName", "unknown.app"),
                 appLabel = o.optString("appLabel", "Unknown"),
                 startedAtMs = o.optLong("startedAtMs", f.lastModified()),
-                platform = o.optString("platform", "MT6897"),
+                platform = o.optString("platform", DeviceCaps.safeBuildSocModel().ifBlank { Build.HARDWARE.uppercase() }),
                 model = o.optString("model", Build.MODEL),
                 sdkInt = o.optInt("sdkInt", Build.VERSION.SDK_INT),
                 graphicsApi = o.optString("graphicsApi", ""),
                 renderResolution = o.optString("renderResolution", ""),
+                maxCpuMhz = o.optInt("maxCpuMhz", 0),
+                maxGpuMhz = o.optInt("maxGpuMhz", 0),
+                maxDdrMhz = o.optInt("maxDdrMhz", 0),
                 note = o.optString("note", ""),
                 samples = samples
             )
@@ -304,7 +326,7 @@ class SessionRecorder(private val context: Context) {
         val safePkg = s.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val out = File(dir, "PerfCat_${safePkg}_${stamp}_detailed.csv")
         val sb = StringBuilder()
-        sb.appendLine("# app=${s.appLabel}, package=${s.packageName}, platform=${s.platform}, model=${s.model}, api=${s.graphicsApi.ifBlank { "Unknown" }}, render_res=${s.renderResolution.ifBlank { "Unknown" }}, avg_fps=${String.format(Locale.US, "%.2f", s.avgFps)}, low_5pct=${String.format(Locale.US, "%.2f", s.fivePercentLowFps)}, low_0_1pct=${String.format(Locale.US, "%.2f", s.pointOnePercentLowFps)}, max_temp_c=${String.format(Locale.US, "%.1f", s.maxTempC)}, avg_power_w=${String.format(Locale.US, "%.2f", s.avgPowerW)}")
+        sb.appendLine("# app=${s.appLabel}, package=${s.packageName}, platform=${s.platform}, model=${s.model}, api=${s.graphicsApi.ifBlank { "Unknown" }}, render_res=${s.renderResolution.ifBlank { "Unknown" }}, max_cpu_cap_mhz=${s.maxCpuMhz}, max_gpu_cap_mhz=${s.maxGpuMhz}, max_ddr_cap_mhz=${s.maxDdrMhz}, avg_fps=${String.format(Locale.US, "%.2f", s.avgFps)}, low_5pct=${String.format(Locale.US, "%.2f", s.fivePercentLowFps)}, low_0_1pct=${String.format(Locale.US, "%.2f", s.pointOnePercentLowFps)}, max_temp_c=${String.format(Locale.US, "%.1f", s.maxTempC)}, avg_power_w=${String.format(Locale.US, "%.2f", s.avgPowerW)}")
         sb.appendLine("sample_index,elapsed_ms,elapsed_sec,fps,avg_frametime_ms,max_frametime_ms,frametime_samples_ms,cpu_total_pct,cpu_c0_pct,cpu_c1_pct,cpu_c2_pct,cpu_c0_mhz,cpu_c1_mhz,cpu_c2_mhz,cpu_temp_c,bat_temp_c,gpu_mhz,gpu_pct,ddr_mhz,power_w,battery_pct")
         s.samples.forEachIndexed { idx, x ->
             val avgFt = if (x.fps > 0.1f) 1000f / x.fps else 0f
@@ -327,7 +349,7 @@ class SessionRecorder(private val context: Context) {
             put("id", s.id); put("appLabel", s.appLabel); put("packageName", s.packageName)
             put("startedAtMs", s.startedAtMs); put("durationMs", s.durationMs)
             put("platform", s.platform); put("model", s.model); put("sdkInt", s.sdkInt)
-            put("graphicsApi", s.graphicsApi); put("renderResolution", s.renderResolution); put("note", s.note)
+            put("graphicsApi", s.graphicsApi); put("renderResolution", s.renderResolution); put("maxCpuMhz", s.maxCpuMhz); put("maxGpuMhz", s.maxGpuMhz); put("maxDdrMhz", s.maxDdrMhz); put("note", s.note)
             put("summary", JSONObject().apply {
                 put("sampleCount", s.samples.size); put("avgFps", s.avgFps.toDouble())
                 put("maxFps", s.maxFps.toDouble()); put("minFps", s.minFps.toDouble())

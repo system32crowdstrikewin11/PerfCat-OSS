@@ -368,12 +368,16 @@ class ReportImageExporter(private val context: Context) {
             )
         )
 
-        // 4. CPU Frequency (MHz)
+        // 4. CPU Frequency (MHz) — Dynamic advertised chip max or observed ceiling
         val peakCpu = samples.maxOf { maxOf(it.cpuC0Mhz, it.cpuC1Mhz, it.cpuC2Mhz) }
-        val cpuCap = maxOf(3350f, ceil(peakCpu / 100f) * 100f)
+        val cpuCap = if (s.maxCpuMhz > 0) {
+            maxOf(s.maxCpuMhz, peakCpu).toFloat()
+        } else {
+            maxOf(1000f, ceil(peakCpu / 200f) * 200f)
+        }
         out.add(
             ChartBlock(
-                "CPU Frequency (MHz)", "■ 0~3 (Purple)   ■ 4~6 (Cyan)   ■ 7 (Orange)   ·   MAX $peakCpu MHz",
+                "CPU Frequency (MHz)", "■ C0 (Purple)   ■ C1 (Cyan)   ■ C2 (Orange)   ·   MAX $peakCpu MHz",
                 listOf(
                     SeriesSpec("0-3", colPurple, bucket(samples.map { it.cpuC0Mhz.toFloat() }, maxPts, false)),
                     SeriesSpec("4-6", colCyan, bucket(samples.map { it.cpuC1Mhz.toFloat() }, maxPts, false)),
@@ -383,13 +387,17 @@ class ReportImageExporter(private val context: Context) {
             )
         )
 
-        // 5. GPU Frequency (MHz) & Usage (%) — Dual Axis, strict 0..100% right axis
+        // 5. GPU Frequency (MHz) & Usage (%) — Dynamic advertised chip max, strict 0..100% right axis
         val gFreqs = samples.map { it.gpuMhz }
         val gPcts = samples.map { it.gpuPct }
         val peakGpu = gFreqs.maxOrNull() ?: 0
         val avgGpu = if (gFreqs.isEmpty()) 0 else gFreqs.average().toInt()
         val avgLoad = if (gPcts.isEmpty()) 0 else gPcts.average().toInt()
-        val gpuCap = maxOf(1400f, ceil(peakGpu / 100f) * 100f)
+        val gpuCap = if (s.maxGpuMhz > 0) {
+            maxOf(s.maxGpuMhz, peakGpu).toFloat()
+        } else {
+            maxOf(500f, ceil(peakGpu / 100f) * 100f)
+        }
         out.add(
             ChartBlock(
                 "GPU Frequency (MHz) & Usage (%)",
@@ -402,14 +410,14 @@ class ReportImageExporter(private val context: Context) {
             )
         )
 
-        // 6. DDR (MHz)
+        // 6. DDR (MHz) — Dynamic advertised chip max or observed ceiling
         val dFreqs = samples.map { it.ddrMhz }
         val peakDdr = dFreqs.maxOrNull() ?: 0
         val avgDdr = if (dFreqs.isEmpty()) 0 else dFreqs.average().toInt()
-        val ddrCap = when {
-            peakDdr > 8533 -> ceil(peakDdr / 500f) * 500f
-            peakDdr > 4100 -> 8533f
-            else -> maxOf(4100f, peakDdr.toFloat())
+        val ddrCap = if (s.maxDdrMhz > 0) {
+            maxOf(s.maxDdrMhz, peakDdr).toFloat()
+        } else {
+            maxOf(1600f, ceil(peakDdr / 400f) * 400f)
         }
         out.add(
             ChartBlock(
