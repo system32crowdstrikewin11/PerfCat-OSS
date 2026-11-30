@@ -69,7 +69,7 @@ class PerfCatAdbPairingService : Service() {
         when (intent?.action) {
             ACTION_START -> {
                 val cur = currentEndpoint
-                val initNotif = if (searching && cur != null && cur.port in 1..65535) {
+                val initNotif = if (cur != null && cur.port in 1..65535) {
                     buildInputNotification(cur)
                 } else {
                     buildSearchingNotification()
@@ -108,7 +108,7 @@ class PerfCatAdbPairingService : Service() {
                 }
             }
             ACTION_STOP -> {
-                stopSearch()
+                stopSearch(clearSavedEndpoint = true)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -162,11 +162,13 @@ class PerfCatAdbPairingService : Service() {
         }.apply { start() }
     }
 
-    private fun stopSearch() {
+    private fun stopSearch(clearSavedEndpoint: Boolean = false) {
         searching = false
-        currentEndpoint = null
+        if (clearSavedEndpoint) {
+            currentEndpoint = null
+            _discoveredPairingPort.value = -1
+        }
         _isSearching.value = false
-        _discoveredPairingPort.value = -1
         adbMdns?.stop()
         adbMdns = null
     }
@@ -196,7 +198,7 @@ class PerfCatAdbPairingService : Service() {
                 }
             }
 
-            stopSearch()
+            stopSearch(clearSavedEndpoint = false)
             attemptRes.onSuccess { ok ->
                 if (ok) {
                     mainHandler.post {
@@ -235,7 +237,7 @@ class PerfCatAdbPairingService : Service() {
 
     private fun handlePairResult(success: Boolean, error: Throwable?) {
         mainHandler.post {
-            stopSearch()
+            stopSearch(clearSavedEndpoint = false)
             stopForeground(STOP_FOREGROUND_REMOVE)
             val title = if (success) "Pairing successful" else "Pairing failed"
             val text = if (success) {

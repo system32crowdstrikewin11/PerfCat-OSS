@@ -7,14 +7,10 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresApi
-import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.NetworkInterface
-import java.net.ServerSocket
-import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -24,11 +20,12 @@ data class ResolvedAdbEndpoint(
 )
 
 /**
- * High-reliability local Wireless Debugging mDNS discovery (`_adb-tls-pairing._tcp` & `_adb-tls-connect._tcp`):
- * - Acquires a Wi-Fi MulticastLock while scanning so power-saving Wi-Fi firmware never drops mDNS packets.
- * - Uses `NsdManager.registerServiceInfoCallback` on Android 14+ (API 34+) and a serialized queue on API 30–33.
- * - Matches local interfaces by raw address bytes and returns BOTH the resolved local IP and port so
- *   `PerfCatAdbPairingClient` & `PerfCatAdbClient` can connect whether `adbd` binds to `127.0.0.1`, `::1`, or the Wi-Fi IP.
+ * Local Wireless Debugging mDNS discovery (`_adb-tls-pairing._tcp` & `_adb-tls-connect._tcp`):
+ * - Acquires a Wi-Fi MulticastLock while scanning so mDNS packets aren't dropped.
+ * - Uses `NsdManager.registerServiceInfoCallback` on API 34+ and a serialized queue on API 30–33.
+ * - Does NOT drop an already-discovered port on noisy mDNS `onServiceLost` callbacks — keeps the
+ *   detected port sticky until `stop()` or a newer valid port is resolved, and lets the pairing/ADB
+ *   client attempt connecting directly across `127.0.0.1` + local IPs + `::1`.
  */
 @RequiresApi(Build.VERSION_CODES.R)
 class PerfCatAdbMdns(
@@ -43,7 +40,6 @@ class PerfCatAdbMdns(
     private var multicastLock: WifiManager.MulticastLock? = null
     @Volatile private var registered = false
     @Volatile private var running = false
-    @Volatile private var activeServiceName: String? = null
     @Volatile private var lastReported: ResolvedAdbEndpoint? = null
 
     private val infoCallbacks = ConcurrentHashMap<String, Any>()
@@ -84,11 +80,7 @@ class PerfCatAdbMdns(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 unregisterApi34InfoCallback(serviceInfo.serviceName)
             }
-            if (serviceInfo.serviceName == activeServiceName) {
-                activeServiceName = null
-                lastReported = null
-                onEndpointChanged(null)
-            }
+            // Keep lastReported port sticky so transient mDNS "lost" events don't wipe out a found port
         }
     }
 
@@ -126,7 +118,6 @@ class PerfCatAdbMdns(
             } catch (_: Throwable) {}
             registered = false
         }
-        activeServiceName = null
         lastReported = null
         releaseMulticastLock()
     }
@@ -164,11 +155,7 @@ class PerfCatAdbMdns(
             }
 
             override fun onServiceLost() {
-                if (name == activeServiceName) {
-                    activeServiceName = null
-                    lastReported = null
-                    onEndpointChanged(null)
-                }
+                // Keep discovered endpoint sticky
             }
 
             override fun onServiceInfoCallbackUnregistered() {
@@ -252,18 +239,15 @@ class PerfCatAdbMdns(
         info.host?.let { candidateAddrs.add(it) }
 
         val localAddrs = collectLocalInterfaceAddresses()
-        // Prefer IPv4 local match, then any local match
         val matchedAddrs = candidateAddrs.filter { cand ->
             cand.isLoopbackAddress || localAddrs.any { local -> sameAddressBytes(local, cand) }
         }
         val bestAddr = matchedAddrs.firstOrNull { it is Inet4Address } ?: matchedAddrs.firstOrNull()
         val resolvedHost = bestAddr?.hostAddress?.substringBefore('%').orEmpty()
 
-        if (bestAddr == null && !isLoopbackPortBound(port)) return
-        val reachableHost = findReachableHost(port, resolvedHost)
-        if (reachableHost != null) {
-            activeServiceName = info.serviceName
-            val ep = ResolvedAdbEndpoint(host = reachableHost, port = port)
+        // Accept any local-interface or loopback-scoped endpoint with a valid port (1..65535)
+        if (candidateAddrs.isEmpty() || bestAddr != null) {
+            val ep = ResolvedAdbEndpoint(host = resolvedHost.ifBlank { "127.0.0.1" }, port = port)
             if (ep != lastReported) {
                 lastReported = ep
                 onEndpointChanged(ep)
@@ -297,35 +281,6 @@ class PerfCatAdbMdns(
             }
         }
         return raw
-    }
-
-    private fun isLoopbackPortBound(port: Int): Boolean =
-        tryBindFails("127.0.0.1", port) || tryBindFails("::1", port)
-
-    private fun findReachableHost(port: Int, resolvedHost: String): String? {
-        val hosts = LinkedHashSet<String>().apply {
-            add("127.0.0.1")
-            if (resolvedHost.isNotBlank()) add(resolvedHost)
-            add("::1")
-        }
-        for (h in hosts) {
-            try {
-                Socket().use { s ->
-                    s.connect(InetSocketAddress(h, port), 350)
-                    return h
-                }
-            } catch (_: Throwable) {}
-        }
-        return null
-    }
-
-    private fun tryBindFails(host: String, port: Int): Boolean = try {
-        ServerSocket().use {
-            it.bind(InetSocketAddress(host, port), 1)
-            false
-        }
-    } catch (_: IOException) {
-        true
     }
 
     companion object {
