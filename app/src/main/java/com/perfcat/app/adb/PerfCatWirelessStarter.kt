@@ -70,11 +70,11 @@ object PerfCatWirelessStarter {
                 emit(running = true)
                 val found = AtomicReference<ResolvedAdbEndpoint?>(null)
                 val latch = CountDownLatch(1)
-                val mdns = PerfCatAdbMdns(appCtx, PerfCatAdbMdns.TLS_CONNECT) { ep ->
+                val mdns = PerfCatAdbMdns(appCtx, PerfCatAdbMdns.TLS_CONNECT, onEndpointChanged = { ep ->
                     if (ep != null && PerfCatAdbPorts.isUsable(ep.port) && found.compareAndSet(null, ep)) {
                         latch.countDown()
                     }
-                }
+                })
                 mdns.start()
                 try {
                     latch.await(7, TimeUnit.SECONDS)
