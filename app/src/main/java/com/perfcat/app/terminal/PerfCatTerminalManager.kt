@@ -66,20 +66,36 @@ object PerfCatTerminalManager {
         }
     }
 
-    fun ensureDefaultTab(context: Context, mode: PrivilegeMode): PerfCatTermTab {
+    private val tabLock = Any()
+    @Volatile private var lastCreateMs = 0L
+
+    fun ensureDefaultTab(context: Context, mode: PrivilegeMode): PerfCatTermTab? {
         appContext = context.applicationContext
-        val existing = getActiveTab()
-        if (existing != null) return existing
-        val defaultBackend = when (mode) {
-            PrivilegeMode.ROOT -> TerminalBackend.BUSYBOX_ROOT
-            PrivilegeMode.SHIZUKU -> TerminalBackend.SHIZUKU
-            PrivilegeMode.ADB -> TerminalBackend.ADB
-            PrivilegeMode.BASIC -> TerminalBackend.BASIC
+        synchronized(tabLock) {
+            val existing = getActiveTab()
+            if (existing != null) return existing
+            val defaultBackend = when (mode) {
+                PrivilegeMode.ROOT -> TerminalBackend.BUSYBOX_ROOT
+                PrivilegeMode.SHIZUKU -> TerminalBackend.SHIZUKU
+                PrivilegeMode.ADB -> TerminalBackend.ADB
+                PrivilegeMode.BASIC -> TerminalBackend.BASIC
+            }
+            return createTabLocked(context, defaultBackend)
         }
-        return createTab(context, defaultBackend)
     }
 
-    fun createTab(context: Context, backend: TerminalBackend): PerfCatTermTab {
+    fun createTab(context: Context, backend: TerminalBackend): PerfCatTermTab? {
+        synchronized(tabLock) {
+            val now = System.currentTimeMillis()
+            if (now - lastCreateMs < 350L && _tabs.value.isNotEmpty()) {
+                return getActiveTab()
+            }
+            lastCreateMs = now
+            return createTabLocked(context, backend)
+        }
+    }
+
+    private fun createTabLocked(context: Context, backend: TerminalBackend): PerfCatTermTab {
         appContext = context.applicationContext
         val id = nextId.getAndIncrement()
         val homeDir = File(context.filesDir, "home").apply { mkdirs() }
@@ -155,6 +171,8 @@ object PerfCatTerminalManager {
             "HOME=${homeDir.absolutePath}",
             "TMPDIR=${tmpDir.absolutePath}",
             "LANG=en_US.UTF-8",
+            "HOSTNAME=perfcat",
+            "PS1=root@perfcat# ",
             "PATH=$basePath",
             "PERFCAT_TERMINAL=1"
         )
@@ -173,8 +191,9 @@ object PerfCatTerminalManager {
 
         // Interactive root PTY launcher: prefers non-Termux bash -> BusyBox ash -i -> /system/bin/sh -i
         val bootstrap = buildString {
-            append("export TERM=xterm-256color COLORTERM=truecolor ")
-            append("HOME='${homeDir.absolutePath}' TMPDIR='${tmpDir.absolutePath}' PERFCAT_TERMINAL=1; ")
+            append("export TERM=xterm-256color COLORTERM=truecolor HOSTNAME=perfcat ")
+            append("HOME='${homeDir.absolutePath}' TMPDIR='${tmpDir.absolutePath}' PERFCAT_TERMINAL=1 ")
+            append("PS1='root@perfcat# '; ")
             if (bbDir.isNotBlank()) {
                 append("export PATH='${binDir.absolutePath}:$bbDir:/data/adb/ksu/bin:/data/adb/magisk:/data/adb/ap/bin:'\"\$PATH\"; ")
             } else {
@@ -300,7 +319,7 @@ private class PerfCatVirtualShellBridge(
 
     private fun writePrompt() {
         val tag = if (backend == TerminalBackend.SHIZUKU) "shell@shizuku" else "shell@adb"
-        writeAnsi("\u001B[1;36m$tag\u001B[0m:\u001B[1;34m$cwd\u001B[0m$ ")
+        writeAnsi("\u001B[1;32m$tag\u001B[0m# ")
     }
 
     override fun start(columns: Int, rows: Int, session: TerminalSession) {

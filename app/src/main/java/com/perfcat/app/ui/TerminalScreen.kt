@@ -100,20 +100,34 @@ fun TerminalScreen(
     var fontSizePx by remember { mutableIntStateOf(34) }
     var termViewRef by remember { mutableStateOf<TerminalView?>(null) }
 
+    var initializedOnce by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        PerfCatTerminalManager.ensureDefaultTab(context, live.privilegeMode)
+        if (!initializedOnce) {
+            initializedOnce = true
+            PerfCatTerminalManager.ensureDefaultTab(context, live.privilegeMode)
+        }
     }
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.lastOrNull()
 
+    val refreshRunner = remember {
+        object : Runnable {
+            override fun run() {
+                val tv = termViewRef
+                if (tv != null) tv.onScreenUpdated()
+            }
+        }
+    }
     DisposableEffect(termViewRef) {
         PerfCatTerminalManager.setScreenChangedListener { changed ->
             val tv = termViewRef
             if (tv != null && tv.currentSession == changed) {
-                tv.post { tv.onScreenUpdated() }
+                tv.removeCallbacks(refreshRunner)
+                tv.postDelayed(refreshRunner, 35L)
             }
         }
         onDispose {
+            termViewRef?.removeCallbacks(refreshRunner)
             PerfCatTerminalManager.setScreenChangedListener(null)
         }
     }
