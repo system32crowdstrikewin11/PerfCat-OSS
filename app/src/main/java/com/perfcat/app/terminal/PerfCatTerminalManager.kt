@@ -172,7 +172,7 @@ object PerfCatTerminalManager {
             "TMPDIR=${tmpDir.absolutePath}",
             "LANG=en_US.UTF-8",
             "HOSTNAME=perfcat",
-            "PS1=root@perfcat# ",
+            "PS1=root@perfcat: ",
             "PATH=$basePath",
             "PERFCAT_TERMINAL=1"
         )
@@ -193,7 +193,7 @@ object PerfCatTerminalManager {
         val bootstrap = buildString {
             append("export TERM=xterm-256color COLORTERM=truecolor HOSTNAME=perfcat ")
             append("HOME='${homeDir.absolutePath}' TMPDIR='${tmpDir.absolutePath}' PERFCAT_TERMINAL=1 ")
-            append("PS1='root@perfcat# '; ")
+            append("PS1='root@perfcat: '; ")
             if (bbDir.isNotBlank()) {
                 append("export PATH='${binDir.absolutePath}:$bbDir:/data/adb/ksu/bin:/data/adb/magisk:/data/adb/ap/bin:'\"\$PATH\"; ")
             } else {
@@ -204,7 +204,7 @@ object PerfCatTerminalManager {
             append("[ -x \"\$B\" ] && export SHELL=\"\$B\" && exec \"\$B\" -i; ")
             append("done; ")
             if (bb.available) {
-                append("export SHELL='${bb.path}'; export PS1='\\[\\e[1;32m\\]root@perfcat\\[\\e[0m\\]:\\[\\e[1;34m\\]\\w\\[\\e[0m\\]# '; exec '${bb.path}' ash -i; ")
+                append("export SHELL='${bb.path}'; export PS1='\\[\\e[1;32m\\]root@perfcat\\[\\e[0m\\]: '; exec '${bb.path}' ash -i; ")
             }
             append("export SHELL=/system/bin/sh; exec /system/bin/sh -i")
         }
@@ -426,18 +426,18 @@ private class PerfCatVirtualShellBridge(
         if (!runningCmd.compareAndSet(false, true)) return
         scope.launch {
             val marker = "__PCCWD__:"
-            val wrapped = "cd '$cwd' 2>/dev/null; $cmd; __rc=\$?; printf '\\n%s%s\\n' '$marker' \"\$(pwd)\"; exit \$__rc"
+            val wrapped = "cd '$cwd' 2>/dev/null; $cmd; __rc=\$?; printf '\\n%s%s\\n' '$marker' \"\$(pwd)\"; (exit \$__rc)"
             val (rc, out) = ShellTerminalEngine.execute(backend, wrapped)
             val lines = out.lines()
             val cwdLine = lines.lastOrNull { it.startsWith(marker) }
             val body = if (cwdLine != null) {
                 cwd = cwdLine.removePrefix(marker).trim().ifBlank { cwd }
-                lines.dropLast(1).joinToString("\r\n")
+                lines.dropLast(1).dropLastWhile { it.isBlank() }.joinToString("\r\n")
             } else {
                 out.replace("\n", "\r\n")
             }
             if (body.isNotEmpty()) writeAnsi("$body\r\n")
-            if (rc != 0) writeAnsi("\u001B[31m[exit $rc]\u001B[0m\r\n")
+            if (rc > 0) writeAnsi("\u001B[31m[exit $rc]\u001B[0m\r\n")
             runningCmd.set(false)
             if (alive.get()) writePrompt()
         }
