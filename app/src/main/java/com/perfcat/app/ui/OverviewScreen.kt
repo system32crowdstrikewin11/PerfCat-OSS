@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -270,8 +272,11 @@ fun OverviewScreen(isVisible: Boolean = true) {
         }
 
         item(key = "bottom_row") {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Card(modifier = Modifier.weight(1f)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+            ) {
+                Card(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.padding(14.dp)) {
                         val wStr = if (s.bypass.bypassActive && s.bypass.cableDrawW > 0f) String.format("%.2fW (USB)", s.bypass.cableDrawW) else String.format("%.2fW", abs(s.powerWatts))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -290,7 +295,7 @@ fun OverviewScreen(isVisible: Boolean = true) {
                     }
                 }
 
-                Card(modifier = Modifier.weight(1f)) {
+                Card(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.padding(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
                             PerfCatIcon(PcIcon.ANDROID, sky, size = 15.dp)

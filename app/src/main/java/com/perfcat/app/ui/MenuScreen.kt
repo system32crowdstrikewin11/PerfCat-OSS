@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +28,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.perfcat.app.PerfCatApp
@@ -83,7 +87,7 @@ fun MenuScreen(
             MenuTileRow(
                 left = MenuTile(
                     PcIcon.WRENCH, Color(0xFF10B981), "Shell Terminal",
-                    "BusyBox, Shizuku, ADB & Basic",
+                    "Interactive PTY, Shizuku & ADB",
                     enabled = true
                 ) { onOpenSub(SubScreen.Terminal) },
                 right = MenuTile(
@@ -172,18 +176,27 @@ private data class MenuTile(
 
 @Composable
 private fun MenuTileRow(left: MenuTile, right: MenuTile) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-        MenuTileCard(tile = left, modifier = Modifier.weight(1f))
-        MenuTileCard(tile = right, modifier = Modifier.weight(1f))
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Max)
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    ) {
+        MenuTileCard(tile = left, modifier = Modifier.weight(1f).fillMaxHeight())
+        MenuTileCard(tile = right, modifier = Modifier.weight(1f).fillMaxHeight())
     }
 }
 
 @Composable
 private fun MenuTileCard(tile: MenuTile, modifier: Modifier) {
-    Card(modifier = modifier.alpha(if (tile.enabled) 1f else 0.55f)) {
+    Card(modifier = modifier.heightIn(min = 72.dp).alpha(if (tile.enabled) 1f else 0.55f)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().clickable(onClick = tile.onClick).padding(horizontal = 12.dp, vertical = 14.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(onClick = tile.onClick)
+                .padding(horizontal = 12.dp, vertical = 13.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -196,9 +209,22 @@ private fun MenuTileCard(tile: MenuTile, modifier: Modifier) {
             }
             Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = tile.title, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
+                Text(
+                    text = tile.title,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(text = tile.subtitle, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                Text(
+                    text = tile.subtitle,
+                    fontSize = 11.sp,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
