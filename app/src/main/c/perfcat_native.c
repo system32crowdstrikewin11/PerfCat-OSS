@@ -39,6 +39,7 @@ static char g_tz_gpu[256]      = "";
 static char g_tz_ddr[256]      = "";
 static char g_tz_soc[256]      = "";
 static int  g_cpu_count        = 8;
+static char g_clusters[128]    = "";
 static int  g_probed           = 0;
 
 static unsigned long long g_prev_tot[MAX_CPUS + 1];
@@ -249,13 +250,47 @@ static void parse_gpufreq_v1_opp_bounds(void) {
 
 static void probe_cpu_count(void) {
     int cnt = 0;
-    char p[128];
+    char p[160], buf[128];
     for (int i = 0; i < MAX_CPUS; i++) {
         snprintf(p, sizeof(p), "/sys/devices/system/cpu/cpu%d", i);
         if (dir_exists(p)) cnt = i + 1;
     }
     if (cnt >= 1 && cnt <= MAX_CPUS) g_cpu_count = cnt;
     else g_cpu_count = 8;
+
+    /* Discover dynamic CPU cluster topology from cpufreq policyN/related_cpus */
+    g_clusters[0] = '\0';
+    int seen_mask = 0;
+    for (int i = 0; i < g_cpu_count; i++) {
+        if (seen_mask & (1 << i)) continue;
+        snprintf(p, sizeof(p), "/sys/devices/system/cpu/cpufreq/policy%d/related_cpus", i);
+        if (read_small_file(p, buf, sizeof(buf)) > 0) {
+            first_line(buf);
+            int first = -1, last = -1;
+            char *q = buf;
+            while (*q) {
+                while (*q && !isdigit((unsigned char)*q)) q++;
+                if (!*q) break;
+                int c = (int)strtol(q, &q, 10);
+                if (c >= 0 && c < MAX_CPUS) {
+                    seen_mask |= (1 << c);
+                    if (first < 0 || c < first) first = c;
+                    if (c > last) last = c;
+                }
+            }
+            if (first >= 0) {
+                char seg[24];
+                if (first == last) snprintf(seg, sizeof(seg), "%d", first);
+                else snprintf(seg, sizeof(seg), "%d-%d", first, last);
+                if (g_clusters[0] && strlen(g_clusters) + strlen(seg) + 2 < sizeof(g_clusters)) {
+                    strcat(g_clusters, ",");
+                }
+                if (strlen(g_clusters) + strlen(seg) + 1 < sizeof(g_clusters)) {
+                    strcat(g_clusters, seg);
+                }
+            }
+        }
+    }
 }
 
 static void probe_gpu(void) {
@@ -334,6 +369,9 @@ static void probe_gpu(void) {
         "/sys/devices/platform/soc/13000000.mali/devfreq/13000000.mali",
         "/sys/devices/platform/13000000.mali/devfreq/13000000.mali",
         "/sys/class/devfreq/13000000.mali",
+        "/sys/devices/platform/1c500000.mali",
+        "/sys/devices/platform/28000000.mali",
+        "/sys/class/devfreq/gpufreq",
         NULL
     };
     for (int i = 0; mali_cands[i]; i++) {
@@ -416,7 +454,9 @@ static void probe_gpu(void) {
         if (file_readable(mtk_cur_cands[i])) snprintf(g_gpu_cur, sizeof(g_gpu_cur), "%s", mtk_cur_cands[i]);
     }
     if (!g_gpu_cur[0]) scan_platform_file("kgsl", "kgsl/kgsl-3d0/gpuclk", g_gpu_cur, sizeof(g_gpu_cur));
+    if (!g_gpu_cur[0]) scan_platform_file("mali", "cur_freq", g_gpu_cur, sizeof(g_gpu_cur));
     if (!g_gpu_cur[0]) scan_platform_file("mali", "clock", g_gpu_cur, sizeof(g_gpu_cur));
+    if (!g_gpu_cur[0]) scan_platform_file("gpu",  "cur_freq", g_gpu_cur, sizeof(g_gpu_cur));
     if (!g_gpu_cur[0]) scan_platform_file("sgpu", "clock", g_gpu_cur, sizeof(g_gpu_cur));
     if (!g_gpu_cur[0]) scan_platform_file("sgpu", "gpu_clock", g_gpu_cur, sizeof(g_gpu_cur));
     if (!g_gpu_cur[0]) scan_platform_file("pvr",  "clock", g_gpu_cur, sizeof(g_gpu_cur));
@@ -450,6 +490,8 @@ static void probe_gpu(void) {
     if (!g_gpu_load[0]) scan_platform_file("rgx",  "gpu_busy", g_gpu_load, sizeof(g_gpu_load));
     if (!g_gpu_load[0]) scan_devfreq_leaf("pvr",   "gpu_load", g_gpu_load, sizeof(g_gpu_load));
     if (!g_gpu_load[0]) scan_devfreq_leaf("rgx",   "gpu_load", g_gpu_load, sizeof(g_gpu_load));
+    if (!g_gpu_load[0]) scan_devfreq_leaf("gpu",   "gpu_load", g_gpu_load, sizeof(g_gpu_load));
+    if (!g_gpu_load[0]) scan_devfreq_leaf("mali",  "gpu_load", g_gpu_load, sizeof(g_gpu_load));
     if (!g_gpu_load_alt[0]) scan_platform_file("kgsl", "kgsl/kgsl-3d0/gpubusy", g_gpu_load_alt, sizeof(g_gpu_load_alt));
 }
 
@@ -474,8 +516,11 @@ static void probe_hardware(void) {
     }
     scan_devfreq_match("dvfsrc", g_ddr_dir, sizeof(g_ddr_dir));
     scan_devfreq_match("ddr", g_ddr_dir, sizeof(g_ddr_dir));
+    scan_devfreq_match("llcc-ddr", g_ddr_dir, sizeof(g_ddr_dir));
     scan_devfreq_match("llcc", g_ddr_dir, sizeof(g_ddr_dir));
     scan_devfreq_match("mif", g_ddr_dir, sizeof(g_ddr_dir));
+    scan_devfreq_match("dmc", g_ddr_dir, sizeof(g_ddr_dir));
+    scan_devfreq_match("dram", g_ddr_dir, sizeof(g_ddr_dir));
 
     /* Live MediaTek DVFSRC hardware DDR frequency dump (Dimensity 1c00f000 + Helio G85/G80/G90T/G95 10012000 + dynamic scan) */
     static const char *dump_cands[] = {
@@ -548,8 +593,9 @@ static void probe_hardware(void) {
             snprintf(tpath, sizeof(tpath), "/sys/class/thermal/%.120s/temp", de->d_name);
 
             if (!g_tz_cpu[0] && (strstr(low, "cpu_big") || strstr(low, "prime") ||
-                strcmp(low, "cpu-0") == 0 || strcmp(low, "big") == 0 ||
-                strstr(low, "cpuss-0") || strstr(low, "cpu-0-0") || strstr(low, "mtktscpu"))) {
+                strcmp(low, "cpu-0") == 0 || strcmp(low, "big") == 0 || strstr(low, "big_therm") ||
+                strstr(low, "cpuss-0") || strstr(low, "cpu-0-0") || strstr(low, "mtktscpu") ||
+                strstr(low, "tsens_max") || strstr(low, "soc_therm"))) {
                 snprintf(g_tz_cpu, sizeof(g_tz_cpu), "%s", tpath);
             } else if (!cpu_fb[0] && (strstr(low, "cpu") || strcmp(low, "mid") == 0 || strcmp(low, "little") == 0) && !strstr(low, "step")) {
                 snprintf(cpu_fb, sizeof(cpu_fb), "%s", tpath);
@@ -560,8 +606,9 @@ static void probe_hardware(void) {
             if (!g_tz_ddr[0] && (strstr(low, "ddr") || strstr(low, "dram"))) {
                 snprintf(g_tz_ddr, sizeof(g_tz_ddr), "%s", tpath);
             }
-            if (!g_tz_soc[0] && (strstr(low, "soc_max") || strstr(low, "soc_thermal") ||
-                strstr(low, "ap_ntc") || strstr(low, "mtktsap") || strstr(low, "mtktsabb") || strstr(low, "tsallts") || strstr(low, "xo-therm") || strstr(low, "skin"))) {
+            if (!g_tz_soc[0] && (strstr(low, "soc_max") || strstr(low, "soc_thermal") || strstr(low, "soc_therm") ||
+                strstr(low, "ap_ntc") || strstr(low, "mtktsap") || strstr(low, "mtktsabb") || strstr(low, "tsallts") ||
+                strstr(low, "xo-therm") || strstr(low, "quiet_therm") || strstr(low, "system_h") || strstr(low, "skin"))) {
                 snprintf(g_tz_soc, sizeof(g_tz_soc), "%s", tpath);
             }
         }
@@ -754,6 +801,7 @@ static void handle_init(void) {
     probe_hardware();
     printf("uid=%d\n", (int)getuid());
     printf("cpus=%d\n", g_cpu_count);
+    printf("clusters=%s\n", g_clusters);
     printf("gpu_vendor=%s\n", g_gpu_vendor);
     printf("mali=%s\n", g_mali_dir);
     printf("gpu_cur=%s\n", g_gpu_cur);
@@ -919,7 +967,13 @@ static void handle_telem(void) {
     puts("@@BAT@@");
     emit_kv_file("cap", "/sys/class/power_supply/battery/capacity");
     emit_kv_file("volt", "/sys/class/power_supply/battery/voltage_now");
-    emit_kv_file("bc", "/sys/class/power_supply/battery/current_now");
+    if (file_readable("/sys/class/power_supply/battery/current_now")) {
+        emit_kv_file("bc", "/sys/class/power_supply/battery/current_now");
+    } else if (file_readable("/sys/class/power_supply/google_battery/current_now")) {
+        emit_kv_file("bc", "/sys/class/power_supply/google_battery/current_now");
+    } else if (file_readable("/sys/class/power_supply/max1720x_battery/current_now")) {
+        emit_kv_file("bc", "/sys/class/power_supply/max1720x_battery/current_now");
+    }
     emit_kv_file("bm", "/sys/class/power_supply/bms/current_now");
     emit_kv_file("temp", "/sys/class/power_supply/battery/temp");
     emit_kv_file("cyc", "/sys/class/power_supply/battery/cycle_count");

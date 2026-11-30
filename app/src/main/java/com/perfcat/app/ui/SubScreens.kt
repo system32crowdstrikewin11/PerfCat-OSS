@@ -1120,7 +1120,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v6.5.0 Kernel Manager (uclamp/MGLRU/TCP/I/O) + Thermal Inspector", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
+                    MiuixValueRow("PerfCat", "v6.6.0 Universal Charge Control + Dynamic Clusters + Multi-SoC", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 SmallTitle(text = "Credits")

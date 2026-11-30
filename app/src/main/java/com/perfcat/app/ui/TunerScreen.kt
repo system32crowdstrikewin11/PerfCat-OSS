@@ -50,7 +50,8 @@ private data class TunerState(
     val ufs: SubsystemClockInfo = SubsystemClockInfo("UFS 4.0 DVFS", "", false, 0, 0, 0, emptyList(), 1_000_000.0),
     val ufsSched: String = "—",
     val ufsScheds: List<String> = emptyList(),
-    val cpusets: Map<String, String> = emptyMap()
+    val cpusets: Map<String, String> = emptyMap(),
+    val kgsl: MtkHardware.AdrenoKgslKnobs = MtkHardware.AdrenoKgslKnobs()
 )
 
 private data class ChoicePrompt(
@@ -115,7 +116,8 @@ fun TunerScreen(isVisible: Boolean = true) {
             val ufs = MtkHardware.readUfsClockInfo()
             val (uSched, uScheds) = MtkHardware.readUfsScheduler()
             val csets = MtkHardware.readCpusets()
-            TunerState(true, clusters, gpu, gGov, gGovs, ddr, ufs, uSched, uScheds, csets)
+            val kgsl = MtkHardware.readAdrenoKgslKnobs()
+            TunerState(true, clusters, gpu, gGov, gGovs, ddr, ufs, uSched, uScheds, csets, kgsl)
         }
     }
 
@@ -335,6 +337,29 @@ fun TunerScreen(isVisible: Boolean = true) {
                                 Toast.makeText(context, if (ok) "GPU Governor -> $gov" else "Kernel rejected $gov", Toast.LENGTH_SHORT).show()
                                 reloadKey++
                             }
+                        }
+                    }
+                }
+
+                if (state.kgsl.available) {
+                    state.kgsl.forceClkOn?.let { cur ->
+                        MiuixSwitchRow("Adreno Force Clock On", "KGSL force_clk_on — keeps GPU clock rails awake under load", cur) { v ->
+                            scope.launch(Dispatchers.IO) { MtkHardware.setAdrenoKgslKnob("force_clk_on", v); withContext(Dispatchers.Main) { reloadKey++ } }
+                        }
+                    }
+                    state.kgsl.forceBusOn?.let { cur ->
+                        MiuixSwitchRow("Adreno Force Bus On", "KGSL force_bus_on — prevents GPU memory bus down-scaling", cur) { v ->
+                            scope.launch(Dispatchers.IO) { MtkHardware.setAdrenoKgslKnob("force_bus_on", v); withContext(Dispatchers.Main) { reloadKey++ } }
+                        }
+                    }
+                    state.kgsl.busSplit?.let { cur ->
+                        MiuixSwitchRow("Adreno Bus Split", "KGSL bus_split — splits memory bus requests for efficiency", cur) { v ->
+                            scope.launch(Dispatchers.IO) { MtkHardware.setAdrenoKgslKnob("bus_split", v); withContext(Dispatchers.Main) { reloadKey++ } }
+                        }
+                    }
+                    state.kgsl.throttling?.let { cur ->
+                        MiuixSwitchRow("Adreno Driver Throttling", "KGSL throttling — internal Adreno thermal/power throttling", cur) { v ->
+                            scope.launch(Dispatchers.IO) { MtkHardware.setAdrenoKgslKnob("throttling", v); withContext(Dispatchers.Main) { reloadKey++ } }
                         }
                     }
                 }

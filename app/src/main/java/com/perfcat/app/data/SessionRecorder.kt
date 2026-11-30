@@ -89,9 +89,13 @@ class SessionRecorder(private val context: Context) {
             activeRenderRes = s.renderResolution
         }
 
-        val c0 = s.cores.filter { it.id in 0..3 }
-        val c1 = s.cores.filter { it.id in 4..6 }
-        val c2 = s.cores.filter { it.id == 7 }
+        val ranges = com.perfcat.app.root.MtkHardware.clusterRanges
+        val r0 = ranges.getOrNull(0) ?: (0..3)
+        val r1 = ranges.getOrNull(1)
+        val r2 = ranges.getOrNull(2)
+        val c0 = s.cores.filter { it.id in r0 }
+        val c1 = if (r1 != null) s.cores.filter { it.id in r1 } else emptyList()
+        val c2 = if (r2 != null) s.cores.filter { it.id in r2 } else emptyList()
 
         val sample = SessionSample(
             elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L),

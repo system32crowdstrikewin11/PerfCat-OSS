@@ -139,7 +139,7 @@ fun MenuScreen(
                         duchampUnlocked -> "Duchamp bypass & daemon"
                         isBasic -> "Live battery (Basic)"
                         !isRoot -> "Disabled in Shizuku"
-                        else -> "Duchamp + Root only"
+                        else -> "Universal charge control"
                     },
                     enabled = true
                 ) { onSwitchTab(3) },

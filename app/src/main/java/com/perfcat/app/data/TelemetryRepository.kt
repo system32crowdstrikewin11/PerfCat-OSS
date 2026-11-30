@@ -406,10 +406,14 @@ class TelemetryRepository(
                     curSpoof = raw.currentSpoofMounted
                 )
             } else {
+                val pluggedNow = androidBat?.plugged ?: false
+                if (mode == PrivilegeMode.ROOT && !DeviceCaps.isDuchamp && prefs.universalChargeLimitEnabled) {
+                    com.perfcat.app.root.UniversalChargeController.enforceLimitTick(prefs, batPct, pluggedNow)
+                }
                 BypassStatus(
                     nodeAvailable = false,
                     bypassActive = false,
-                    chargerPlugged = androidBat?.plugged ?: false,
+                    chargerPlugged = pluggedNow,
                     reportedStatus = androidBat?.statusText ?: raw.bypassMap["st"].orEmpty().ifBlank { "Unknown" },
                     realCurrentMa = batCurMa
                 )

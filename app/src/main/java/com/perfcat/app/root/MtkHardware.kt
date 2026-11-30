@@ -66,6 +66,8 @@ object MtkHardware {
 
     @Volatile var cpuCoreCount: Int = 8
         private set
+    @Volatile var clusterRanges: List<IntRange> = listOf(0..3, 4..6, 7..7)
+        private set
     @Volatile var gpuVendor: String = "unknown" // mtk_mali | qcom_kgsl | exynos | powervr | devfreq
         private set
     @Volatile var maliDevfreqDir: String? = null
@@ -131,6 +133,28 @@ object MtkHardware {
         basicProbed = false
         lastCpuInfoMs = 0L
         lastThermSvcMs = 0L
+        UniversalChargeController.resetProbe()
+    }
+
+    private fun parseClusterSpec(spec: String?) {
+        if (spec.isNullOrBlank()) return
+        val parsed = spec.split(",").mapNotNull { seg ->
+            val t = seg.trim()
+            if (t.isEmpty()) return@mapNotNull null
+            if (t.contains('-')) {
+                val a = t.substringBefore('-').toIntOrNull()
+                val b = t.substringAfter('-').toIntOrNull()
+                if (a != null && b != null && a <= b) a..b else null
+            } else {
+                t.toIntOrNull()?.let { it..it }
+            }
+        }
+        if (parsed.isNotEmpty()) clusterRanges = parsed
+    }
+
+    private fun topologyBadge(): String {
+        val sizes = clusterRanges.map { (it.last - it.first + 1).coerceAtLeast(1) }
+        return if (sizes.size >= 2) sizes.joinToString("+") else "${cpuCoreCount}C"
     }
 
     fun initIfNeeded() {
@@ -164,11 +188,8 @@ object MtkHardware {
         }.ifBlank { Build.HARDWARE }
 
         val up = rawSoc.uppercase()
-        socModelName = when {
-            up.contains("MT6897") -> "$up (4+3+1)"
-            up.isNotBlank() -> "$up (${cpuCoreCount}C)"
-            else -> "SoC (${cpuCoreCount}C)"
-        }
+        val topo = topologyBadge()
+        socModelName = if (up.isNotBlank()) "$up ($topo)" else "SoC ($topo)"
     }
 
     fun probePaths() {
@@ -181,6 +202,7 @@ object MtkHardware {
                 val v = line.substring(eq + 1).trim().takeIf { it.isNotEmpty() }
                 when (k) {
                     "cpus" -> cpuCoreCount = v?.toIntOrNull()?.coerceIn(1, 12) ?: 8
+                    "clusters" -> parseClusterSpec(v)
                     "gpu_vendor" -> gpuVendor = v ?: "unknown"
                     "mali" -> maliDevfreqDir = v
                     "gpu_cur" -> gpuCurPath = v
@@ -424,6 +446,20 @@ object MtkHardware {
             if (File("/sys/devices/system/cpu/cpu$i").isDirectory) cnt = i + 1
         }
         cpuCoreCount = if (cnt in 1..12) cnt else Runtime.getRuntime().availableProcessors().coerceIn(1, 12)
+        val basicClusters = mutableListOf<IntRange>()
+        var seenMask = 0
+        for (i in 0 until cpuCoreCount) {
+            if ((seenMask and (1 shl i)) != 0) continue
+            val rel = readFileDirect("/sys/devices/system/cpu/cpufreq/policy$i/related_cpus")
+            if (rel.isNotEmpty()) {
+                val ids = rel.split(WHITESPACE).mapNotNull { it.toIntOrNull() }.sorted()
+                if (ids.isNotEmpty()) {
+                    ids.forEach { seenMask = seenMask or (1 shl it) }
+                    basicClusters.add(ids.first()..ids.last())
+                }
+            }
+        }
+        if (basicClusters.isNotEmpty()) clusterRanges = basicClusters
         detectSocDisplayName()
         glExecutor.execute { probeGlInfo() }
 
@@ -1111,7 +1147,7 @@ object MtkHardware {
             .sorted()
             .ifEmpty { listOf(0, 4, 7) }
 
-        return policyIds.mapIndexed { idx, policy ->
+        val built = policyIds.mapIndexed { idx, policy ->
             val base = "/sys/devices/system/cpu/cpufreq/policy$policy"
             val relCpus = RootShell.readFile("$base/related_cpus").ifBlank { "$policy" }
                 .split(WHITESPACE).filter { it.isNotBlank() }
@@ -1151,6 +1187,47 @@ object MtkHardware {
                 availableGovernors = govs
             )
         }
+        val ranges = built.mapNotNull { cfg ->
+            if (cfg.coreRange.contains('-')) {
+                val a = cfg.coreRange.substringBefore('-').toIntOrNull()
+                val b = cfg.coreRange.substringAfter('-').toIntOrNull()
+                if (a != null && b != null && a <= b) a..b else null
+            } else cfg.coreRange.toIntOrNull()?.let { it..it }
+        }
+        if (ranges.isNotEmpty()) clusterRanges = ranges
+        return built
+    }
+
+    data class AdrenoKgslKnobs(
+        val available: Boolean = false,
+        val forceClkOn: Boolean? = null,
+        val forceBusOn: Boolean? = null,
+        val busSplit: Boolean? = null,
+        val throttling: Boolean? = null
+    )
+
+    fun readAdrenoKgslKnobs(): AdrenoKgslKnobs {
+        if (gpuVendor != "qcom_kgsl") return AdrenoKgslKnobs(available = false)
+        fun readBool(leaf: String): Boolean? {
+            val v = RootShell.readFile("$KGSL_DIR/$leaf").trim()
+            return when (v) { "1" -> true; "0" -> false; else -> null }
+        }
+        val fClk = readBool("force_clk_on")
+        val fBus = readBool("force_bus_on")
+        val bSplit = readBool("bus_split")
+        val throt = readBool("throttling")
+        return AdrenoKgslKnobs(
+            available = (fClk != null || fBus != null || bSplit != null || throt != null),
+            forceClkOn = fClk,
+            forceBusOn = fBus,
+            busSplit = bSplit,
+            throttling = throt
+        )
+    }
+
+    fun setAdrenoKgslKnob(leaf: String, enabled: Boolean): Boolean {
+        if (!DeviceCaps.canUseRootTuning() || gpuVendor != "qcom_kgsl") return false
+        return RootShell.writeFile("$KGSL_DIR/$leaf", if (enabled) "1" else "0")
     }
 
     fun setClusterGovernor(policyId: Int, governor: String): Boolean {
@@ -1535,7 +1612,8 @@ object MtkHardware {
             echo "Native C Engine: ${if (NativeBridge.isUsingNative()) "ACTIVE (libperfcat_native.so)" else "SHELL FALLBACK"}"
             echo "Model / Device : ${'$'}(getprop ro.product.model) (${'$'}(getprop ro.product.device))"
             echo "SoC / Platform : ${'$'}(getprop ro.soc.model) / ${'$'}(getprop ro.board.platform) / ${'$'}(getprop ro.hardware.chipname)"
-            echo "CPU Cores      : $cpuCoreCount"
+            echo "CPU Cores      : $cpuCoreCount (clusters=${clusterRanges.joinToString(",") { if (it.first == it.last) "${it.first}" else "${it.first}-${it.last}" }})"
+            echo "Charge Control : ${if (DeviceCaps.canUseDuchampFeatures()) "Duchamp Full Bypass Suite" else (UniversalChargeController.probeNode()?.let { "${it.label} (${it.path})" } ?: "NONE")}"
             echo "Kernel         : ${'$'}(uname -r)"
             echo "=== GPU / DDR / UFS ==="
             echo "GPU Vendor : $gpuVendor"

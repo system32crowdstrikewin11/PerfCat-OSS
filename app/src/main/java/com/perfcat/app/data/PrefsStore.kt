@@ -220,6 +220,14 @@ class PrefsStore(context: Context) {
         get() = prefs.getInt("charge_limit_pct", 80)
         set(v) = prefs.edit().putInt("charge_limit_pct", v).apply()
 
+    var universalChargeLimitEnabled: Boolean
+        get() = prefs.getBoolean("univ_charge_limit_enabled", false)
+        set(v) = prefs.edit().putBoolean("univ_charge_limit_enabled", v).apply()
+
+    var universalChargeLimitPct: Int
+        get() = prefs.getInt("univ_charge_limit_pct", 80).coerceIn(60, 98)
+        set(v) = prefs.edit().putInt("univ_charge_limit_pct", v.coerceIn(60, 98)).apply()
+
     var savedGpuProfile: String
         get() = prefs.getString("saved_gpu_profile", "stock") ?: "stock"
         set(v) = prefs.edit().putString("saved_gpu_profile", v).apply()

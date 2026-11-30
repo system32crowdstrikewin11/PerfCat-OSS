@@ -537,9 +537,6 @@ class OverlayService : Service() {
         miniText?.text = String.format("CPU: %d%%  GPU: %d%%  FPS: %.1f%s  %.2fW", s.cpuTotalPercent, s.gpuLoadPercent, s.fps, apiTag, wattsAbs)
 
         if (classicalView != null) {
-            val c0 = s.cores.filter { it.id in 0..3 }
-            val c1 = s.cores.filter { it.id in 4..6 }
-            val c2 = s.cores.filter { it.id == 7 }
             val topCpuMhz = s.cores.maxOfOrNull { it.curFreqMhz } ?: 0
 
             clsCpuRing?.ringColor = loadColorInt(s.cpuTotalPercent)
@@ -560,12 +557,19 @@ class OverlayService : Service() {
                 sb.appendLine("#RAM ${s.ramPercent}%")
                 sb.appendLine("DDR  ${s.ddrFreqMhz}")
                 sb.appendLine(String.format("#CPU %.1f°C", s.thermals.cpuC))
-                sb.appendLine("#0-3 ${c0.maxOfOrNull { it.curFreqMhz } ?: 0}MHz")
-                for (c in c0) sb.appendLine(String.format(" %2d%% %4dM", c.usagePercent, c.curFreqMhz))
-                sb.appendLine("#4-6 ${c1.maxOfOrNull { it.curFreqMhz } ?: 0}MHz")
-                for (c in c1) sb.appendLine(String.format(" %2d%% %4dM", c.usagePercent, c.curFreqMhz))
-                sb.appendLine("#7-7 ${c2.firstOrNull()?.curFreqMhz ?: 0}MHz")
-                for (c in c2) sb.appendLine(String.format(" %2d%% %4dM", c.usagePercent, c.curFreqMhz))
+                val clusters = com.perfcat.app.root.MtkHardware.clusterRanges
+                var emittedAny = false
+                for (rng in clusters) {
+                    val grp = s.cores.filter { it.id in rng }
+                    if (grp.isEmpty()) continue
+                    emittedAny = true
+                    val lbl = if (rng.first == rng.last) "#${rng.first}" else "#${rng.first}-${rng.last}"
+                    sb.appendLine("$lbl ${grp.maxOfOrNull { it.curFreqMhz } ?: 0}MHz")
+                    for (c in grp) sb.appendLine(String.format(" %2d%% %4dM", c.usagePercent, c.curFreqMhz))
+                }
+                if (!emittedAny && s.cores.isNotEmpty()) {
+                    for (c in s.cores) sb.appendLine(String.format("c%d %2d%% %4dM", c.id, c.usagePercent, c.curFreqMhz))
+                }
                 sb.appendLine(String.format("#FPS %.1f%s", s.fps, apiTag))
                 sb.append(String.format("#PWR %.2fW", wattsAbs))
                 clsDetails?.text = sb.toString()

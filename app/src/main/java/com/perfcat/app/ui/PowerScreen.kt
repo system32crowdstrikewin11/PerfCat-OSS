@@ -35,7 +35,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.perfcat.app.PerfCatApp
+import androidx.compose.runtime.LaunchedEffect
 import com.perfcat.app.root.BypassController
+import com.perfcat.app.root.UniversalChargeController
+import com.perfcat.app.root.UniversalChargeState
 import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.PrivilegeMode
 import com.perfcat.app.service.PerfCatDaemonService
@@ -81,28 +84,116 @@ fun PowerScreen(isVisible: Boolean = true) {
 
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 28.dp)) {
         if (!duchampUnlocked) {
-            item(key = "power_locked") {
-                SmallTitle(text = "Device-Specific Power Controls")
-                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val title = when {
-                            s.privilegeMode == PrivilegeMode.BASIC -> "Basic Mode · Live Battery Monitor"
-                            s.privilegeMode == PrivilegeMode.SHIZUKU -> "Bypass Charging Disabled in Shizuku Mode"
-                            !DeviceCaps.isDuchamp -> "Duchamp-Exclusive Features Locked"
-                            else -> "Root Access Required"
+            val isGenericRoot = s.privilegeMode == PrivilegeMode.ROOT && !DeviceCaps.isDuchamp
+            if (isGenericRoot) {
+                item(key = "univ_charge_ctrl") {
+                    var uReload by remember { mutableIntStateOf(0) }
+                    var uState by remember { mutableStateOf(UniversalChargeState()) }
+                    var uBusy by remember { mutableStateOf(false) }
+                    var uLimitOn by remember { mutableStateOf(prefs.universalChargeLimitEnabled) }
+                    var uLimitPct by remember { mutableIntStateOf(prefs.universalChargeLimitPct) }
+
+                    LaunchedEffect(uReload, isVisible, s.batteryPercent, b.chargerPlugged) {
+                        uState = withContext(Dispatchers.IO) { UniversalChargeController.readState(prefs) }
+                    }
+
+                    SmallTitle(text = "Universal Charge Control (${DeviceCaps.deviceCodename})")
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (!uState.supported) {
+                                Text(text = "No Writable Charge Pause Node Detected", fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = amber)
+                                Text(
+                                    text = "Probed standard Qualcomm, MediaTek, Samsung, OnePlus/OPPO & Pixel sysfs charge switches. Your kernel does not expose a writable pause node.",
+                                    fontSize = 12.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                )
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier.size(10.dp).clip(CircleShape)
+                                            .background(if (uState.chargingPaused) green else if (b.chargerPlugged) amber else MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (uState.chargingPaused) "CHARGING PAUSED (BYPASS)" else "NORMAL CHARGING",
+                                            fontSize = 15.5.sp, fontWeight = FontWeight.Bold,
+                                            color = if (uState.chargingPaused) green else MiuixTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "${uState.nodeLabel} · ${uState.nodePath}",
+                                            fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                        )
+                                    }
+                                }
+                                PillButton(
+                                    text = if (uBusy) "Applying..." else if (uState.chargingPaused) "Resume Normal Charging" else "Pause Charging (Universal Bypass)",
+                                    active = true,
+                                    accentColor = if (uState.chargingPaused) danger else green,
+                                    enabled = !uBusy,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    uBusy = true
+                                    val wantPause = !uState.chargingPaused
+                                    scope.launch(Dispatchers.IO) {
+                                        val (_, msg) = UniversalChargeController.setChargingPaused(wantPause)
+                                        withContext(Dispatchers.Main) {
+                                            uBusy = false
+                                            uReload++
+                                            repo.triggerImmediateRefresh()
+                                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        val body = when {
-                            s.privilegeMode == PrivilegeMode.BASIC ->
-                                "Running without root or Shizuku. Live battery level, voltage, temperature, current & wattage are shown below. Bypass Charging and hardware power controls require Root on duchamp."
-                            s.privilegeMode == PrivilegeMode.SHIZUKU ->
-                                "Bypass Charging, tmpfs spoofing, Charging Limits, FCC watt tiers, and the Background Bypass Daemon require Root access on POCO X6 Pro (duchamp) and are disabled in Shizuku mode."
-                            !DeviceCaps.isDuchamp ->
-                                "Detected device: ${DeviceCaps.deviceCodename}. Bypass Charging & Duchamp power controls are hardware-specific and automatically unlock on duchamp in Root mode."
-                            else ->
-                                "Grant Root (su) on duchamp to unlock Bypass Charging, tmpfs spoofing, Charging Limits, FCC tiers, and the Background Guardian Daemon."
+                        if (uState.supported) {
+                            MiuixSwitchRow(
+                                title = "Auto Charge Limit ($uLimitPct%)",
+                                summary = "Automatically pauses charging at $uLimitPct% and resumes below ${uLimitPct - 3}%",
+                                checked = uLimitOn
+                            ) { v ->
+                                uLimitOn = v
+                                prefs.universalChargeLimitEnabled = v
+                                if (!v) {
+                                    scope.launch(Dispatchers.IO) {
+                                        UniversalChargeController.setChargingPaused(false)
+                                        withContext(Dispatchers.Main) { uReload++ }
+                                    }
+                                }
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
+                            ) {
+                                listOf(75, 80, 85, 90, 95).forEach { pct ->
+                                    PillButton(text = "$pct%", active = uLimitPct == pct, modifier = Modifier.weight(1f)) {
+                                        uLimitPct = pct
+                                        prefs.universalChargeLimitPct = pct
+                                    }
+                                }
+                            }
                         }
-                        Text(text = title, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = amber)
-                        Text(text = body, fontSize = 12.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                }
+            } else {
+                item(key = "power_locked") {
+                    SmallTitle(text = "Power & Charge Controls")
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val title = when {
+                                s.privilegeMode == PrivilegeMode.BASIC -> "Basic Mode · Live Battery Monitor"
+                                s.privilegeMode == PrivilegeMode.SHIZUKU -> "Charge Controls Disabled in Shizuku Mode"
+                                else -> "Root Access Required"
+                            }
+                            val body = when {
+                                s.privilegeMode == PrivilegeMode.BASIC ->
+                                    "Running without root or Shizuku. Live battery level, voltage, temperature, current & wattage are shown below. Grant Root to unlock Universal Charge Control (or full Bypass Suite on duchamp)."
+                                else ->
+                                    "Sysfs charge pause / Bypass Charging requires Root (su) and is disabled in Shizuku mode."
+                            }
+                            Text(text = title, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = amber)
+                            Text(text = body, fontSize = 12.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        }
                     }
                 }
             }
