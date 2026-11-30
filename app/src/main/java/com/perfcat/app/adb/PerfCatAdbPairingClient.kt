@@ -65,7 +65,8 @@ class PerfCatAdbPairingClient(
     private val host: String,
     private val port: Int,
     private val pairCode: String,
-    private val key: PerfCatAdbKey
+    private val key: PerfCatAdbKey,
+    private val fallbackHosts: List<String> = emptyList()
 ) : Closeable {
 
     private var socket: Socket? = null
@@ -93,12 +94,32 @@ class PerfCatAdbPairingClient(
     }
 
     private fun setupTlsAndSpake2() {
-        val rawSock = Socket(host, port)
-        rawSock.tcpNoDelay = true
-        rawSock.soTimeout = 10_000
+        val candidates = LinkedHashSet<String>().apply {
+            if (host.isNotBlank()) add(host)
+            add("127.0.0.1")
+            for (h in fallbackHosts) if (h.isNotBlank()) add(h)
+            add("::1")
+        }
+        var connectedSock: Socket? = null
+        var connectedHost = host
+        var lastConnErr: Throwable? = null
+        for (cand in candidates) {
+            try {
+                val s = Socket()
+                s.tcpNoDelay = true
+                s.connect(java.net.InetSocketAddress(cand, port), 2500)
+                s.soTimeout = 10_000
+                connectedSock = s
+                connectedHost = cand
+                break
+            } catch (e: Throwable) {
+                lastConnErr = e
+            }
+        }
+        val rawSock = connectedSock ?: throw (lastConnErr ?: java.net.ConnectException("ECONNREFUSED on port $port"))
         socket = rawSock
 
-        val sslSocket = key.sslContext.socketFactory.createSocket(rawSock, host, port, true) as SSLSocket
+        val sslSocket = key.sslContext.socketFactory.createSocket(rawSock, connectedHost, port, true) as SSLSocket
         sslSocket.startHandshake()
 
         inputStream = DataInputStream(sslSocket.inputStream)

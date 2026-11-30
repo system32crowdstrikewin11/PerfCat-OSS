@@ -17,20 +17,23 @@ import java.net.ServerSocket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
+data class ResolvedAdbEndpoint(
+    val host: String,
+    val port: Int
+)
+
 /**
  * High-reliability local Wireless Debugging mDNS discovery (`_adb-tls-pairing._tcp` & `_adb-tls-connect._tcp`):
  * - Acquires a Wi-Fi MulticastLock while scanning so power-saving Wi-Fi firmware never drops mDNS packets.
- * - On Android 14+ (API 34+): uses `NsdManager.registerServiceInfoCallback` (immune to `FAILURE_ALREADY_ACTIVE`,
- *   receives all IPv4 + IPv6 `hostAddresses` and live `onServiceUpdated` port changes).
- * - On Android 11–13 (API 30–33): uses a serialized `resolveService` queue with retry on `FAILURE_ALREADY_ACTIVE`.
- * - Matches local interfaces by raw address bytes (handling IPv6 `%wlan0` scopes & IPv4-mapped IPv6) and verifies
- *   the port is actively listening on this device (`127.0.0.1` / `::1` / resolved local IP).
+ * - Uses `NsdManager.registerServiceInfoCallback` on Android 14+ (API 34+) and a serialized queue on API 30–33.
+ * - Matches local interfaces by raw address bytes and returns BOTH the resolved local IP and port so
+ *   `PerfCatAdbPairingClient` & `PerfCatAdbClient` can connect whether `adbd` binds to `127.0.0.1`, `::1`, or the Wi-Fi IP.
  */
 @RequiresApi(Build.VERSION_CODES.R)
 class PerfCatAdbMdns(
     context: Context,
     private val serviceType: String,
-    private val onPortChanged: (Int) -> Unit
+    private val onEndpointChanged: (ResolvedAdbEndpoint?) -> Unit
 ) {
     private val appContext = context.applicationContext
     private val nsdManager: NsdManager = appContext.getSystemService(NsdManager::class.java)
@@ -40,19 +43,15 @@ class PerfCatAdbMdns(
     @Volatile private var registered = false
     @Volatile private var running = false
     @Volatile private var activeServiceName: String? = null
-    @Volatile private var lastReportedPort: Int = -1
+    @Volatile private var lastReported: ResolvedAdbEndpoint? = null
 
-    // API 34+ active ServiceInfoCallbacks keyed by serviceName
     private val infoCallbacks = ConcurrentHashMap<String, Any>()
-
-    // API 30-33 serialized resolve queue (prevents FAILURE_ALREADY_ACTIVE = 3)
     private val resolveLock = Any()
     private val pendingResolve = ArrayDeque<NsdServiceInfo>()
     private var resolvingLegacy = false
 
     private val discoveryListener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(regType: String) {
-            Log.d(TAG, "onDiscoveryStarted: $regType")
             registered = true
         }
 
@@ -63,7 +62,6 @@ class PerfCatAdbMdns(
         }
 
         override fun onDiscoveryStopped(regType: String) {
-            Log.d(TAG, "onDiscoveryStopped: $regType")
             registered = false
         }
 
@@ -73,7 +71,6 @@ class PerfCatAdbMdns(
         }
 
         override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-            Log.d(TAG, "onServiceFound: ${serviceInfo.serviceName} (${serviceInfo.serviceType})")
             if (!running) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 registerApi34InfoCallback(serviceInfo)
@@ -83,14 +80,13 @@ class PerfCatAdbMdns(
         }
 
         override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-            Log.d(TAG, "onServiceLost: ${serviceInfo.serviceName}")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 unregisterApi34InfoCallback(serviceInfo.serviceName)
             }
             if (serviceInfo.serviceName == activeServiceName) {
                 activeServiceName = null
-                lastReportedPort = -1
-                onPortChanged(-1)
+                lastReported = null
+                onEndpointChanged(null)
             }
         }
     }
@@ -98,7 +94,7 @@ class PerfCatAdbMdns(
     fun start() {
         if (running) return
         running = true
-        lastReportedPort = -1
+        lastReported = null
         acquireMulticastLock()
         if (!registered) {
             try {
@@ -130,7 +126,7 @@ class PerfCatAdbMdns(
             registered = false
         }
         activeServiceName = null
-        lastReportedPort = -1
+        lastReported = null
         releaseMulticastLock()
     }
 
@@ -142,12 +138,8 @@ class PerfCatAdbMdns(
                     setReferenceCounted(false)
                 }
             }
-            if (multicastLock?.isHeld != true) {
-                multicastLock?.acquire()
-            }
-        } catch (e: Throwable) {
-            Log.d(TAG, "MulticastLock unavailable: ${e.message}")
-        }
+            if (multicastLock?.isHeld != true) multicastLock?.acquire()
+        } catch (_: Throwable) {}
     }
 
     private fun releaseMulticastLock() {
@@ -162,9 +154,7 @@ class PerfCatAdbMdns(
         unregisterApi34InfoCallback(name)
         val cb = object : NsdManager.ServiceInfoCallback {
             override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                Log.w(TAG, "ServiceInfoCallback registration failed ($name): $errorCode")
                 infoCallbacks.remove(name)
-                // Fallback to legacy resolveService if callback registration failed
                 enqueueLegacyResolve(info)
             }
 
@@ -175,8 +165,8 @@ class PerfCatAdbMdns(
             override fun onServiceLost() {
                 if (name == activeServiceName) {
                     activeServiceName = null
-                    lastReportedPort = -1
-                    onPortChanged(-1)
+                    lastReported = null
+                    onEndpointChanged(null)
                 }
             }
 
@@ -187,8 +177,7 @@ class PerfCatAdbMdns(
         infoCallbacks[name] = cb
         try {
             nsdManager.registerServiceInfoCallback(info, executor, cb)
-        } catch (e: Throwable) {
-            Log.w(TAG, "registerServiceInfoCallback threw, falling back", e)
+        } catch (_: Throwable) {
             infoCallbacks.remove(name)
             enqueueLegacyResolve(info)
         }
@@ -226,7 +215,6 @@ class PerfCatAdbMdns(
             @Suppress("DEPRECATION")
             nsdManager.resolveService(next, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(failedInfo: NsdServiceInfo, errorCode: Int) {
-                    Log.w(TAG, "resolveService failed (${failedInfo.serviceName}): code=$errorCode")
                     if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && running) {
                         executor.execute {
                             try { Thread.sleep(250L) } catch (_: InterruptedException) {}
@@ -245,8 +233,7 @@ class PerfCatAdbMdns(
                     synchronized(resolveLock) { drainLegacyResolveLocked() }
                 }
             })
-        } catch (e: Throwable) {
-            Log.w(TAG, "resolveService threw", e)
+        } catch (_: Throwable) {
             resolvingLegacy = false
         }
     }
@@ -258,27 +245,26 @@ class PerfCatAdbMdns(
 
         val candidateAddrs = LinkedHashSet<InetAddress>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            try {
-                candidateAddrs.addAll(info.hostAddresses)
-            } catch (_: Throwable) {}
+            try { candidateAddrs.addAll(info.hostAddresses) } catch (_: Throwable) {}
         }
         @Suppress("DEPRECATION")
         info.host?.let { candidateAddrs.add(it) }
 
         val localAddrs = collectLocalInterfaceAddresses()
-        val matchedAddr = candidateAddrs.firstOrNull { cand ->
+        // Prefer IPv4 local match, then any local match
+        val matchedAddrs = candidateAddrs.filter { cand ->
             cand.isLoopbackAddress || localAddrs.any { local -> sameAddressBytes(local, cand) }
         }
+        val bestAddr = matchedAddrs.firstOrNull { it is Inet4Address } ?: matchedAddrs.firstOrNull()
+        val resolvedHost = bestAddr?.hostAddress?.substringBefore('%').orEmpty()
 
-        // Verify this port is genuinely bound on THIS device (loopback IPv4/IPv6 or matched local iface)
-        val listeningLocally = isLocalPortInUse(port, matchedAddr)
-        Log.d(TAG, "Resolved ${info.serviceName} port=$port addrs=$candidateAddrs matched=$matchedAddr listening=$listeningLocally")
-
-        if (listeningLocally && (matchedAddr != null || isLoopbackPortBound(port))) {
+        val listeningLocally = isLocalPortInUse(port, resolvedHost)
+        if (listeningLocally && (bestAddr != null || isLoopbackPortBound(port))) {
             activeServiceName = info.serviceName
-            if (port != lastReportedPort) {
-                lastReportedPort = port
-                onPortChanged(port)
+            val ep = ResolvedAdbEndpoint(host = resolvedHost.ifBlank { "127.0.0.1" }, port = port)
+            if (ep != lastReported) {
+                lastReported = ep
+                onEndpointChanged(ep)
             }
         }
     }
@@ -290,21 +276,15 @@ class PerfCatAdbMdns(
             while (ifaces.hasMoreElements()) {
                 val ni = ifaces.nextElement()
                 val addrs = ni.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    out.add(addrs.nextElement())
-                }
+                while (addrs.hasMoreElements()) out.add(addrs.nextElement())
             }
         } catch (_: Throwable) {}
         return out
     }
 
-    private fun sameAddressBytes(a: InetAddress, b: InetAddress): Boolean {
-        val ba = normalizeBytes(a)
-        val bb = normalizeBytes(b)
-        return ba.contentEquals(bb)
-    }
+    private fun sameAddressBytes(a: InetAddress, b: InetAddress): Boolean =
+        normalizeBytes(a).contentEquals(normalizeBytes(b))
 
-    /** Strips IPv6 scope IDs and unwraps IPv4-mapped IPv6 (`::ffff:a.b.c.d`) to 4 raw bytes */
     private fun normalizeBytes(addr: InetAddress): ByteArray {
         val raw = addr.address
         if (addr is Inet6Address && raw.size == 16) {
@@ -314,18 +294,15 @@ class PerfCatAdbMdns(
                 return raw.copyOfRange(12, 16)
             }
         }
-        if (addr is Inet4Address) return raw
         return raw
     }
 
-    private fun isLoopbackPortBound(port: Int): Boolean {
-        return tryBindFails("127.0.0.1", port) || tryBindFails("::1", port)
-    }
+    private fun isLoopbackPortBound(port: Int): Boolean =
+        tryBindFails("127.0.0.1", port) || tryBindFails("::1", port)
 
-    private fun isLocalPortInUse(port: Int, matchedAddr: InetAddress?): Boolean {
+    private fun isLocalPortInUse(port: Int, resolvedHost: String): Boolean {
         if (isLoopbackPortBound(port)) return true
-        val host = matchedAddr?.hostAddress?.substringBefore('%')
-        if (!host.isNullOrBlank() && tryBindFails(host, port)) return true
+        if (resolvedHost.isNotBlank() && tryBindFails(resolvedHost, port)) return true
         return false
     }
 

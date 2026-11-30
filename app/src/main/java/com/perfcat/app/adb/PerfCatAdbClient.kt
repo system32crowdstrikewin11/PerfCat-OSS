@@ -30,7 +30,8 @@ import javax.net.ssl.SSLSocket
 class PerfCatAdbClient(
     private val host: String,
     private val port: Int,
-    private val key: PerfCatAdbKey
+    private val key: PerfCatAdbKey,
+    private val fallbackHosts: List<String> = emptyList()
 ) : Closeable {
 
     private var socket: Socket? = null
@@ -46,9 +47,29 @@ class PerfCatAdbClient(
     private val out: DataOutputStream get() = if (useTls) tlsOut!! else plainOut!!
 
     fun connect() {
-        val s = Socket(host, port)
-        s.tcpNoDelay = true
-        s.soTimeout = 15_000
+        val candidates = LinkedHashSet<String>().apply {
+            if (host.isNotBlank()) add(host)
+            add("127.0.0.1")
+            for (h in fallbackHosts) if (h.isNotBlank()) add(h)
+            add("::1")
+        }
+        var connectedSock: Socket? = null
+        var connectedHost = host
+        var lastConnErr: Throwable? = null
+        for (cand in candidates) {
+            try {
+                val tmp = Socket()
+                tmp.tcpNoDelay = true
+                tmp.connect(java.net.InetSocketAddress(cand, port), 2500)
+                tmp.soTimeout = 15_000
+                connectedSock = tmp
+                connectedHost = cand
+                break
+            } catch (e: Throwable) {
+                lastConnErr = e
+            }
+        }
+        val s = connectedSock ?: throw (lastConnErr ?: java.net.ConnectException("ECONNREFUSED on port $port"))
         socket = s
         plainIn = DataInputStream(s.getInputStream())
         plainOut = DataOutputStream(s.getOutputStream())
@@ -61,7 +82,7 @@ class PerfCatAdbClient(
                 throw PerfCatAdbException("ADB TLS requires Android 11+")
             }
             write(A_STLS, A_STLS_VERSION, 0)
-            val ts = key.sslContext.socketFactory.createSocket(s, host, port, true) as SSLSocket
+            val ts = key.sslContext.socketFactory.createSocket(s, connectedHost, port, true) as SSLSocket
             ts.soTimeout = 15_000
             ts.startHandshake()
             tlsSocket = ts

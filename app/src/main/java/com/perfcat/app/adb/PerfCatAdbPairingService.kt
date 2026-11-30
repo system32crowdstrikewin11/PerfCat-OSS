@@ -17,6 +17,7 @@ import android.os.Looper
 import android.util.Log
 import androidx.annotation.RequiresApi
 import com.perfcat.app.R
+import com.perfcat.app.root.AdbBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,15 +26,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.net.ConnectException
+import java.net.SocketException
 
 /**
  * Shizuku-style on-device Wireless Debugging pairing notification service:
- * - Posts foreground notification FIRST, then starts mDNS discovery (eliminating any race overwrite).
- * - Immediately updates notification to "Pairing service found" with inline RemoteInput "Enter pairing code"
- *   the moment Android's "Pair device with pairing code" dialog opens.
- * - After pairing succeeds as `perfcat`, automatically connects to `_adb-tls-connect._tcp` and starts
- *   PerfCat's non-conflicting local ADB daemon (port 47891..47899).
+ * - Auto-discovers `_adb-tls-pairing._tcp` port + local host IP via `PerfCatAdbMdns`.
+ * - Pops inline RemoteInput "Enter pairing code" notification.
+ * - Connects across `127.0.0.1`, resolved Wi-Fi IP, and `::1` so bind-address differences never cause `ECONNREFUSED`.
+ * - Keeps mDNS alive until pairing connects so if Android rotates the ephemeral pairing port while pulling down
+ *   the notification shade, it automatically retries the latest discovered port.
  */
 @RequiresApi(Build.VERSION_CODES.R)
 class PerfCatAdbPairingService : Service() {
@@ -42,7 +43,7 @@ class PerfCatAdbPairingService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var adbMdns: PerfCatAdbMdns? = null
     @Volatile private var searching = false
-    @Volatile private var currentPort = -1
+    @Volatile private var currentEndpoint: ResolvedAdbEndpoint? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -66,8 +67,9 @@ class PerfCatAdbPairingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                val initNotif = if (searching && currentPort in 1..65535) {
-                    buildInputNotification(currentPort)
+                val cur = currentEndpoint
+                val initNotif = if (searching && cur != null && cur.port in 1..65535) {
+                    buildInputNotification(cur)
                 } else {
                     buildSearchingNotification()
                 }
@@ -77,10 +79,12 @@ class PerfCatAdbPairingService : Service() {
             ACTION_REPLY -> {
                 val code = RemoteInput.getResultsFromIntent(intent)
                     ?.getCharSequence(REMOTE_INPUT_KEY)?.toString()?.trim().orEmpty()
-                val port = intent.getIntExtra(EXTRA_PORT, currentPort)
+                val cur = currentEndpoint
+                val port = intent.getIntExtra(EXTRA_PORT, cur?.port ?: -1)
+                val host = intent.getStringExtra(EXTRA_HOST) ?: cur?.host ?: "127.0.0.1"
                 if (port in 1..65535 && code.isNotEmpty()) {
                     enterForeground(buildWorkingNotification("Pairing..."))
-                    performPairing(code, port)
+                    performPairing(code, host, port)
                 } else {
                     enterForeground(buildSearchingNotification())
                     restartSearch()
@@ -95,7 +99,8 @@ class PerfCatAdbPairingService : Service() {
                         postResultNotification(
                             title = if (ok) "PerfCat Wireless ADB Running" else "Wireless ADB Start Failed",
                             text = msg,
-                            showStartAction = !ok
+                            showStartAction = !ok,
+                            showRetryAction = false
                         )
                         stopSelf()
                     }
@@ -136,19 +141,19 @@ class PerfCatAdbPairingService : Service() {
     private fun restartSearch() {
         stopSearch()
         searching = true
-        currentPort = -1
+        currentEndpoint = null
         _isSearching.value = true
         _discoveredPairingPort.value = -1
 
-        adbMdns = PerfCatAdbMdns(this, PerfCatAdbMdns.TLS_PAIRING) { port ->
-            Log.i(TAG, "Pairing service port update: $port")
-            currentPort = port
-            _discoveredPairingPort.value = port
+        adbMdns = PerfCatAdbMdns(this, PerfCatAdbMdns.TLS_PAIRING) { ep ->
+            Log.i(TAG, "Pairing service endpoint update: $ep")
+            currentEndpoint = ep
+            _discoveredPairingPort.value = ep?.port ?: -1
             mainHandler.post {
                 if (!searching) return@post
                 val nm = getSystemService(NotificationManager::class.java)
-                if (port in 1..65535) {
-                    nm.notify(NOTIFICATION_ID, buildInputNotification(port))
+                if (ep != null && ep.port in 1..65535) {
+                    nm.notify(NOTIFICATION_ID, buildInputNotification(ep))
                 } else {
                     nm.notify(NOTIFICATION_ID, buildSearchingNotification())
                 }
@@ -158,15 +163,14 @@ class PerfCatAdbPairingService : Service() {
 
     private fun stopSearch() {
         searching = false
-        currentPort = -1
+        currentEndpoint = null
         _isSearching.value = false
         _discoveredPairingPort.value = -1
         adbMdns?.stop()
         adbMdns = null
     }
 
-    private fun performPairing(code: String, port: Int) {
-        stopSearch()
+    private fun performPairing(code: String, initialHost: String, initialPort: Int) {
         scope.launch {
             val key = try {
                 PerfCatAdbKey(this@PerfCatAdbPairingService, "perfcat")
@@ -174,11 +178,25 @@ class PerfCatAdbPairingService : Service() {
                 handlePairResult(false, PerfCatAdbKeyException(e))
                 return@launch
             }
-            runCatching {
-                PerfCatAdbPairingClient("127.0.0.1", port, code, key).use { it.start() }
-            }.onSuccess { ok ->
+
+            val fallbacks = listOf(initialHost, AdbBridge.getLocalWifiIp(), "127.0.0.1", "::1")
+            var attemptRes = runCatching {
+                PerfCatAdbPairingClient("127.0.0.1", initialPort, code, key, fallbacks).use { it.start() }
+            }
+
+            // If initialPort refused connection, check if mDNS updated to a newer pairing port right as the shade opened
+            if (attemptRes.isFailure) {
+                val latest = currentEndpoint
+                if (latest != null && latest.port in 1..65535 && latest.port != initialPort) {
+                    attemptRes = runCatching {
+                        PerfCatAdbPairingClient("127.0.0.1", latest.port, code, key, listOf(latest.host) + fallbacks).use { it.start() }
+                    }
+                }
+            }
+
+            stopSearch()
+            attemptRes.onSuccess { ok ->
                 if (ok) {
-                    // Auto-start PerfCat ADB right away so user doesn't even have to switch back!
                     mainHandler.post {
                         getSystemService(NotificationManager::class.java)
                             .notify(NOTIFICATION_ID, buildWorkingNotification("Paired! Starting PerfCat ADB..."))
@@ -190,13 +208,15 @@ class PerfCatAdbPairingService : Service() {
                                 postResultNotification(
                                     title = "Pairing & Wireless ADB Ready!",
                                     text = msg,
-                                    showStartAction = false
+                                    showStartAction = false,
+                                    showRetryAction = false
                                 )
                             } else {
                                 postResultNotification(
                                     title = "Pairing successful",
                                     text = "Paired as 'perfcat'. Tap 'Start PerfCat ADB' below or open PerfCat.",
-                                    showStartAction = true
+                                    showStartAction = true,
+                                    showRetryAction = false
                                 )
                             }
                             stopSelf()
@@ -221,17 +241,22 @@ class PerfCatAdbPairingService : Service() {
             } else {
                 when (error) {
                     is PerfCatInvalidPairingCodeException -> "Pairing code is wrong. Re-open 'Pair device with pairing code' and try again."
-                    is ConnectException -> "Cannot connect to pairing port. Keep the code dialog open while submitting."
+                    is SocketException -> "Pairing dialog closed or port refused connection. Keep 'Pair device with pairing code' open (or use Split-Screen) and tap Retry."
                     is PerfCatAdbKeyException -> "KeyStore error: ${error.cause?.message}"
                     else -> error?.message ?: "Pairing failed"
                 }
             }
-            postResultNotification(title, text, showStartAction = success)
+            postResultNotification(title, text, showStartAction = success, showRetryAction = !success)
             stopSelf()
         }
     }
 
-    private fun postResultNotification(title: String, text: String, showStartAction: Boolean) {
+    private fun postResultNotification(
+        title: String,
+        text: String,
+        showStartAction: Boolean,
+        showRetryAction: Boolean
+    ) {
         val builder = Notification.Builder(this, NOTIFICATION_CHANNEL)
             .setSmallIcon(R.drawable.ic_bypass_tile)
             .setContentTitle(title)
@@ -246,6 +271,15 @@ class PerfCatAdbPairingService : Service() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
             builder.addAction(Notification.Action.Builder(null, "Start PerfCat ADB", startPi).build())
+        }
+        if (showRetryAction) {
+            val retryPi = PendingIntent.getForegroundService(
+                this,
+                REQ_RETRY,
+                Intent(this, PerfCatAdbPairingService::class.java).setAction(ACTION_START),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            builder.addAction(Notification.Action.Builder(null, "Retry", retryPi).build())
         }
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, builder.build())
     }
@@ -264,13 +298,14 @@ class PerfCatAdbPairingService : Service() {
             .build()
     }
 
-    private fun buildInputNotification(port: Int): Notification {
+    private fun buildInputNotification(ep: ResolvedAdbEndpoint): Notification {
         val remoteInput = RemoteInput.Builder(REMOTE_INPUT_KEY)
             .setLabel("Pairing code")
             .build()
         val replyIntent = Intent(this, PerfCatAdbPairingService::class.java)
             .setAction(ACTION_REPLY)
-            .putExtra(EXTRA_PORT, port)
+            .putExtra(EXTRA_PORT, ep.port)
+            .putExtra(EXTRA_HOST, ep.host)
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         } else {
@@ -307,6 +342,7 @@ class PerfCatAdbPairingService : Service() {
         private const val REQ_REPLY = 1091
         private const val REQ_STOP = 1092
         private const val REQ_START_DAEMON = 1093
+        private const val REQ_RETRY = 1094
 
         private const val ACTION_START = "com.perfcat.app.ADB_PAIR_START"
         private const val ACTION_STOP = "com.perfcat.app.ADB_PAIR_STOP"
@@ -314,6 +350,7 @@ class PerfCatAdbPairingService : Service() {
         private const val ACTION_START_DAEMON = "com.perfcat.app.ADB_PAIR_START_DAEMON"
         private const val REMOTE_INPUT_KEY = "perfcat_pairing_code"
         private const val EXTRA_PORT = "perfcat_pairing_port"
+        private const val EXTRA_HOST = "perfcat_pairing_host"
 
         private val _isSearching = MutableStateFlow(false)
         val isSearching: StateFlow<Boolean> = _isSearching.asStateFlow()

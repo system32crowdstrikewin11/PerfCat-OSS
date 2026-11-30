@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 import java.net.ConnectException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLProtocolException
 
 data class WirelessStartState(
@@ -68,10 +68,10 @@ object PerfCatWirelessStarter {
             if (targetPort !in 1..65535 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 sb.appendLine("[PerfCat] Searching mDNS for _adb-tls-connect._tcp...")
                 emit(running = true)
-                val found = AtomicInteger(-1)
+                val found = AtomicReference<ResolvedAdbEndpoint?>(null)
                 val latch = CountDownLatch(1)
-                val mdns = PerfCatAdbMdns(appCtx, PerfCatAdbMdns.TLS_CONNECT) { port ->
-                    if (port in 1..65535 && found.compareAndSet(-1, port)) {
+                val mdns = PerfCatAdbMdns(appCtx, PerfCatAdbMdns.TLS_CONNECT) { ep ->
+                    if (ep != null && ep.port in 1..65535 && found.compareAndSet(null, ep)) {
                         latch.countDown()
                     }
                 }
@@ -80,7 +80,7 @@ object PerfCatWirelessStarter {
                     latch.await(7, TimeUnit.SECONDS)
                 } catch (_: InterruptedException) {}
                 mdns.stop()
-                targetPort = found.get()
+                targetPort = found.get()?.port ?: -1
             }
 
             if (targetPort !in 1..65535) {
@@ -114,7 +114,7 @@ object PerfCatWirelessStarter {
             }
 
             try {
-                PerfCatAdbClient("127.0.0.1", targetPort, key).use { client ->
+                PerfCatAdbClient("127.0.0.1", targetPort, key, listOf(AdbBridge.getLocalWifiIp())).use { client ->
                     client.connect()
                     sb.appendLine("[PerfCat] TLS 1.3 handshake OK! Running start script...")
                     emit(running = true, port = targetPort)

@@ -33,8 +33,8 @@ android {
         applicationId = "com.perfcat.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 26
-        versionName = "6.7.2"
+        versionCode = 27
+        versionName = "6.7.3"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
