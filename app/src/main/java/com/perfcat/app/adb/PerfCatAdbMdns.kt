@@ -14,6 +14,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
@@ -258,10 +259,11 @@ class PerfCatAdbMdns(
         val bestAddr = matchedAddrs.firstOrNull { it is Inet4Address } ?: matchedAddrs.firstOrNull()
         val resolvedHost = bestAddr?.hostAddress?.substringBefore('%').orEmpty()
 
-        val listeningLocally = isLocalPortInUse(port, resolvedHost)
-        if (listeningLocally && (bestAddr != null || isLoopbackPortBound(port))) {
+        if (bestAddr == null && !isLoopbackPortBound(port)) return
+        val reachableHost = findReachableHost(port, resolvedHost)
+        if (reachableHost != null) {
             activeServiceName = info.serviceName
-            val ep = ResolvedAdbEndpoint(host = resolvedHost.ifBlank { "127.0.0.1" }, port = port)
+            val ep = ResolvedAdbEndpoint(host = reachableHost, port = port)
             if (ep != lastReported) {
                 lastReported = ep
                 onEndpointChanged(ep)
@@ -300,10 +302,21 @@ class PerfCatAdbMdns(
     private fun isLoopbackPortBound(port: Int): Boolean =
         tryBindFails("127.0.0.1", port) || tryBindFails("::1", port)
 
-    private fun isLocalPortInUse(port: Int, resolvedHost: String): Boolean {
-        if (isLoopbackPortBound(port)) return true
-        if (resolvedHost.isNotBlank() && tryBindFails(resolvedHost, port)) return true
-        return false
+    private fun findReachableHost(port: Int, resolvedHost: String): String? {
+        val hosts = LinkedHashSet<String>().apply {
+            add("127.0.0.1")
+            if (resolvedHost.isNotBlank()) add(resolvedHost)
+            add("::1")
+        }
+        for (h in hosts) {
+            try {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress(h, port), 350)
+                    return h
+                }
+            } catch (_: Throwable) {}
+        }
+        return null
     }
 
     private fun tryBindFails(host: String, port: Int): Boolean = try {

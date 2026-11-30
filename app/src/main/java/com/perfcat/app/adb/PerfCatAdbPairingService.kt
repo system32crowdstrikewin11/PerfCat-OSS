@@ -44,6 +44,7 @@ class PerfCatAdbPairingService : Service() {
     private var adbMdns: PerfCatAdbMdns? = null
     @Volatile private var searching = false
     @Volatile private var currentEndpoint: ResolvedAdbEndpoint? = null
+    @Volatile private var lastFailedTarget: String = ""
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -179,6 +180,7 @@ class PerfCatAdbPairingService : Service() {
                 return@launch
             }
 
+            lastFailedTarget = "$initialHost:$initialPort"
             val fallbacks = listOf(initialHost, AdbBridge.getLocalWifiIp(), "127.0.0.1", "::1")
             var attemptRes = runCatching {
                 PerfCatAdbPairingClient("127.0.0.1", initialPort, code, key, fallbacks).use { it.start() }
@@ -241,7 +243,7 @@ class PerfCatAdbPairingService : Service() {
             } else {
                 when (error) {
                     is PerfCatInvalidPairingCodeException -> "Pairing code is wrong. Re-open 'Pair device with pairing code' and try again."
-                    is SocketException -> "Pairing dialog closed or port refused connection. Keep 'Pair device with pairing code' open (or use Split-Screen) and tap Retry."
+                    is SocketException -> "Port $lastFailedTarget closed when shade opened. Open Settings in a Floating Window / Split-Screen (or keep pairing dialog open) and tap Retry."
                     is PerfCatAdbKeyException -> "KeyStore error: ${error.cause?.message}"
                     else -> error?.message ?: "Pairing failed"
                 }
