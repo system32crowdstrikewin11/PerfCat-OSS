@@ -82,6 +82,8 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
+private const val PERFCAT_WEB_ANALYZER_URL = "https://system32crowdstrikewin11.github.io/PerfCat-releases/"
+
 private data class MemStorageSnapshot(
     val zram: MtkHardware.ZramInfo = MtkHardware.ZramInfo(0L, 60, "lz4", emptyList()),
     val ddr: SubsystemClockInfo = SubsystemClockInfo("LPDDR5X DVFS", "", false, 0, 0, 0, emptyList(), 1_000_000.0),
@@ -266,6 +268,7 @@ private fun DevfreqSection(
 
 @Composable
 fun SessionsScreen(onBack: () -> Unit, onOpenMonitors: () -> Unit, onOpenDetail: (String) -> Unit) {
+    val context = LocalContext.current
     val recorder = PerfCatApp.instance.recorder
     val isRecording by recorder.isRecording.collectAsState()
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -281,8 +284,13 @@ fun SessionsScreen(onBack: () -> Unit, onOpenMonitors: () -> Unit, onOpenDetail:
             title = "FrameRate Stats",
             onBack = onBack,
             trailing = {
-                PillButton(text = if (isRecording) "Stop Rec" else "Overlays", active = isRecording, accentColor = Color(0xFFEF4444)) {
-                    if (isRecording) { recorder.stopRecording(); reloadKey++ } else onOpenMonitors()
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PillButton(text = "Web") {
+                        openExternalUrl(context, PERFCAT_WEB_ANALYZER_URL)
+                    }
+                    PillButton(text = if (isRecording) "Stop Rec" else "Overlays", active = isRecording, accentColor = Color(0xFFEF4444)) {
+                        if (isRecording) { recorder.stopRecording(); reloadKey++ } else onOpenMonitors()
+                    }
                 }
             }
         )
@@ -400,7 +408,8 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
             "Quick FPS Summary (Image)",
             "Summary Data (CSV)",
             "Full Detailed Data (CSV)",
-            "Full Detailed Data (JSON)"
+            "Full Detailed Data (JSON)",
+            "Open Web CSV Analyzer"
         )
         MiuixChoiceDialog(
             title = "Export Performance Data",
@@ -408,6 +417,10 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
             onDismiss = { showExportDialog = false }
         ) { idx ->
             showExportDialog = false
+            if (idx == 5) {
+                openExternalUrl(context, PERFCAT_WEB_ANALYZER_URL)
+                return@MiuixChoiceDialog
+            }
             scope.launch(Dispatchers.IO) {
                 val result = runCatching {
                     val images = ReportImageExporter(context)
@@ -1269,7 +1282,13 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v6.7.8", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.0.0", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow(
+                        title = "Web CSV Analyzer",
+                        value = "Open",
+                        summary = "Analyze & compare CSV/JSON charts in browser",
+                        onClick = { openExternalUrl(context, PERFCAT_WEB_ANALYZER_URL) }
+                    )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 SmallTitle(text = "Credits")

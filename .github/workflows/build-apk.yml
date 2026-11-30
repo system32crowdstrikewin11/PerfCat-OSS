@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION_NAME: '6.7.67'
+  VERSION_NAME: '7.0.0'
 
 jobs:
   build:
@@ -195,6 +195,7 @@ jobs:
           tag_name: latest
           name: PerfCat latest build
           prerelease: true
+          make_latest: false
           generate_release_notes: false
           fail_on_unmatched_files: true
           files: dist/*
@@ -213,6 +214,7 @@ jobs:
 
             Credits: FPS monitoring backend — https://github.com/rdevz-ph/FPS-Meter-Android
             MediaTek / Duchamp tooling — https://github.com/Chandan977808/Duchamp-Essential
+            Interactive PTY terminal (Apache 2.0) — https://github.com/termux/termux-app
 
   release:
     name: Publish versioned release
@@ -231,6 +233,7 @@ jobs:
         with:
           name: PerfCat ${{ github.ref_name }}
           tag_name: ${{ github.ref_name }}
+          make_latest: true
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: dist/*
@@ -244,9 +247,11 @@ jobs:
             - `PerfCat-*-release.apk` — signed release build (install over older builds signed with the same key).
             - `PerfCat-*-debug.apk` — debug build, installable as-is, but signed with the debug key.
             - `SHA256SUMS.txt` — checksums for all attached APKs.
+            - **Web CSV Analyzer:** https://system32crowdstrikewin11.github.io/PerfCat-releases/
 
             Duchamp-only features (bypass charging, thermal `sconfig` unlock, FCC tiers,
             Guardian Daemon) stay locked unless the device is a Duchamp running Root mode.
 
             Credits: FPS monitoring backend — https://github.com/rdevz-ph/FPS-Meter-Android
             MediaTek / Duchamp tooling — https://github.com/Chandan977808/Duchamp-Essential
+            Interactive PTY terminal (Apache 2.0) — https://github.com/termux/termux-app

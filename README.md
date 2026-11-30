@@ -12,6 +12,9 @@
   </a>
   <img src="https://img.shields.io/badge/Android-7.0%20--%2016%20(API%2024--36)-3ddc84?logo=android&logoColor=white" alt="Android 7.0 - 16">
   <img src="https://img.shields.io/badge/ABI-arm64--v8a-6366f1" alt="ARM64">
+  <a href="https://system32crowdstrikewin11.github.io/PerfCat-releases/">
+    <img src="https://img.shields.io/badge/Web%20Analyzer-CSV%20%2F%20JSON-38bdf8?logo=githubpages&logoColor=white" alt="Web CSV Analyzer">
+  </a>
 </p>
 
 <img src="icon.svg" alt="PerfCat icon" width="112" align="left" hspace="16" vspace="4">
@@ -24,6 +27,7 @@
 
 <p align="center">
   <a href="https://github.com/system32crowdstrikewin11/PerfCat-releases/releases"><b>Download Latest APK</b></a> ·
+  <a href="https://system32crowdstrikewin11.github.io/PerfCat-releases/"><b>Web CSV Analyzer</b></a> ·
   <a href="#compatibility--privilege-matrix"><b>Compatibility Matrix</b></a> ·
   <a href="#included-features"><b>Features</b></a> ·
   <a href="#building-from-source"><b>Build Guide</b></a> ·
@@ -71,6 +75,8 @@
   - **Classical Monitor**, **Mini Monitor**, **Temperature Monitor** (`BAT/CPU/GPU/DDR/SOC`), and **FPS Recorder Pill** *(Basic / Shizuku / Root)*.
   - **Process Monitor** and **Thread Monitor** *(Shizuku / Root)*.
 - **Synchronized 1 Hz FPS & Telemetry Recorder** — Runs FPS and telemetry on a synchronized **1.0 s (1 Hz)** cycle (**500 ms / 2 Hz** in Precision Mode). Shizuku/Root uses a 3-engine pipeline (`SurfaceFlinger --latency` → filtered `--timestats` → `dumpsys gfxinfo framestats`) with 3.2 s low-FPS retention (`0.4–5 FPS` without flashing `0`) and strict VSync tolerances (`≤ 61 FPS` on 60 FPS games, `≤ 121 FPS` at 120 Hz). Saves `.json` sessions with `.csv` export, notes, KPI grid, and 8 Canvas charts.
+- **Companion Web CSV Analyzer** — Open [**PerfCat Web Analyzer**](https://system32crowdstrikewin11.github.io/PerfCat-releases/) to drag-and-drop PerfCat `*_detailed.csv`, `*_summary.csv`, or `.json` exports directly in your browser (100% client-side, no uploads) with synchronized 8-chart scrubbing, side-by-side session comparison, and 1080p PNG export.
+- **Interactive PTY Terminal & On-Device Wireless ADB** — Isolated Termux-grade PTY shell (`libperfcat_pty.so`) with multi-tab Root/Basic/Shizuku/ADB sessions and Extra Keys bar, plus built-in Android 11+ Wireless Debugging pairing (`SPAKE2 + TLS 1.3`) that runs without Shizuku or a PC.
 - **CPU & GPU Tuner** *(Root only)* — Runtime-discovered cluster frequency bounds/locks & governors, GPU frequency bounds/locks, DDR & UFS speed controllers, cpuset editor, and core hotplug. On Duchamp/MT6897, adds Xiaomi `thermal_message/sconfig=6` override & OEM reset plus 4 GPU profiles (`Stock Balanced`, `Gaming Dynamic`, `Battery Saver`, `Extreme Beast`).
 - **Duchamp Bypass Charging Toolbox** *(Duchamp + Root only)* — Original PerfCat bypass engine (`constant_charge_current=0`, saved normal restore, `su -mm` tmpfs `"Not charging"` spoof, optional `current_now` cable-draw spoof with real `bms/current_now` readback, 5-sample average & peak USB draw, auto-restore on unplug, threshold automation, Background Guardian Daemon, Quick Settings Tile), plus `input_suspend` Charge Limit (`80/85/90/95%`) and `25–67W` FCC tiers.
 - **Memory, Storage & System Utilities** — ZRAM resize/algorithm/`vm.swappiness`, page cache drop/compact, DDR/UFS devfreq & UFS I/O scheduler *(Root)*; Process Manager, Global Refresh Rate (`Auto / 60 / 90 / 120 Hz`), App Freezer, and Hardware/Sysfs Node Probe *(Shizuku & Root; Basic Mode probes readable nodes)*.
@@ -148,6 +154,7 @@ For local release signing, create a git-ignored `keystore.properties` in the rep
 
 - **FPS monitoring backend** — [rdevz-ph/FPS-Meter-Android](https://github.com/rdevz-ph/FPS-Meter-Android) *(SurfaceFlinger `--latency` / `--timestats` capture, Graphics API detection, and Choreographer/thermal fallback approaches)*.
 - **MediaTek / Duchamp tooling** — [Chandan977808/Duchamp-Essential](https://github.com/Chandan977808/Duchamp-Essential) *(MT6897 GPU profiles, GED/Mali power policies, thermal `sconfig` unlock, cpuset handling, and sysfs node map)*.
+- **Interactive PTY terminal** — [termux/termux-app](https://github.com/termux/termux-app) *(`terminal-emulator` & `terminal-view`, Apache 2.0, relocated and isolated under `com.perfcat.term.*`)*.
 - **Bypass charging** — Original work by the PerfCat authors (`BypassController`, Quick Settings tile, Guardian Daemon, tmpfs spoofing, and cable-draw accounting).
 
 If you redistribute PerfCat or a derivative, please keep these credits and respect the upstream licenses.
