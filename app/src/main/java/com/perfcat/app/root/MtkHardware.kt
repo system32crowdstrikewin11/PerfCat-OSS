@@ -133,6 +133,9 @@ object MtkHardware {
         basicProbed = false
         lastCpuInfoMs = 0L
         lastThermSvcMs = 0L
+        cachedAdvMaxCpuMhz = 0
+        cachedAdvMaxGpuMhz = 0
+        cachedAdvMaxDdrMhz = 0
         UniversalChargeController.resetProbe()
     }
 
@@ -1471,20 +1474,11 @@ object MtkHardware {
     @Volatile private var cachedAdvMaxGpuMhz = 0
     @Volatile private var cachedAdvMaxDdrMhz = 0
 
-    private fun normalizeFreqToMhz(raw: Long): Int {
-        if (raw <= 0L) return 0
-        return when {
-            raw >= 100_000_000L -> (raw / 1_000_000L).toInt()
-            raw >= 100_000L -> (raw / 1_000L).toInt()
-            else -> raw.toInt()
-        }
-    }
-
     /** Advertised hardware maximum CPU frequency (MHz) across all discovered CPU cores/policies. */
     fun readAdvertisedMaxCpuMhz(): Int {
         if (cachedAdvMaxCpuMhz > 0) return cachedAdvMaxCpuMhz
         var maxKhz = 0L
-        val count = detectedCpuCount.coerceIn(4, 16)
+        val count = cpuCoreCount.coerceIn(4, 16)
         for (i in 0 until count) {
             val paths = listOf(
                 "/sys/devices/system/cpu/cpu$i/cpufreq/cpuinfo_max_freq",
