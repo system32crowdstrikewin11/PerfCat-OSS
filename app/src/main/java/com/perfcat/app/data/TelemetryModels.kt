@@ -95,10 +95,12 @@ data class LiveTelemetry(
     val thermals: ThermalSnapshot = ThermalSnapshot(),
     val foregroundPackage: String = "",
     val fps: Float = 0f,
-    val graphicsApi: String = "", // "VK", "GL", or ""
+    val fpsPointOneLow: Float = 0f,
+    val graphicsApi: String = "", // "VK", "GL", "D3D9", or ""
     val renderResolution: String = "", // Real SurfaceFlinger buffer/viewport WxH
     val recentFrameTimesMs: List<Float> = emptyList(),
     val maxFrameTimeMs: Float = 0f,
+    val boomerModeActive: Boolean = false,
     val topProcesses: List<ProcessStat> = emptyList(),
     val topThreads: List<ThreadStat> = emptyList(),
     val bypass: BypassStatus = BypassStatus()
@@ -185,6 +187,24 @@ data class RecordedSession(
         val sorted = validFps.sorted()
         if (sorted.isEmpty()) return 0f
         val count = maxOf(1, (sorted.size * 0.05).toInt())
+        return sorted.take(count).average().toFloat()
+    }
+    /** 0.1% Low FPS calculated from worst 0.1% per-frame times (falling back to worst 0.1% FPS samples). */
+    val pointOnePercentLowFps: Float get() {
+        val allFt = samples.flatMap { it.frameTimeSpikes }.filter { it in 2f..2500f }
+        if (allFt.size >= 20) {
+            val worst = allFt.sortedDescending()
+            val cnt = maxOf(1, kotlin.math.ceil(worst.size * 0.001).toInt())
+            val avgWorstMs = worst.take(cnt).average().toFloat()
+            if (avgWorstMs > 0.5f) {
+                val ftFps = 1000f / avgWorstMs
+                val cap = if (avgFps > 0.5f) avgFps else ftFps
+                return ftFps.coerceIn(0.1f, cap)
+            }
+        }
+        val sorted = validFps.sorted()
+        if (sorted.isEmpty()) return 0f
+        val count = maxOf(1, kotlin.math.ceil(sorted.size * 0.001).toInt())
         return sorted.take(count).average().toFloat()
     }
     val smoothnessGe45Pct: Float get() {

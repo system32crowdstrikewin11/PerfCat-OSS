@@ -363,7 +363,7 @@ private fun SessionListCard(s: RecordedSession, dateFmt: SimpleDateFormat, onCli
                 val durStr = if (durSec >= 60) "${durSec / 60}m ${durSec % 60}s" else "${durSec}s"
                 Text(text = "${dateFmt.format(Date(s.startedAtMs))}  •  $durStr  •  ${s.samples.size} samples", fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(modifier = Modifier.height(5.dp))
-                Text(text = String.format("AVG %.1f FPS  ·  5%% Low %.1f  ·  MAX %.1f°C  ·  AVG %.2fW", s.avgFps, s.fivePercentLowFps, s.maxTempC, s.avgPowerW), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text = String.format("AVG %.1f  ·  5%% %.1f  ·  0.1%% %.1f  ·  %.1f°C  ·  %.1fW", s.avgFps, s.fivePercentLowFps, s.pointOnePercentLowFps, s.maxTempC, s.avgPowerW), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -543,16 +543,17 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                             Triple("MAX", String.format("%.1f", s.maxFps), "FPS"),
                             Triple("MIN", String.format("%.1f", s.minFps), "FPS"),
                             Triple("AVG", String.format("%.1f", s.avgFps), "FPS"),
-                            Triple("VARIANCE", String.format("%.1f", s.varianceFps), "FPS"),
-                            Triple("≥45FPS", String.format("%.1f%%", s.smoothnessGe45Pct), "Smoothness"),
                             Triple("5% Low", String.format("%.1f", s.fivePercentLowFps), "FPS"),
+                            Triple("0.1% Low", String.format("%.1f", s.pointOnePercentLowFps), "FPS"),
+                            Triple("≥45FPS", String.format("%.1f%%", s.smoothnessGe45Pct), "Smoothness"),
+                            Triple("VARIANCE", String.format("%.1f", s.varianceFps), "FPS"),
                             Triple("MAX", String.format("%.1f", s.maxTempC), "Temp °C"),
                             Triple("AVG", String.format("%.2f", s.avgPowerW), "Power(W)")
                         )
-                        for (r in 0..1) {
+                        for (r in 0..2) {
                             Row(modifier = Modifier.fillMaxWidth()) {
-                                for (k in 0..3) {
-                                    val (top, big, bot) = kpis[r * 4 + k]
+                                for (k in 0..2) {
+                                    val (top, big, bot) = kpis[r * 3 + k]
                                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f).padding(vertical = 6.dp)) {
                                         Text(text = top, fontSize = 10.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                                         Text(text = big, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
@@ -1119,7 +1120,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v6.3.6 Exact FPS + Helio/Universal GPU + RTSS", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
+                    MiuixValueRow("PerfCat", "v6.4.0 PC Stack HUD + Custom Overlays + 0.1% Low", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 SmallTitle(text = "Credits")

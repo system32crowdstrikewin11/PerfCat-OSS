@@ -42,13 +42,90 @@ class PrefsStore(context: Context) {
         get() = prefs.getInt("ov_afterburner_style_v2", 0)
         set(v) = prefs.edit().putInt("ov_afterburner_style_v2", v).apply()
 
+    var overlayPcHud: Boolean
+        get() = prefs.getBoolean("ov_pc_hud", false)
+        set(v) = prefs.edit().putBoolean("ov_pc_hud", v).apply()
+
+    // ---- Overlay Customization (Size, Text Scale, Background Opacity, Per-Stat Toggles) ----
+    var overlayScale: Float
+        get() = prefs.getFloat("ov_scale", 1.0f).coerceIn(0.70f, 1.60f)
+        set(v) = prefs.edit().putFloat("ov_scale", v.coerceIn(0.70f, 1.60f)).apply()
+
+    var overlayTextScale: Float
+        get() = prefs.getFloat("ov_text_scale", 1.0f).coerceIn(0.75f, 1.45f)
+        set(v) = prefs.edit().putFloat("ov_text_scale", v.coerceIn(0.75f, 1.45f)).apply()
+
+    /** Background opacity percentage: 0 = fully transparent, 100 = solid opaque */
+    var overlayBgAlphaPct: Int
+        get() = prefs.getInt("ov_bg_alpha_pct", 88).coerceIn(0, 100)
+        set(v) = prefs.edit().putInt("ov_bg_alpha_pct", v.coerceIn(0, 100)).apply()
+
+    var ovShowGpu: Boolean
+        get() = prefs.getBoolean("ov_show_gpu", true)
+        set(v) = prefs.edit().putBoolean("ov_show_gpu", v).apply()
+
+    var ovShowCpu: Boolean
+        get() = prefs.getBoolean("ov_show_cpu", true)
+        set(v) = prefs.edit().putBoolean("ov_show_cpu", v).apply()
+
+    var ovShowSoc: Boolean
+        get() = prefs.getBoolean("ov_show_soc", true)
+        set(v) = prefs.edit().putBoolean("ov_show_soc", v).apply()
+
+    var ovShowBat: Boolean
+        get() = prefs.getBoolean("ov_show_bat", true)
+        set(v) = prefs.edit().putBoolean("ov_show_bat", v).apply()
+
+    var ovShowRam: Boolean
+        get() = prefs.getBoolean("ov_show_ram", true)
+        set(v) = prefs.edit().putBoolean("ov_show_ram", v).apply()
+
+    var ovShowDdr: Boolean
+        get() = prefs.getBoolean("ov_show_ddr", true)
+        set(v) = prefs.edit().putBoolean("ov_show_ddr", v).apply()
+
+    var ovShowFps: Boolean
+        get() = prefs.getBoolean("ov_show_fps", true)
+        set(v) = prefs.edit().putBoolean("ov_show_fps", v).apply()
+
+    var ovShowLow01: Boolean
+        get() = prefs.getBoolean("ov_show_low01", true)
+        set(v) = prefs.edit().putBoolean("ov_show_low01", v).apply()
+
+    var ovShowGraph: Boolean
+        get() = prefs.getBoolean("ov_show_graph", true)
+        set(v) = prefs.edit().putBoolean("ov_show_graph", v).apply()
+
+    /** Easter egg: tap the PerfCat logo 7 times to toggle classic Boomer PC fake stats! */
+    var boomerPcMode: Boolean
+        get() = prefs.getBoolean("boomer_pc_mode", false)
+        set(v) = prefs.edit().putBoolean("boomer_pc_mode", v).apply()
+
+    fun resetOverlayCustomization() {
+        prefs.edit()
+            .putFloat("ov_scale", 1.0f)
+            .putFloat("ov_text_scale", 1.0f)
+            .putInt("ov_bg_alpha_pct", 88)
+            .putBoolean("ov_show_gpu", true)
+            .putBoolean("ov_show_cpu", true)
+            .putBoolean("ov_show_soc", true)
+            .putBoolean("ov_show_bat", true)
+            .putBoolean("ov_show_ram", true)
+            .putBoolean("ov_show_ddr", true)
+            .putBoolean("ov_show_fps", true)
+            .putBoolean("ov_show_low01", true)
+            .putBoolean("ov_show_graph", true)
+            .apply()
+    }
+
     fun anyOverlayEnabled(): Boolean =
-        overlayClassical || overlayAfterburner || overlayProcess || overlayThread || overlayMini || overlayFpsPill || overlayTemp
+        overlayClassical || overlayAfterburner || overlayPcHud || overlayProcess || overlayThread || overlayMini || overlayFpsPill || overlayTemp
 
     fun disableAllOverlays() {
         prefs.edit()
             .putBoolean("ov_classical", false)
             .putBoolean("ov_afterburner", false)
+            .putBoolean("ov_pc_hud", false)
             .putBoolean("ov_process", false)
             .putBoolean("ov_thread", false)
             .putBoolean("ov_mini", false)

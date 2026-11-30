@@ -76,6 +76,7 @@ class OverlayService : Service() {
     private var threadText: TextView? = null
 
     private var afterburnerView: AfterburnerOverlayView? = null
+    private var pcHudView: PcHudOverlayView? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -297,7 +298,7 @@ class OverlayService : Service() {
 
     private fun syncOverlays() {
         val p = app.prefs
-        app.repository.includeFps = p.overlayMini || p.overlayClassical || p.overlayAfterburner || p.overlayFpsPill
+        app.repository.includeFps = p.overlayMini || p.overlayClassical || p.overlayAfterburner || p.overlayPcHud || p.overlayFpsPill
         app.repository.includeThreads = p.overlayThread
 
         if (p.overlayMini && miniView == null) {
@@ -442,6 +443,7 @@ class OverlayService : Service() {
         if (p.overlayAfterburner && afterburnerView == null) {
             val ab = AfterburnerOverlayView(this).apply {
                 displayStyle = p.afterburnerStyle
+                applyCustomization(p)
             }
             val lp = overlayParams("afterburner", dp(12f), dp(42f))
             attachDraggable(ab, lp, "afterburner") {
@@ -460,7 +462,38 @@ class OverlayService : Service() {
             }
         } else if (!p.overlayAfterburner && afterburnerView != null) {
             safeRemove(afterburnerView); afterburnerView = null
+        safeRemove(pcHudView); pcHudView = null
         }
+
+        if (p.overlayPcHud && pcHudView == null) {
+            val pc = PcHudOverlayView(this).apply {
+                applyCustomization(p)
+            }
+            val lp = overlayParams("pc_hud", dp(12f), dp(64f))
+            attachDraggable(pc, lp, "pc_hud") {
+                val nextGraph = !app.prefs.ovShowGraph
+                app.prefs.ovShowGraph = nextGraph
+                pc.applyCustomization(app.prefs)
+                Toast.makeText(this, if (nextGraph) "PC Stack HUD: Graph ON" else "PC Stack HUD: Graph OFF", Toast.LENGTH_SHORT).show()
+            }
+            if (safeAddView(pc, lp)) {
+                pcHudView = pc
+            }
+        } else if (!p.overlayPcHud && pcHudView != null) {
+            safeRemove(pcHudView); pcHudView = null
+        }
+
+        // Apply live overlay customization (size, text scale, backdrop opacity, stat toggles) to active overlays!
+        val tScale = p.overlayTextScale * p.overlayScale
+        val bgAlpha = ((p.overlayBgAlphaPct * 255) / 100).coerceIn(0, 255)
+        afterburnerView?.applyCustomization(p)
+        pcHudView?.applyCustomization(p)
+        miniText?.let { it.textSize = (8.5f * tScale).coerceIn(6.5f, 16f); it.background?.alpha = bgAlpha }
+        tempText?.let { it.textSize = (8.0f * tScale).coerceIn(6.5f, 15f); it.background?.alpha = bgAlpha }
+        fpsPillText?.let { it.textSize = (10.5f * tScale).coerceIn(7.5f, 18f); it.background?.alpha = bgAlpha.coerceAtLeast(100) }
+        procText?.let { it.textSize = (8.5f * tScale).coerceIn(6.5f, 15f); it.background?.alpha = bgAlpha }
+        threadText?.let { it.textSize = (8.5f * tScale).coerceIn(6.5f, 15f); it.background?.alpha = bgAlpha }
+        classicalView?.background?.alpha = bgAlpha
     }
 
     private fun toggleRecordingFromPill() {
@@ -575,10 +608,11 @@ class OverlayService : Service() {
         }
 
         afterburnerView?.updateTelemetry(s)
+        pcHudView?.updateTelemetry(s)
     }
 
     private fun setAllVisibility(vis: Int) {
-        listOfNotNull(miniView, classicalView, afterburnerView, tempView, fpsPillView, procView, threadView).forEach { it.visibility = vis }
+        listOfNotNull(miniView, classicalView, afterburnerView, pcHudView, tempView, fpsPillView, procView, threadView).forEach { it.visibility = vis }
     }
 
     private fun removeAllOverlays() {

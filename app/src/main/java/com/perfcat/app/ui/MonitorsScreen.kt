@@ -24,6 +24,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,6 +51,7 @@ import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import kotlin.math.abs
 
 @Composable
 fun MonitorsScreen(onBack: () -> Unit) {
@@ -62,11 +65,32 @@ fun MonitorsScreen(onBack: () -> Unit) {
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var classical by remember { mutableStateOf(prefs.overlayClassical) }
     var afterburner by remember { mutableStateOf(prefs.overlayAfterburner) }
+    var pcHud by remember { mutableStateOf(prefs.overlayPcHud) }
     var proc by remember { mutableStateOf(prefs.overlayProcess) }
     var thread by remember { mutableStateOf(prefs.overlayThread) }
     var mini by remember { mutableStateOf(prefs.overlayMini) }
     var fpsPill by remember { mutableStateOf(prefs.overlayFpsPill) }
     var temp by remember { mutableStateOf(prefs.overlayTemp) }
+
+    // Overlay customization states
+    var ovScale by remember { mutableFloatStateOf(prefs.overlayScale) }
+    var ovTextScale by remember { mutableFloatStateOf(prefs.overlayTextScale) }
+    var ovBgAlpha by remember { mutableIntStateOf(prefs.overlayBgAlphaPct) }
+    var showGpu by remember { mutableStateOf(prefs.ovShowGpu) }
+    var showCpu by remember { mutableStateOf(prefs.ovShowCpu) }
+    var showSoc by remember { mutableStateOf(prefs.ovShowSoc) }
+    var showBat by remember { mutableStateOf(prefs.ovShowBat) }
+    var showRam by remember { mutableStateOf(prefs.ovShowRam) }
+    var showDdr by remember { mutableStateOf(prefs.ovShowDdr) }
+    var showFps by remember { mutableStateOf(prefs.ovShowFps) }
+    var showLow01 by remember { mutableStateOf(prefs.ovShowLow01) }
+    var showGraph by remember { mutableStateOf(prefs.ovShowGraph) }
+
+    fun syncLiveCustom() {
+        if (prefs.anyOverlayEnabled() && Settings.canDrawOverlays(context)) {
+            OverlayService.sync(context)
+        }
+    }
 
     fun ensureOverlayAndSync(turningOn: Boolean) {
         if (!turningOn) { OverlayService.sync(context); return }
@@ -92,12 +116,12 @@ fun MonitorsScreen(onBack: () -> Unit) {
 
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
         SubScreenHeader(
-            title = "Choose Monitor",
+            title = "Overlays & Customization",
             onBack = onBack,
             trailing = {
                 PillButton(text = "Hide All") {
                     prefs.disableAllOverlays()
-                    classical = false; afterburner = false; proc = false; thread = false; mini = false; fpsPill = false; temp = false
+                    classical = false; afterburner = false; pcHud = false; proc = false; thread = false; mini = false; fpsPill = false; temp = false
                     OverlayService.sync(context)
                 }
             }
@@ -132,21 +156,25 @@ fun MonitorsScreen(onBack: () -> Unit) {
                             Text(text = "Basic Mode Active (Choreographer FPS)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF38BDF8))
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = "MSI Afterburner OSD, Classical, Mini, Temperature & FPS Recorder Pill all work without root or Shizuku using Android Choreographer + Battery/RAM/CPU sensors. Process & Thread monitors require Shizuku or Root.",
+                                text = "MSI Afterburner OSD, PC Stack HUD, Classical, Mini, Temperature & FPS Recorder Pill all work without root or Shizuku. Process & Thread monitors require Shizuku or Root.",
                                 fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                             )
                         }
                     }
                 }
             }
+
             item(key = "monitors_list") {
-                SmallTitle(text = "Floating Hover Windows (Drag anywhere · Tap Classical to expand)")
+                SmallTitle(text = "Floating Hover Windows (Drag anywhere)")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MonitorRow(PcIcon.CHART, Color(0xFFFF7800), "MSI Afterburner OSD", "RTSS style with 0.1% Low, OpenGLES/Vulkan & graph · tap to cycle style", afterburner) { v ->
+                        afterburner = v; prefs.overlayAfterburner = v; ensureOverlayAndSync(v)
+                    }
+                    MonitorRow(PcIcon.CHIP, Color(0xFF10B981), "PC Stack HUD (Mobile)", "Vertical desktop-style panel: GPU, SoC/CPU, Power, 0.1% Low & bar graph", pcHud) { v ->
+                        pcHud = v; prefs.overlayPcHud = v; ensureOverlayAndSync(v)
+                    }
                     MonitorRow(PcIcon.OVERVIEW, Color(0xFFF59E0B), "Classical Monitor", "Compact 3-ring pill by default · tap overlay to expand full stats", classical) { v ->
                         classical = v; prefs.overlayClassical = v; ensureOverlayAndSync(v)
-                    }
-                    MonitorRow(PcIcon.CHART, Color(0xFFFF7800), "MSI Afterburner OSD", "RTSS style: GPU, CPU, SOC, BAT, RAM, DDR & OGL/VK FPS · tap to cycle graph", afterburner) { v ->
-                        afterburner = v; prefs.overlayAfterburner = v; ensureOverlayAndSync(v)
                     }
                     MonitorRow(PcIcon.PROCESS, Color(0xFF22C55E), "Process Monitor", "Top running processes sorted by live CPU usage", proc) { v ->
                         proc = v; prefs.overlayProcess = v; ensureOverlayAndSync(v)
@@ -162,6 +190,107 @@ fun MonitorsScreen(onBack: () -> Unit) {
                     }
                     MonitorRow(PcIcon.THERMO, Color(0xFFEF4444), "Temperature Monitor", "Compact sensor box: BAT, CPU, GPU, DDR & SOC °C", temp) { v ->
                         temp = v; prefs.overlayTemp = v; ensureOverlayAndSync(v)
+                    }
+                }
+            }
+
+            item(key = "custom_appearance") {
+                SmallTitle(text = "Overlay Size, Text & Transparency")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        // Overlay overall size
+                        Column {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(text = "Overlay Size", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                                Text(text = "${(ovScale * 100).toInt()}%", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.primary)
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(0.75f to "XS", 0.88f to "S", 1.0f to "M", 1.15f to "L", 1.35f to "XL").forEach { (v, lbl) ->
+                                    PillButton(text = lbl, active = abs(ovScale - v) < 0.04f, modifier = Modifier.weight(1f)) {
+                                        ovScale = v; prefs.overlayScale = v; syncLiveCustom()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Text size
+                        Column {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(text = "Text Size", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                                Text(text = "${(ovTextScale * 100).toInt()}%", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.primary)
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(0.80f to "80%", 0.90f to "90%", 1.0f to "100%", 1.15f to "115%", 1.30f to "130%").forEach { (v, lbl) ->
+                                    PillButton(text = lbl, active = abs(ovTextScale - v) < 0.04f, modifier = Modifier.weight(1f)) {
+                                        ovTextScale = v; prefs.overlayTextScale = v; syncLiveCustom()
+                                    }
+                                }
+                            }
+                        }
+
+                        // Background Opacity / Transparency
+                        Column {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(text = "Background Opacity", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+                                Text(
+                                    text = if (ovBgAlpha == 0) "Transparent (0%)" else "$ovBgAlpha%",
+                                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.primary
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+                                listOf(0 to "0%", 30 to "30%", 60 to "60%", 88 to "88%", 100 to "100%").forEach { (v, lbl) ->
+                                    PillButton(text = lbl, active = abs(ovBgAlpha - v) <= 5, modifier = Modifier.weight(1f)) {
+                                        ovBgAlpha = v; prefs.overlayBgAlphaPct = v; syncLiveCustom()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "custom_stats") {
+                SmallTitle(text = "Displayed Overlay Stats (Afterburner & PC Stack HUD)")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MiuixSwitchRow("GPU Stats", "GPU temperature, utilization % and frequency MHz", showGpu) { v ->
+                        showGpu = v; prefs.ovShowGpu = v; syncLiveCustom()
+                    }
+                    MiuixSwitchRow("CPU Stats", "CPU temperature, utilization % and top cluster clock", showCpu) { v ->
+                        showCpu = v; prefs.ovShowCpu = v; syncLiveCustom()
+                    }
+                    MiuixSwitchRow("SoC Temperature", "System-on-chip / thermal zone temperature row", showSoc) { v ->
+                        showSoc = v; prefs.ovShowSoc = v; syncLiveCustom()
+                    }
+                    MiuixSwitchRow("Battery & Power (W)", "Battery temp, percentage and live wattage draw", showBat) { v ->
+                        showBat = v; prefs.ovShowBat = v; syncLiveCustom()
+                    }
+                    MiuixSwitchRow("RAM Usage", "Used memory (MB) and RAM percentage", showRam) { v ->
+                        showRam = v; prefs.ovShowRam = v; syncLiveCustom()
+                    }
+                    MiuixSwitchRow("DDR Clock", "Live LPDDR speed MHz and DDR temperature", showDdr) { v ->
+                        showDdr = v; prefs.ovShowDdr = v; syncLiveCustom()
+                    }
+                    MiuixSwitchRow("FPS, API & Frametime", "Live FPS, OpenGLES/Vulkan badge, resolution & ms", showFps) { v ->
+                        showFps = v; prefs.ovShowFps = v; syncLiveCustom()
+                    }
+                    MiuixSwitchRow("0.1% Low FPS", "Show live 0.1% low frame rate in Afterburner & PC HUD", showLow01) { v ->
+                        showLow01 = v; prefs.ovShowLow01 = v; syncLiveCustom()
+                    }
+                    MiuixSwitchRow("Frametime Graph", "Enable live frametime line/bar graph at bottom of HUD", showGraph) { v ->
+                        showGraph = v; prefs.ovShowGraph = v; syncLiveCustom()
+                    }
+                    Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 14.dp)) {
+                        PillButton(text = "Reset Overlay Defaults", modifier = Modifier.fillMaxWidth()) {
+                            prefs.resetOverlayCustomization()
+                            ovScale = 1.0f; ovTextScale = 1.0f; ovBgAlpha = 88
+                            showGpu = true; showCpu = true; showSoc = true; showBat = true
+                            showRam = true; showDdr = true; showFps = true; showLow01 = true; showGraph = true
+                            syncLiveCustom()
+                            Toast.makeText(context, "Overlay customization reset", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             }

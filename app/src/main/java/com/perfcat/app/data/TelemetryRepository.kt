@@ -51,6 +51,116 @@ class TelemetryRepository(
 
     private val cpuTotalHistoryBuf = ArrayDeque<Int>()
     private val coreHistoriesBuf = Array(12) { ArrayDeque<Int>() }
+    private val liveFrameTimesBuf = ArrayDeque<Float>(1024)
+    private val liveFpsBuf = ArrayDeque<Float>(128)
+    private var liveLowPkg: String = ""
+    private var liveZeroStreak: Int = 0
+    @Volatile private var livePointOneLowFps: Float = 0f
+
+    private fun updateLivePointOneLow(sample: FpsTracker.FpsSample): Float {
+        if (sample.foregroundPackage.isNotBlank() && sample.foregroundPackage != liveLowPkg) {
+            liveLowPkg = sample.foregroundPackage
+            liveFrameTimesBuf.clear()
+            liveFpsBuf.clear()
+            livePointOneLowFps = 0f
+            liveZeroStreak = 0
+        }
+        if (sample.fps < 0.1f) {
+            liveZeroStreak++
+            if (liveZeroStreak >= 5) {
+                liveFrameTimesBuf.clear()
+                liveFpsBuf.clear()
+                livePointOneLowFps = 0f
+            }
+            return livePointOneLowFps
+        }
+        liveZeroStreak = 0
+        liveFpsBuf.addLast(sample.fps)
+        while (liveFpsBuf.size > 120) liveFpsBuf.removeFirst()
+
+        if (sample.frameTimesMs.isNotEmpty()) {
+            for (ft in sample.frameTimesMs) {
+                if (ft in 2f..2500f) {
+                    liveFrameTimesBuf.addLast(ft)
+                    while (liveFrameTimesBuf.size > 1000) liveFrameTimesBuf.removeFirst()
+                }
+            }
+        } else if (sample.maxFrameTimeMs in 2f..2500f) {
+            liveFrameTimesBuf.addLast(sample.maxFrameTimeMs)
+            while (liveFrameTimesBuf.size > 1000) liveFrameTimesBuf.removeFirst()
+        }
+
+        val low = if (liveFrameTimesBuf.size >= 16) {
+            val worst = liveFrameTimesBuf.sortedDescending()
+            val cnt = maxOf(1, kotlin.math.ceil(worst.size * 0.001).toInt())
+            val avgWorstMs = worst.take(cnt).average().toFloat()
+            val cap = maxOf(sample.fps, liveFpsBuf.average().toFloat())
+            if (avgWorstMs > 0.5f) (1000f / avgWorstMs).coerceIn(0.1f, cap) else 0f
+        } else if (liveFpsBuf.isNotEmpty()) {
+            val sorted = liveFpsBuf.sorted()
+            val cnt = maxOf(1, kotlin.math.ceil(sorted.size * 0.001).toInt())
+            sorted.take(cnt).average().toFloat()
+        } else 0f
+
+        livePointOneLowFps = low
+        return low
+    }
+
+    /**
+     * Boomer PC Mode Easter Egg (toggled by tapping the PerfCat logo 7 times):
+     * Transforms displayed telemetry into a nostalgic Pentium 4 Prescott + GeForce 8800 GT rig
+     * while reacting dynamically to your phone's real CPU/GPU load and frame rate!
+     */
+    private fun applyBoomerPcOverlay(s: LiveTelemetry): LiveTelemetry {
+        if (!prefs.boomerPcMode) return s
+        val tick = (System.currentTimeMillis() / 1000L).toInt()
+        val jitter = ((tick * 37) % 11) - 5 // -5..+5 deterministic wobble
+        val loadBase = s.cpuTotalPercent.coerceIn(8, 99)
+        val gpuLoadBase = if (s.gpuLoadPercent > 0) s.gpuLoadPercent else (loadBase * 7 / 10).coerceIn(12, 98)
+
+        val boomerCores = listOf(
+            CoreSnapshot(0, true, (3066 + loadBase * 3 + jitter * 4).coerceIn(2800, 3400), 2800, 3400, loadBase),
+            CoreSnapshot(1, true, (3066 + loadBase * 3 - jitter * 3).coerceIn(2800, 3400), 2800, 3400, (loadBase + jitter * 2).coerceIn(4, 100))
+        )
+        val boomerGpuMhz = (550 + gpuLoadBase * 2 + jitter).coerceIn(500, 740)
+        val boomerCpuTemp = (64.0f + loadBase * 0.24f + jitter * 0.2f).coerceIn(58f, 94f)
+        val boomerGpuTemp = (70.0f + gpuLoadBase * 0.22f + jitter * 0.2f).coerceIn(65f, 96f)
+        val boomerPowerW = (118.0f + (loadBase * 0.65f) + (gpuLoadBase * 0.95f) + jitter * 0.4f).coerceIn(95f, 295f)
+        val boomerRamUsed = (1840L + (loadBase * 18L) + (jitter * 12L)).coerceIn(1400L, 3890L)
+        val boomerRamTotal = 4096L
+        val boomerRamPct = ((boomerRamUsed * 100L) / boomerRamTotal).toInt().coerceIn(20, 96)
+
+        return s.copy(
+            socName = "Intel Pentium 4 HT (Prescott)",
+            gpuVendor = "nvidia_nv50",
+            gpuRenderer = "NVIDIA GeForce 8800 GT 512MB",
+            gpuGlVersion = "DirectX 9.0c (SM 3.0)",
+            gpuDriverInfo = "ForceWare 169.21 WHQL",
+            gpuFreqMhz = boomerGpuMhz,
+            gpuMinFreqMhz = 500,
+            gpuMaxFreqMhz = 740,
+            gpuLoadPercent = gpuLoadBase,
+            gpuGovernor = "3D Performance",
+            cpuTotalPercent = loadBase,
+            cores = boomerCores,
+            ramTotalMb = boomerRamTotal,
+            ramUsedMb = boomerRamUsed,
+            ramPercent = boomerRamPct,
+            ddrFreqMhz = 800,
+            ufsFreqMhz = 133,
+            powerWatts = boomerPowerW,
+            thermals = ThermalSnapshot(
+                batteryC = (42.0f + loadBase * 0.08f).coerceIn(38f, 54f),
+                cpuC = boomerCpuTemp,
+                gpuC = boomerGpuTemp,
+                ddrC = (49.0f + gpuLoadBase * 0.07f).coerceIn(45f, 62f),
+                socC = (boomerCpuTemp - 4.5f).coerceIn(52f, 88f)
+            ),
+            graphicsApi = "D3D9",
+            renderResolution = "1024×768",
+            boomerModeActive = true
+        )
+    }
 
     private fun readLiveDisplayRefreshRateHz(): Float {
         return try {
@@ -136,16 +246,20 @@ class TelemetryRepository(
 
     private fun publishFpsImmediately(sample: FpsTracker.FpsSample) {
         latestFpsSample = sample
+        val low01 = updateLivePointOneLow(sample)
         val cur = _telemetry.value
-        _telemetry.value = cur.copy(
+        val next = cur.copy(
             timestampMs = System.currentTimeMillis(),
             foregroundPackage = sample.foregroundPackage,
             fps = sample.fps,
-            graphicsApi = sample.graphicsApi,
-            renderResolution = sample.renderResolution,
+            fpsPointOneLow = low01,
+            graphicsApi = if (prefs.boomerPcMode) "D3D9" else sample.graphicsApi,
+            renderResolution = if (prefs.boomerPcMode) "1024×768" else sample.renderResolution,
             recentFrameTimesMs = sample.frameTimesMs,
-            maxFrameTimeMs = sample.maxFrameTimeMs
+            maxFrameTimeMs = sample.maxFrameTimeMs,
+            boomerModeActive = prefs.boomerPcMode
         )
+        _telemetry.value = next
     }
 
     private fun startPolling() {
@@ -192,7 +306,7 @@ class TelemetryRepository(
             var wasChoreoTracking = false
             while (isActive) {
                 val needFps = includeFps || recorder.isRecording.value ||
-                    prefs.overlayClassical || prefs.overlayAfterburner || prefs.overlayMini || prefs.overlayFpsPill
+                    prefs.overlayClassical || prefs.overlayAfterburner || prefs.overlayPcHud || prefs.overlayMini || prefs.overlayFpsPill
                 val mode = RootShell.activeMode()
 
                 if (needFps && mode != PrivilegeMode.BASIC) {
@@ -368,6 +482,7 @@ class TelemetryRepository(
                 thermals = thermals,
                 foregroundPackage = fpsSample.foregroundPackage,
                 fps = fpsSample.fps,
+                fpsPointOneLow = livePointOneLowFps,
                 graphicsApi = fpsSample.graphicsApi,
                 renderResolution = fpsSample.renderResolution,
                 recentFrameTimesMs = fpsSample.frameTimesMs,
@@ -376,7 +491,8 @@ class TelemetryRepository(
                 topThreads = latestThreads,
                 bypass = bypass
             )
-            _telemetry.value = snap
+            val displaySnap = applyBoomerPcOverlay(snap)
+            _telemetry.value = displaySnap
             if (recorder.isRecording.value) recorder.recordSample(snap)
         } catch (_: Exception) {}
     }

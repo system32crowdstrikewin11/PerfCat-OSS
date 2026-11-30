@@ -272,7 +272,7 @@ class SessionRecorder(private val context: Context) {
         val endBat = s.samples.lastOrNull()?.batteryPct ?: 0
 
         val sb = StringBuilder()
-        sb.appendLine("app_name,package_name,started_at,duration_sec,sample_count,platform,model,sdk_int,graphics_api,render_resolution,avg_fps,max_fps,min_fps,fps_variance,smoothness_ge45_pct,low_5pct_fps,max_frametime_ms,avg_cpu_pct,avg_cpu_temp_c,max_cpu_temp_c,avg_bat_temp_c,max_bat_temp_c,avg_gpu_mhz,max_gpu_mhz,avg_gpu_pct,avg_ddr_mhz,max_ddr_mhz,avg_power_w,max_power_w,battery_start_pct,battery_end_pct,note")
+        sb.appendLine("app_name,package_name,started_at,duration_sec,sample_count,platform,model,sdk_int,graphics_api,render_resolution,avg_fps,max_fps,min_fps,fps_variance,smoothness_ge45_pct,low_5pct_fps,low_0_1pct_fps,max_frametime_ms,avg_cpu_pct,avg_cpu_temp_c,max_cpu_temp_c,avg_bat_temp_c,max_bat_temp_c,avg_gpu_mhz,max_gpu_mhz,avg_gpu_pct,avg_ddr_mhz,max_ddr_mhz,avg_power_w,max_power_w,battery_start_pct,battery_end_pct,note")
         sb.appendLine(
             listOf(
                 csvEscape(s.appLabel), csvEscape(s.packageName), csvEscape(dateIso),
@@ -281,7 +281,7 @@ class SessionRecorder(private val context: Context) {
                 csvEscape(s.graphicsApi.ifBlank { "Unknown" }), csvEscape(s.renderResolution.ifBlank { "Unknown" }),
                 String.format(Locale.US, "%.2f", s.avgFps), String.format(Locale.US, "%.2f", s.maxFps),
                 String.format(Locale.US, "%.2f", s.minFps), String.format(Locale.US, "%.2f", s.varianceFps),
-                String.format(Locale.US, "%.1f", s.smoothnessGe45Pct), String.format(Locale.US, "%.2f", s.fivePercentLowFps),
+                String.format(Locale.US, "%.1f", s.smoothnessGe45Pct), String.format(Locale.US, "%.2f", s.fivePercentLowFps), String.format(Locale.US, "%.2f", s.pointOnePercentLowFps),
                 String.format(Locale.US, "%.2f", maxFtMs), String.format(Locale.US, "%.1f", avgCpuPct),
                 String.format(Locale.US, "%.1f", avgCpuTemp), String.format(Locale.US, "%.1f", maxCpuTemp),
                 String.format(Locale.US, "%.1f", avgBatTemp), String.format(Locale.US, "%.1f", s.maxTempC),
@@ -300,7 +300,7 @@ class SessionRecorder(private val context: Context) {
         val safePkg = s.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val out = File(dir, "PerfCat_${safePkg}_${stamp}_detailed.csv")
         val sb = StringBuilder()
-        sb.appendLine("# app=${s.appLabel}, package=${s.packageName}, platform=${s.platform}, model=${s.model}, api=${s.graphicsApi.ifBlank { "Unknown" }}, render_res=${s.renderResolution.ifBlank { "Unknown" }}, avg_fps=${String.format(Locale.US, "%.2f", s.avgFps)}, low_5pct=${String.format(Locale.US, "%.2f", s.fivePercentLowFps)}, max_temp_c=${String.format(Locale.US, "%.1f", s.maxTempC)}, avg_power_w=${String.format(Locale.US, "%.2f", s.avgPowerW)}")
+        sb.appendLine("# app=${s.appLabel}, package=${s.packageName}, platform=${s.platform}, model=${s.model}, api=${s.graphicsApi.ifBlank { "Unknown" }}, render_res=${s.renderResolution.ifBlank { "Unknown" }}, avg_fps=${String.format(Locale.US, "%.2f", s.avgFps)}, low_5pct=${String.format(Locale.US, "%.2f", s.fivePercentLowFps)}, low_0_1pct=${String.format(Locale.US, "%.2f", s.pointOnePercentLowFps)}, max_temp_c=${String.format(Locale.US, "%.1f", s.maxTempC)}, avg_power_w=${String.format(Locale.US, "%.2f", s.avgPowerW)}")
         sb.appendLine("sample_index,elapsed_ms,elapsed_sec,fps,avg_frametime_ms,max_frametime_ms,frametime_samples_ms,cpu_total_pct,cpu_c0_pct,cpu_c1_pct,cpu_c2_pct,cpu_c0_mhz,cpu_c1_mhz,cpu_c2_mhz,cpu_temp_c,bat_temp_c,gpu_mhz,gpu_pct,ddr_mhz,power_w,battery_pct")
         s.samples.forEachIndexed { idx, x ->
             val avgFt = if (x.fps > 0.1f) 1000f / x.fps else 0f
@@ -328,7 +328,7 @@ class SessionRecorder(private val context: Context) {
                 put("sampleCount", s.samples.size); put("avgFps", s.avgFps.toDouble())
                 put("maxFps", s.maxFps.toDouble()); put("minFps", s.minFps.toDouble())
                 put("varianceFps", s.varianceFps.toDouble()); put("smoothnessGe45Pct", s.smoothnessGe45Pct.toDouble())
-                put("fivePercentLowFps", s.fivePercentLowFps.toDouble()); put("maxTempC", s.maxTempC.toDouble())
+                put("fivePercentLowFps", s.fivePercentLowFps.toDouble()); put("pointOnePercentLowFps", s.pointOnePercentLowFps.toDouble()); put("maxTempC", s.maxTempC.toDouble())
                 put("avgPowerW", s.avgPowerW.toDouble())
             })
             val arr = JSONArray()

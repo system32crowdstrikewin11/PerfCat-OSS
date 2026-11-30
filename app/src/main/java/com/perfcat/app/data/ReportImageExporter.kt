@@ -5,12 +5,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.provider.MediaStore
+import androidx.core.graphics.drawable.toBitmap
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -18,119 +20,175 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.floor
-import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 
 /**
- * Renders a recorded session to PNG images:
- *  - [exportFullReport]  : the whole benchmark log (stats + FPS / frametime / CPU / GPU / temps / power charts)
- *  - [exportQuickSummary]: a compact "quick FPS summary" card for sharing
- *
- * Pure android.graphics (no Compose / no View), so it is safe to call from Dispatchers.IO.
+ * Renders recorded benchmark sessions to PNG images matching PerfCat's exact Miuix Dark UI:
+ *  - [exportFullReport]  : App icon + meta pill bar + 3x3 sky-blue KPI grid (incl. 0.1% Low)
+ *                          + all 8 app-consistent Canvas charts (exact Y-axes, dual-axis lines, frame-time bars).
+ *  - [exportQuickSummary]: Compact Miuix dark summary card with app icon, badges, AVG/MIN/MAX/5% Low/0.1% Low
+ *                          and dual-axis FPS & Temperature chart.
  */
 class ReportImageExporter(private val context: Context) {
 
-    private class ChartSeries(val label: String, val color: Int, val values: List<Float>)
+    private data class SeriesSpec(
+        val label: String,
+        val color: Int,
+        val values: List<Float>,
+        val useRightAxis: Boolean = false,
+        val asBars: Boolean = false
+    )
 
-    private val colBg = Color.parseColor("#0E1116")
-    private val colCard = Color.parseColor("#171B22")
-    private val colGrid = Color.parseColor("#2A303A")
-    private val colText = Color.parseColor("#F2F4F8")
-    private val colMuted = Color.parseColor("#8A93A3")
-    private val colOrange = Color.parseColor("#FF7A00")
-    private val colCyan = Color.parseColor("#22E0EE")
-    private val colGreen = Color.parseColor("#5BE37D")
-    private val colPurple = Color.parseColor("#BD80FA")
-    private val colRed = Color.parseColor("#EC8686")
-    private val colAmber = Color.parseColor("#FFB300")
-    private val colBlue = Color.parseColor("#229CFF")
+    private data class ChartBlock(
+        val title: String,
+        val legend: String,
+        val series: List<SeriesSpec>,
+        val leftRange: Pair<Float, Float>,
+        val rightRange: Pair<Float, Float>? = null,
+        val heightPx: Float = 310f
+    )
+
+    // Exact PerfCat Miuix Dark palette (matches SessionDetailScreen + TelemetryChart)
+    private val colBg = Color.parseColor("#0A0B0F")
+    private val colCard = Color.parseColor("#16181F")
+    private val colCardBorder = Color.parseColor("#252936")
+    private val colPillBg = Color.parseColor("#1F2330")
+    private val colGrid = Color.parseColor("#2A2F3D")
+    private val colText = Color.parseColor("#F3F4F6")
+    private val colMuted = Color.parseColor("#9CA3AF")
+    private val colSky = Color.parseColor("#38BDF8")
+    private val colGreen = Color.parseColor("#22C55E")
+    private val colOrange = Color.parseColor("#F97316")
+    private val colTempOrange = Color.parseColor("#EA580C")
+    private val colWhite = Color.parseColor("#E5E7EB")
+    private val colBarBlue = Color.parseColor("#60A5FA")
+    private val colPurple = Color.parseColor("#A855F7")
+    private val colCyan = Color.parseColor("#22D3EE")
+    private val colLightBlue = Color.parseColor("#93C5FD")
+    private val colDeepBlue = Color.parseColor("#2563EB")
+    private val colIceBlue = Color.parseColor("#7DD3FC")
 
     private val canvasW = 1080
-    private val margin = 40f
+    private val margin = 36f
+    private val cardRad = 28f
 
-    // ---------------------------------------------------------------- public API
+    private fun loadAppIcon(pkg: String, sizePx: Int): Bitmap? {
+        if (pkg.isBlank() || pkg == "unknown.app" || pkg == "manual.session") return null
+        return try {
+            val pm = context.packageManager
+            val ai = pm.getApplicationInfo(pkg, 0)
+            pm.getApplicationIcon(ai).toBitmap(sizePx, sizePx)
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     fun exportFullReport(s: RecordedSession): File {
-        val chartH = 300f
         val gap = 24f
-        val headerH = 290f
-        val tileH = 150f
-        val charts = buildCharts(s)
-        val height = (headerH + 2 * tileH + gap * 2 + charts.size * (chartH + gap) + 110f).toInt()
+        val metaH = 310f
+        val noteH = if (s.note.isNotBlank()) 92f + gap else 0f
+        val kpiH = 355f
+        val charts = buildAppConsistentCharts(s)
+        val chartsTotalH = charts.sumOf { (it.heightPx + gap).toDouble() }.toFloat()
+        val totalH = (margin + metaH + gap + noteH + kpiH + gap + chartsTotalH + 92f).toInt()
 
-        val bmp = Bitmap.createBitmap(canvasW, height, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(canvasW, totalH, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(colBg)
 
-        drawHeader(c, s, 0f)
-        var y = headerH
-        drawStatTiles(c, s, y, tileH, gap)
-        y += 2 * tileH + gap * 2
+        var y = margin
+        drawMetaCard(c, s, y, metaH)
+        y += metaH + gap
 
-        val dur = s.durationMs / 1000f
-        for ((title, unit, series, minZero) in charts) {
-            val r = RectF(margin, y, canvasW - margin, y + chartH)
-            drawChart(c, r, title, unit, dur, series, minZero)
-            y += chartH + gap
+        if (s.note.isNotBlank()) {
+            val nr = RectF(margin, y, canvasW - margin, y + 92f)
+            drawMiuixCard(c, nr)
+            c.drawText(ellipsize("Note: ${s.note}", textPaint(26f, colText), nr.width() - 56f), nr.left + 28f, nr.top + 56f, textPaint(26f, colText))
+            y += 92f + gap
         }
-        drawFooter(c, height.toFloat())
+
+        drawKpiGridCard(c, s, y, kpiH)
+        y += kpiH + gap
+
+        val durSec = (s.durationMs / 1000f).coerceAtLeast(1f)
+        for (ch in charts) {
+            val r = RectF(margin, y, canvasW - margin, y + ch.heightPx)
+            drawMiuixChartCard(c, r, ch, durSec)
+            y += ch.heightPx + gap
+        }
+
+        drawFooter(c, totalH.toFloat())
         return savePng(bmp, s, "report")
     }
 
     fun exportQuickSummary(s: RecordedSession): File {
         val gap = 24f
-        val headerH = 210f
-        val bigH = 330f
-        val chartH = 300f
-        val height = (headerH + bigH + gap + chartH + 130f).toInt()
+        val metaH = 260f
+        val heroH = 320f
+        val chartH = 320f
+        val totalH = (margin + metaH + gap + heroH + gap + chartH + 92f).toInt()
 
-        val bmp = Bitmap.createBitmap(canvasW, height, Bitmap.Config.ARGB_8888)
+        val bmp = Bitmap.createBitmap(canvasW, totalH, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(colBg)
 
-        // Compact header: app + date/duration only
-        val title = textPaint(54f, colText, bold = true)
-        c.drawText(ellipsize(s.appLabel.ifBlank { s.packageName }, title, canvasW - 2 * margin), margin, 84f, title)
-        val sub = textPaint(28f, colMuted)
-        c.drawText(metaLine(s), margin, 130f, sub)
-        val sub2 = textPaint(28f, colMuted)
-        c.drawText(envLine(s), margin, 172f, sub2)
+        var y = margin
+        drawMetaCard(c, s, y, metaH, compact = true)
+        y += metaH + gap
 
-        // Big average FPS card (left) + 4 small tiles (right)
-        val bigTop = headerH
-        val bigRect = RectF(margin, bigTop, margin + 470f, bigTop + bigH)
-        c.drawRoundRect(bigRect, 24f, 24f, cardPaint())
-        c.drawText("AVG FPS", bigRect.left + 28f, bigRect.top + 54f, textPaint(28f, colMuted, bold = true))
-        val big = textPaint(136f, colOrange, bold = true)
-        c.drawText(String.format(Locale.US, "%.1f", s.avgFps), bigRect.left + 28f, bigRect.top + 210f, big)
-        c.drawText("frames per second", bigRect.left + 28f, bigRect.top + 270f, textPaint(28f, colMuted))
+        // Miuix-styled Hero AVG FPS card + 6 compact stat pills (incl. 0.1% Low!)
+        val leftW = 390f
+        val heroRect = RectF(margin, y, margin + leftW, y + heroH)
+        drawMiuixCard(c, heroRect)
+        c.drawText("AVG FPS", heroRect.left + 28f, heroRect.top + 52f, textPaint(24f, colMuted, bold = true))
+        c.drawText(fmt1(s.avgFps), heroRect.left + 28f, heroRect.top + 188f, textPaint(120f, colSky, bold = true))
+        c.drawText(String.format(Locale.US, "MAX %.1f  •  MIN %.1f", s.maxFps, s.minFps), heroRect.left + 28f, heroRect.top + 244f, textPaint(25f, colText))
+        c.drawText("frames per second", heroRect.left + 28f, heroRect.top + 284f, textPaint(22f, colMuted))
 
-        val tx = bigRect.right + gap
-        val tw = (canvasW - margin - tx - gap) / 2f
-        val th = (bigH - gap) / 2f
-        drawTile(c, RectF(tx, bigTop, tx + tw, bigTop + th), "MIN", fmt1(s.minFps), "FPS", colRed)
-        drawTile(c, RectF(tx + tw + gap, bigTop, tx + 2 * tw + gap, bigTop + th), "MAX", fmt1(s.maxFps), "FPS", colGreen)
-        drawTile(c, RectF(tx, bigTop + th + gap, tx + tw, bigTop + 2 * th + gap), "5% LOW", fmt1(s.fivePercentLowFps), "FPS", colAmber)
-        drawTile(c, RectF(tx + tw + gap, bigTop + th + gap, tx + 2 * tw + gap, bigTop + 2 * th + gap), "SMOOTH ≥45", fmt1(s.smoothnessGe45Pct), "%", colCyan)
-
-        val chartTop = bigTop + bigH + gap
-        val fps = s.samples.map { it.fps }
-        drawChart(
-            c, RectF(margin, chartTop, canvasW - margin, chartTop + chartH),
-            "FPS over time", "fps", s.durationMs / 1000f,
-            listOf(ChartSeries("FPS", colOrange, bucket(fps, 300, useMax = false))), true
+        val rx = heroRect.right + gap
+        val rw = (canvasW - margin - rx - gap) / 2f
+        val rh = (heroH - gap * 2f) / 3f
+        val items = listOf(
+            Triple("5% LOW", fmt1(s.fivePercentLowFps) + " FPS", colSky),
+            Triple("0.1% LOW", fmt1(s.pointOnePercentLowFps) + " FPS", colOrange),
+            Triple("SMOOTH ≥45", fmt1(s.smoothnessGe45Pct) + "%", colGreen),
+            Triple("VARIANCE", fmt1(s.varianceFps) + " FPS", colText),
+            Triple("MAX TEMP", fmt1(s.maxTempC) + " °C", colTempOrange),
+            Triple("AVG POWER", String.format(Locale.US, "%.2f W", abs(s.avgPowerW)), colIceBlue)
         )
-        drawFooter(c, height.toFloat())
+        for ((idx, item) in items.withIndex()) {
+            val row = idx / 2
+            val col = idx % 2
+            val tr = RectF(rx + col * (rw + gap), y + row * (rh + gap), rx + col * (rw + gap) + rw, y + row * (rh + gap) + rh)
+            drawMiuixCard(c, tr)
+            c.drawText(item.first, tr.left + 20f, tr.top + 32f, textPaint(19f, colMuted, bold = true))
+            c.drawText(item.second, tr.left + 20f, tr.bottom - 18f, textPaint(32f, item.third, bold = true))
+        }
+        y += heroH + gap
+
+        // Dual-axis FPS & Temperature chart matching app UI
+        val samples = s.samples
+        val peakFps = samples.maxOfOrNull { it.fps } ?: 60f
+        val fpsCap = maxOf(60f, ceil(peakFps / 10f) * 10f)
+        val tempMax = maxOf(50f, ceil(((samples.maxOfOrNull { it.batTempC } ?: 40f) + 2f) / 5f) * 5f)
+        val fpsChart = ChartBlock(
+            title = "FPS & Temperature (°C)",
+            legend = "■ FPS (White)   ■ Temp °C (Orange)",
+            series = listOf(
+                SeriesSpec("FPS", colWhite, bucket(samples.map { it.fps }, 260, false)),
+                SeriesSpec("Temp", colTempOrange, bucket(samples.map { it.batTempC }, 260, false), useRightAxis = true)
+            ),
+            leftRange = 0f to fpsCap,
+            rightRange = 20f to tempMax,
+            heightPx = chartH
+        )
+        drawMiuixChartCard(c, RectF(margin, y, canvasW - margin, y + chartH), fpsChart, (s.durationMs / 1000f).coerceAtLeast(1f))
+
+        drawFooter(c, totalH.toFloat())
         return savePng(bmp, s, "summary")
     }
 
-    /**
-     * Best effort copy into the public gallery (Pictures/PerfCat) on Android 10+.
-     * Returns true when the image is now visible in the gallery.
-     */
     fun saveToGallery(file: File): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
         return try {
@@ -150,199 +208,338 @@ class ReportImageExporter(private val context: Context) {
         }
     }
 
-    // ---------------------------------------------------------------- content
+    private fun drawMiuixCard(c: Canvas, r: RectF) {
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colCard; style = Paint.Style.FILL }
+        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colCardBorder; style = Paint.Style.STROKE; strokeWidth = 1.5f }
+        c.drawRoundRect(r, cardRad, cardRad, fill)
+        c.drawRoundRect(r, cardRad, cardRad, stroke)
+    }
 
-    private data class ChartSpec(val title: String, val unit: String, val series: List<ChartSeries>, val minZero: Boolean)
+    private fun drawMetaCard(c: Canvas, s: RecordedSession, top: Float, height: Float, compact: Boolean = false) {
+        val r = RectF(margin, top, canvasW - margin, top + height)
+        drawMiuixCard(c, r)
 
-    private fun buildCharts(s: RecordedSession): List<ChartSpec> {
-        val n = 300
-        val out = ArrayList<ChartSpec>()
-        out.add(ChartSpec("FPS", "fps", listOf(ChartSeries("FPS", colOrange, bucket(s.samples.map { it.fps }, n, false))), true))
-        out.add(ChartSpec("Frame time (peak per sample)", "ms", listOf(ChartSeries("Frame time", colCyan, bucket(s.samples.map { it.maxFrameTimeMs }, n, true))), true))
+        val iconSize = 84
+        val iconRect = RectF(r.left + 28f, r.top + 26f, r.left + 28f + iconSize, r.top + 26f + iconSize)
+        val iconBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colPillBg; style = Paint.Style.FILL }
+        c.drawRoundRect(iconRect, 20f, 20f, iconBg)
+        val appBmp = loadAppIcon(s.packageName, iconSize - 10)
+        if (appBmp != null) {
+            c.drawBitmap(appBmp, iconRect.left + 5f, iconRect.top + 5f, null)
+            appBmp.recycle()
+        } else {
+            val p = textPaint(36f, colSky, bold = true).apply { textAlign = Paint.Align.CENTER }
+            c.drawText("PC", iconRect.centerX(), iconRect.centerY() + 13f, p)
+        }
+
+        val tx = iconRect.right + 22f
+        val maxTw = r.right - tx - 28f
+        val titleP = textPaint(42f, colText, bold = true)
+        c.drawText(ellipsize(s.appLabel.ifBlank { s.packageName }, titleP, maxTw), tx, r.top + 66f, titleP)
+        val pkgP = textPaint(24f, colMuted)
+        c.drawText(ellipsize(s.packageName, pkgP, maxTw), tx, r.top + 102f, pkgP)
+
+        if (!compact) {
+            val rowY = r.top + 152f
+            val cols = listOf("Platform" to s.platform, "Model" to s.model, "OS" to "SDK(${s.sdkInt})", "Samples" to "${s.samples.size}")
+            val colW = (r.width() - 56f) / cols.size
+            cols.forEachIndexed { idx, (k, v) ->
+                val cx = r.left + 28f + colW * idx + colW / 2f
+                val kp = textPaint(21f, colMuted).apply { textAlign = Paint.Align.CENTER }
+                val vp = textPaint(25f, colText, bold = true).apply { textAlign = Paint.Align.CENTER }
+                c.drawText(k, cx, rowY, kp)
+                c.drawText(ellipsize(v, vp, colW - 12f), cx, rowY + 32f, vp)
+            }
+        }
+
+        // Bottom Miuix info pill: Graphics API | Render Viewport | Duration
+        val pillTop = r.bottom - 96f
+        val pill = RectF(r.left + 26f, pillTop, r.right - 26f, r.bottom - 22f)
+        c.drawRoundRect(pill, 18f, 18f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colPillBg; style = Paint.Style.FILL })
+
+        val durSec = s.durationMs / 1000L
+        val durLabel = if (durSec >= 60) "${durSec / 60}m ${durSec % 60}s" else "${durSec}s"
+        val apiRaw = s.graphicsApi.ifBlank { "Unknown" }
+        val apiDisplay = when {
+            apiRaw.equals("Vulkan", true) -> "Vulkan"
+            apiRaw.contains("OpenGL", true) || apiRaw.equals("GL", true) -> "OpenGLES"
+            else -> apiRaw
+        }
+        val apiColor = when {
+            apiDisplay == "Vulkan" -> colOrange
+            apiDisplay == "OpenGLES" -> colSky
+            else -> colMuted
+        }
+        val vpDisplay = s.renderResolution.ifBlank { "N/A" }
+
+        val third = pill.width() / 3f
+        val triples = listOf(
+            Triple("Graphics API", apiDisplay, apiColor),
+            Triple("Render Viewport", vpDisplay, if (s.renderResolution.isNotBlank()) colGreen else colMuted),
+            Triple("Duration", durLabel, colText)
+        )
+        triples.forEachIndexed { idx, (lbl, v, col) ->
+            val cx = pill.left + third * idx + third / 2f
+            val lp = textPaint(20f, colMuted).apply { textAlign = Paint.Align.CENTER }
+            val vp = textPaint(26f, col, bold = true).apply { textAlign = Paint.Align.CENTER }
+            c.drawText(lbl, cx, pill.top + 28f, lp)
+            c.drawText(v, cx, pill.bottom - 14f, vp)
+        }
+    }
+
+    private fun drawKpiGridCard(c: Canvas, s: RecordedSession, top: Float, height: Float) {
+        val r = RectF(margin, top, canvasW - margin, top + height)
+        drawMiuixCard(c, r)
+
+        val dateStr = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(s.startedAtMs))
+        c.drawText(dateStr, r.left + 28f, r.top + 44f, textPaint(23f, colMuted))
+
+        val kpis = listOf(
+            Triple("MAX", fmt1(s.maxFps), "FPS"),
+            Triple("MIN", fmt1(s.minFps), "FPS"),
+            Triple("AVG", fmt1(s.avgFps), "FPS"),
+            Triple("5% LOW", fmt1(s.fivePercentLowFps), "FPS"),
+            Triple("0.1% LOW", fmt1(s.pointOnePercentLowFps), "FPS"),
+            Triple("≥45FPS", fmt1(s.smoothnessGe45Pct) + "%", "Smoothness"),
+            Triple("VARIANCE", fmt1(s.varianceFps), "FPS"),
+            Triple("MAX", fmt1(s.maxTempC), "Temp °C"),
+            Triple("AVG", String.format(Locale.US, "%.2f", abs(s.avgPowerW)), "Power(W)")
+        )
+
+        val gridTop = r.top + 66f
+        val rowH = (r.bottom - gridTop - 16f) / 3f
+        val colW = (r.width() - 40f) / 3f
+        for ((idx, kpi) in kpis.withIndex()) {
+            val row = idx / 3
+            val col = idx % 3
+            val cx = r.left + 20f + col * colW + colW / 2f
+            val baseTop = gridTop + row * rowH
+            val pTop = textPaint(19f, colMuted).apply { textAlign = Paint.Align.CENTER }
+            val pBig = textPaint(38f, colSky, bold = true).apply { textAlign = Paint.Align.CENTER }
+            val pBot = textPaint(19f, colMuted).apply { textAlign = Paint.Align.CENTER }
+            c.drawText(kpi.first, cx, baseTop + 22f, pTop)
+            c.drawText(kpi.second, cx, baseTop + 62f, pBig)
+            c.drawText(kpi.third, cx, baseTop + 86f, pBot)
+        }
+    }
+
+    private fun buildAppConsistentCharts(s: RecordedSession): List<ChartBlock> {
+        val samples = s.samples
+        if (samples.isEmpty()) return emptyList()
+        val maxPts = 280
+        val out = ArrayList<ChartBlock>(8)
+
+        // 1. FPS & Temperature (°C) — Dual Axis (matches app!)
+        val peakFps = samples.maxOf { it.fps }
+        val fpsCap = maxOf(60f, ceil(peakFps / 10f) * 10f)
+        val tempMax = maxOf(50f, ceil((samples.maxOf { it.batTempC } + 2f) / 5f) * 5f)
         out.add(
-            ChartSpec(
-                "CPU load", "%",
+            ChartBlock(
+                "FPS & Temperature (°C)", "■ FPS (White)   ■ Temp °C (Orange)",
                 listOf(
-                    ChartSeries("Total", colText, bucket(s.samples.map { it.cpuTotalPct.toFloat() }, n, false)),
-                    ChartSeries("C0", colGreen, bucket(s.samples.map { it.cpuC0Pct.toFloat() }, n, false)),
-                    ChartSeries("C1", colAmber, bucket(s.samples.map { it.cpuC1Pct.toFloat() }, n, false)),
-                    ChartSeries("C2", colRed, bucket(s.samples.map { it.cpuC2Pct.toFloat() }, n, false))
-                ), true
+                    SeriesSpec("FPS", colWhite, bucket(samples.map { it.fps }, maxPts, false)),
+                    SeriesSpec("Temp", colTempOrange, bucket(samples.map { it.batTempC }, maxPts, false), useRightAxis = true)
+                ),
+                0f to fpsCap, 20f to tempMax, 310f
             )
         )
-        out.add(ChartSpec("GPU load", "%", listOf(ChartSeries("GPU", colPurple, bucket(s.samples.map { it.gpuPct.toFloat() }, n, false))), true))
+
+        // 2. Frame Time (ms) — Vertical Blue Bars (matches app!)
+        val spikes = samples.flatMap { it.frameTimeSpikes.ifEmpty { listOf(it.maxFrameTimeMs) } }
+        val maxFt = spikes.maxOrNull() ?: 0f
         out.add(
-            ChartSpec(
-                "GPU / DDR clock", "MHz",
-                listOf(
-                    ChartSeries("GPU", colPurple, bucket(s.samples.map { it.gpuMhz.toFloat() }, n, false)),
-                    ChartSeries("DDR", colBlue, bucket(s.samples.map { it.ddrMhz.toFloat() }, n, false))
-                ), true
+            ChartBlock(
+                "Frame Time (ms)", String.format(Locale.US, "MAX: %.2f ms", maxFt),
+                listOf(SeriesSpec("FT", colBarBlue, bucket(spikes, 180, true), asBars = true)),
+                0f to maxOf(50f, maxFt.coerceAtMost(160f)), null, 285f
             )
         )
+
+        // 3. CPU Usage (%) — Strict 0..100% (fixes the 200% Y-axis bug!)
         out.add(
-            ChartSpec(
-                "Temperatures", "°C",
+            ChartBlock(
+                "CPU Usage (%)", "■ CPU 0~3 (Purple)   ■ CPU 4~6 (Cyan)   ■ CPU 7 (Orange)",
                 listOf(
-                    ChartSeries("CPU", colRed, bucket(s.samples.map { it.cpuTempC }, n, false)),
-                    ChartSeries("Battery", colAmber, bucket(s.samples.map { it.batTempC }, n, false))
-                ), false
+                    SeriesSpec("0-3", colPurple, bucket(samples.map { it.cpuC0Pct.toFloat() }, maxPts, false)),
+                    SeriesSpec("4-6", colCyan, bucket(samples.map { it.cpuC1Pct.toFloat() }, maxPts, false)),
+                    SeriesSpec("7", colOrange, bucket(samples.map { it.cpuC2Pct.toFloat() }, maxPts, false))
+                ),
+                0f to 100f, null, 300f
             )
         )
-        out.add(ChartSpec("Power draw", "W", listOf(ChartSeries("Power", colGreen, bucket(s.samples.map { abs(it.powerW) }, n, false))), true))
+
+        // 4. CPU Frequency (MHz)
+        val peakCpu = samples.maxOf { maxOf(it.cpuC0Mhz, it.cpuC1Mhz, it.cpuC2Mhz) }
+        val cpuCap = maxOf(3350f, ceil(peakCpu / 100f) * 100f)
+        out.add(
+            ChartBlock(
+                "CPU Frequency (MHz)", "■ 0~3 (Purple)   ■ 4~6 (Cyan)   ■ 7 (Orange)   ·   MAX $peakCpu MHz",
+                listOf(
+                    SeriesSpec("0-3", colPurple, bucket(samples.map { it.cpuC0Mhz.toFloat() }, maxPts, false)),
+                    SeriesSpec("4-6", colCyan, bucket(samples.map { it.cpuC1Mhz.toFloat() }, maxPts, false)),
+                    SeriesSpec("7", colOrange, bucket(samples.map { it.cpuC2Mhz.toFloat() }, maxPts, false))
+                ),
+                0f to cpuCap, null, 300f
+            )
+        )
+
+        // 5. GPU Frequency (MHz) & Usage (%) — Dual Axis, strict 0..100% right axis
+        val gFreqs = samples.map { it.gpuMhz }
+        val gPcts = samples.map { it.gpuPct }
+        val peakGpu = gFreqs.maxOrNull() ?: 0
+        val avgGpu = if (gFreqs.isEmpty()) 0 else gFreqs.average().toInt()
+        val avgLoad = if (gPcts.isEmpty()) 0 else gPcts.average().toInt()
+        val gpuCap = maxOf(1400f, ceil(peakGpu / 100f) * 100f)
+        out.add(
+            ChartBlock(
+                "GPU Frequency (MHz) & Usage (%)",
+                "■ Freq MAX $peakGpu / AVG $avgGpu MHz   ■ Load AVG $avgLoad%",
+                listOf(
+                    SeriesSpec("Freq", colLightBlue, bucket(gFreqs.map { it.toFloat() }, maxPts, false)),
+                    SeriesSpec("Usage", colDeepBlue, bucket(gPcts.map { it.toFloat() }, maxPts, false), useRightAxis = true)
+                ),
+                0f to gpuCap, 0f to 100f, 300f
+            )
+        )
+
+        // 6. DDR (MHz)
+        val dFreqs = samples.map { it.ddrMhz }
+        val peakDdr = dFreqs.maxOrNull() ?: 0
+        val avgDdr = if (dFreqs.isEmpty()) 0 else dFreqs.average().toInt()
+        val ddrCap = when {
+            peakDdr > 8533 -> ceil(peakDdr / 500f) * 500f
+            peakDdr > 4100 -> 8533f
+            else -> maxOf(4100f, peakDdr.toFloat())
+        }
+        out.add(
+            ChartBlock(
+                "DDR (MHz)", "■ DDR   MAX $peakDdr MHz · AVG $avgDdr MHz",
+                listOf(SeriesSpec("DDR", colIceBlue, bucket(dFreqs.map { it.toFloat() }, maxPts, false))),
+                0f to ddrCap, null, 275f
+            )
+        )
+
+        // 7. Power (W) & Capacity (%) — Dual Axis
+        val absP = samples.map { abs(it.powerW) }
+        val maxP = absP.maxOrNull() ?: 0f
+        val minP = absP.minOrNull() ?: 0f
+        val avgP = if (absP.isEmpty()) 0f else absP.average().toFloat()
+        out.add(
+            ChartBlock(
+                "Power (W) & Capacity (%)",
+                String.format(Locale.US, "MAX: %.2fW   MIN: %.2fW   AVG: %.2fW", maxP, minP, avgP),
+                listOf(
+                    SeriesSpec("Power", colLightBlue, bucket(absP, maxPts, false)),
+                    SeriesSpec("Cap", colDeepBlue, bucket(samples.map { it.batteryPct.toFloat() }, maxPts, false), useRightAxis = true)
+                ),
+                0f to maxOf(10f, ceil(maxP + 2f)), 0f to 100f, 300f
+            )
+        )
+
+        // 8. CPU Temperature (°C)
+        val ct = samples.map { it.cpuTempC }
+        val maxCt = ct.maxOrNull() ?: 0f
+        val minCt = ct.minOrNull() ?: 0f
+        val avgCt = if (ct.isEmpty()) 0f else ct.average().toFloat()
+        out.add(
+            ChartBlock(
+                "CPU Temperature (°C)",
+                String.format(Locale.US, "MAX: %.1f°C   MIN: %.1f°C   AVG: %.1f°C", maxCt, minCt, avgCt),
+                listOf(SeriesSpec("CPU", colIceBlue, bucket(ct, maxPts, false))),
+                0f to maxOf(100f, ceil(maxCt + 10f)), null, 285f
+            )
+        )
+
         return out
     }
 
-    private fun drawHeader(c: Canvas, s: RecordedSession, top: Float) {
-        val title = textPaint(58f, colText, bold = true)
-        c.drawText(ellipsize(s.appLabel.ifBlank { s.packageName }, title, canvasW - 2 * margin), margin, top + 96f, title)
-        c.drawText(ellipsize(s.packageName, textPaint(28f, colMuted), canvasW - 2 * margin), margin, top + 142f, textPaint(28f, colMuted))
-        c.drawText(metaLine(s), margin, top + 200f, textPaint(30f, colText))
-        c.drawText(envLine(s), margin, top + 246f, textPaint(30f, colMuted))
-    }
+    private fun drawMiuixChartCard(c: Canvas, r: RectF, ch: ChartBlock, durationSec: Float) {
+        drawMiuixCard(c, r)
+        c.drawText(ch.title, r.left + 28f, r.top + 46f, textPaint(28f, colText, bold = true))
 
-    private fun drawStatTiles(c: Canvas, s: RecordedSession, top: Float, tileH: Float, gap: Float) {
-        val cols = 4
-        val tw = (canvasW - 2 * margin - gap * (cols - 1)) / cols
-        val avgPower = s.avgPowerW
-        val tiles = listOf(
-            arrayOf("AVG FPS", fmt1(s.avgFps), "FPS", colOrange),
-            arrayOf("MAX FPS", fmt1(s.maxFps), "FPS", colGreen),
-            arrayOf("MIN FPS", fmt1(s.minFps), "FPS", colRed),
-            arrayOf("5% LOW", fmt1(s.fivePercentLowFps), "FPS", colAmber),
-            arrayOf("SMOOTH ≥45", fmt1(s.smoothnessGe45Pct), "%", colCyan),
-            arrayOf("VARIANCE", fmt1(s.varianceFps), "", colText),
-            arrayOf("MAX TEMP", fmt1(s.maxTempC), "°C", colRed),
-            arrayOf("AVG POWER", String.format(Locale.US, "%.2f", abs(avgPower)), "W", colGreen)
-        )
-        for ((i, t) in tiles.withIndex()) {
-            val row = i / cols
-            val col = i % cols
-            val l = margin + col * (tw + gap)
-            val tp = top + row * (tileH + gap)
-            drawTile(c, RectF(l, tp, l + tw, tp + tileH), t[0] as String, t[1] as String, t[2] as String, t[3] as Int)
-        }
-    }
+        val hasRight = ch.rightRange != null
+        val pl = r.left + 84f
+        val pr = r.right - if (hasRight) 74f else 28f
+        val pt = r.top + 74f
+        val pb = r.bottom - 76f
+        val cw = (pr - pl).coerceAtLeast(10f)
+        val chH = (pb - pt).coerceAtLeast(10f)
 
-    private fun drawTile(c: Canvas, r: RectF, label: String, value: String, unit: String, accent: Int) {
-        c.drawRoundRect(r, 20f, 20f, cardPaint())
-        c.drawText(label, r.left + 22f, r.top + 40f, textPaint(22f, colMuted, bold = true))
-        val vp = textPaint(52f, accent, bold = true)
-        c.drawText(value, r.left + 22f, r.bottom - 32f, vp)
-        if (unit.isNotEmpty()) {
-            val w = vp.measureText(value)
-            c.drawText(unit, r.left + 22f + w + 8f, r.bottom - 32f, textPaint(24f, colMuted))
+        val gridP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colGrid
+            strokeWidth = 1.6f
+            pathEffect = DashPathEffect(floatArrayOf(8f, 8f), 0f)
         }
+        val axisP = textPaint(20f, colMuted)
+
+        val (lMin, lMax) = ch.leftRange
+        val (rMin, rMax) = ch.rightRange ?: (0f to 100f)
+        for (i in 0..4) {
+            val frac = i / 4f
+            val gy = pb - chH * frac
+            c.drawLine(pl, gy, pr, gy, gridP)
+            axisP.textAlign = Paint.Align.RIGHT
+            c.drawText(fmtTick(lMin + (lMax - lMin) * frac), pl - 10f, gy + 7f, axisP)
+            if (hasRight) {
+                axisP.textAlign = Paint.Align.LEFT
+                c.drawText(fmtTick(rMin + (rMax - rMin) * frac), pr + 10f, gy + 7f, axisP)
+            }
+        }
+
+        axisP.textAlign = Paint.Align.CENTER
+        for (i in 0..4) {
+            val frac = i / 4f
+            val gx = pl + cw * frac
+            val sec = (durationSec * frac).toInt()
+            val lbl = if (sec >= 60) "${sec / 60}m${sec % 60}s" else "${sec}s"
+            c.drawText(lbl, gx, pb + 26f, axisP)
+        }
+
+        for (sr in ch.series) {
+            val vals = sr.values
+            if (vals.isEmpty()) continue
+            val minV = if (sr.useRightAxis && hasRight) rMin else lMin
+            val maxV = if (sr.useRightAxis && hasRight) rMax else lMax
+            val span = (maxV - minV).coerceAtLeast(0.001f)
+
+            if (sr.asBars) {
+                val bp = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = sr.color; style = Paint.Style.FILL }
+                val step = cw / vals.size.coerceAtLeast(1)
+                val bw = max(2.5f, step * 0.65f)
+                for (i in vals.indices) {
+                    val norm = ((vals[i] - minV) / span).coerceIn(0f, 1f)
+                    val bx = pl + i * step
+                    val topY = pb - chH * norm
+                    c.drawRect(bx, topY, bx + bw, pb, bp)
+                }
+            } else {
+                val lp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = sr.color
+                    style = Paint.Style.STROKE
+                    strokeWidth = 3.2f
+                    strokeCap = Paint.Cap.ROUND
+                    strokeJoin = Paint.Join.ROUND
+                }
+                val path = Path()
+                val denom = (vals.size - 1).coerceAtLeast(1)
+                for (i in vals.indices) {
+                    val norm = ((vals[i] - minV) / span).coerceIn(0f, 1f)
+                    val x = pl + (i / denom.toFloat()) * cw
+                    val y = pb - chH * norm
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                c.drawPath(path, lp)
+            }
+        }
+
+        c.drawText(ellipsize(ch.legend, textPaint(21f, colMuted), r.width() - 56f), r.left + 28f, r.bottom - 20f, textPaint(21f, colMuted))
     }
 
     private fun drawFooter(c: Canvas, totalH: Float) {
-        val p = textPaint(24f, colMuted)
-        p.textAlign = Paint.Align.CENTER
+        val p = textPaint(22f, colMuted).apply { textAlign = Paint.Align.CENTER }
         val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
-        c.drawText("Generated by PerfCat • $stamp", canvasW / 2f, totalH - 44f, p)
+        c.drawText("PerfCat Benchmark Report  •  $stamp", canvasW / 2f, totalH - 36f, p)
     }
-
-    // ---------------------------------------------------------------- chart
-
-    private fun drawChart(
-        c: Canvas,
-        r: RectF,
-        title: String,
-        unit: String,
-        durationSec: Float,
-        series: List<ChartSeries>,
-        minZero: Boolean
-    ) {
-        c.drawRoundRect(r, 24f, 24f, cardPaint())
-        val heading = if (unit.isNotEmpty()) "$title ($unit)" else title
-        c.drawText(heading, r.left + 28f, r.top + 48f, textPaint(30f, colText, bold = true))
-
-        // legend (right aligned, only when more than one series)
-        if (series.size > 1) {
-            val lp = textPaint(24f, colMuted, bold = true)
-            lp.textAlign = Paint.Align.RIGHT
-            var lx = r.right - 28f
-            for (sr in series.reversed()) {
-                lp.color = sr.color
-                c.drawText(sr.label, lx, r.top + 46f, lp)
-                lx -= lp.measureText(sr.label) + 26f
-            }
-        }
-
-        val pl = r.left + 100f
-        val pr = r.right - 28f
-        val pt = r.top + 80f
-        val pb = r.bottom - 52f
-
-        val all = series.flatMap { it.values }.filter { it.isFinite() }
-        if (all.isEmpty()) {
-            val p = textPaint(26f, colMuted)
-            p.textAlign = Paint.Align.CENTER
-            c.drawText("No data", (pl + pr) / 2f, (pt + pb) / 2f, p)
-            return
-        }
-
-        val dMax = all.maxOrNull() ?: 1f
-        val dMin = all.minOrNull() ?: 0f
-        val yMin: Float
-        val yMax: Float
-        if (minZero) {
-            yMin = 0f
-            yMax = niceMax(dMax * 1.08f)
-        } else {
-            val lo = floor(dMin / 5f) * 5f - 5f
-            val hi = ceil(dMax / 5f) * 5f + 5f
-            yMin = max(0f, lo)
-            yMax = max(yMin + 10f, hi)
-        }
-        val range = (yMax - yMin).coerceAtLeast(0.0001f)
-
-        val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colGrid; strokeWidth = 2f }
-        val yLabel = textPaint(22f, colMuted)
-        yLabel.textAlign = Paint.Align.RIGHT
-        for (i in 0..4) {
-            val gy = pb - (pb - pt) * i / 4f
-            c.drawLine(pl, gy, pr, gy, gridPaint)
-            c.drawText(fmtAxis(yMin + range * i / 4f), pl - 12f, gy + 8f, yLabel)
-        }
-
-        val xLabel = textPaint(22f, colMuted)
-        xLabel.textAlign = Paint.Align.CENTER
-        for (i in 0..4) {
-            val gx = pl + (pr - pl) * i / 4f
-            c.drawText(fmtTime(durationSec * i / 4f), gx, r.bottom - 16f, xLabel)
-        }
-
-        for (sr in series) {
-            val vals = sr.values
-            if (vals.isEmpty()) continue
-            val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = 3.5f
-                strokeJoin = Paint.Join.ROUND
-                strokeCap = Paint.Cap.ROUND
-                color = sr.color
-            }
-            val path = Path()
-            val n = vals.size
-            for (i in 0 until n) {
-                val x = if (n == 1) (pl + pr) / 2f else pl + (pr - pl) * i / (n - 1f)
-                val v = vals[i].coerceIn(yMin, yMax)
-                val y = pb - (v - yMin) / range * (pb - pt)
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-            }
-            if (n == 1) {
-                val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = sr.color }
-                c.drawCircle((pl + pr) / 2f, pb - (vals[0].coerceIn(yMin, yMax) - yMin) / range * (pb - pt), 6f, dot)
-            } else {
-                c.drawPath(path, line)
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- helpers
-
-    private fun cardPaint() = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colCard; style = Paint.Style.FILL }
 
     private fun textPaint(sizePx: Float, color: Int, bold: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         this.color = color
@@ -357,23 +554,6 @@ class ReportImageExporter(private val context: Context) {
         return "$t…"
     }
 
-    private fun metaLine(s: RecordedSession): String {
-        val date = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(s.startedAtMs))
-        val secs = s.durationMs / 1000L
-        val dur = if (secs >= 60) "${secs / 60}m ${secs % 60}s" else "${secs}s"
-        return "$date  •  $dur  •  ${s.samples.size} samples"
-    }
-
-    private fun envLine(s: RecordedSession): String {
-        val parts = ArrayList<String>()
-        if (s.graphicsApi.isNotBlank()) parts.add(s.graphicsApi)
-        if (s.renderResolution.isNotBlank()) parts.add(s.renderResolution)
-        if (s.model.isNotBlank()) parts.add(s.model)
-        if (s.platform.isNotBlank()) parts.add(s.platform)
-        return parts.joinToString("  •  ")
-    }
-
-    /** Downsample to at most [buckets] points; peak-preserving for frame time, averaged otherwise. */
     private fun bucket(values: List<Float>, buckets: Int, useMax: Boolean): List<Float> {
         if (values.size <= buckets) return values
         val out = ArrayList<Float>(buckets)
@@ -392,28 +572,10 @@ class ReportImageExporter(private val context: Context) {
         return out
     }
 
-    private fun niceMax(v: Float): Float {
-        if (v <= 0f) return 1f
-        val exp = floor(log10(v.toDouble()))
-        val base = 10.0.pow(exp)
-        val f = v / base
-        val nf = when {
-            f <= 1.0 -> 1.0
-            f <= 2.0 -> 2.0
-            f <= 2.5 -> 2.5
-            f <= 5.0 -> 5.0
-            else -> 10.0
-        }
-        return (nf * base).toFloat()
-    }
-
     private fun fmt1(v: Float) = String.format(Locale.US, "%.1f", v)
 
-    private fun fmtAxis(v: Float): String =
-        if (abs(v) >= 10f) String.format(Locale.US, "%.0f", v) else String.format(Locale.US, "%.1f", v)
-
-    private fun fmtTime(sec: Float): String =
-        if (sec >= 120f) String.format(Locale.US, "%.1fm", sec / 60f) else String.format(Locale.US, "%ds", sec.toInt())
+    private fun fmtTick(v: Float): String =
+        if (abs(v) >= 100f || v % 1f == 0f) v.toInt().toString() else String.format(Locale.US, "%.1f", v)
 
     private fun savePng(bmp: Bitmap, s: RecordedSession, kind: String): File {
         val dir = context.getExternalFilesDir(null) ?: context.filesDir

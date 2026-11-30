@@ -9,12 +9,14 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.View
 import com.perfcat.app.data.LiveTelemetry
+import com.perfcat.app.data.PrefsStore
 import kotlin.math.abs
 
 /**
  * Authentic MSI Afterburner / RivaTuner Statistics Server (RTSS) HUD overlay:
  * - Loads bundled squared geometric condensed font `assets/fonts/rtss_afterburner.ttf`.
- * - Default Style 0 = Opaque dark RTSS box (#DE10151C) matching classic Afterburner/MangoHud panels.
+ * - Supports live 0.1% Low FPS, proper `OpenGLES` / `Vulkan` / `D3D9` API labels,
+ *   and real-time customization (scale, text size, background opacity, per-stat toggles).
  * - Tap the overlay to cycle 3 styles:
  *     0 = Opaque Dark RTSS Box (default)
  *     1 = Opaque Dark RTSS Box + Live Frametime Graph
@@ -46,7 +48,7 @@ class AfterburnerOverlayView(context: Context) : View(context) {
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#E30E131A")
+        color = Color.argb(225, 14, 19, 26)
     }
 
     private val bgBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -88,6 +90,20 @@ class AfterburnerOverlayView(context: Context) : View(context) {
     private var lastGoodFt = 0f
     private var snapshot: LiveTelemetry = LiveTelemetry()
 
+    // Customization state (synced from PrefsStore)
+    private var uiScale = 1.0f
+    private var textScale = 1.0f
+    private var bgAlphaPct = 88
+    private var showGpu = true
+    private var showCpu = true
+    private var showSoc = true
+    private var showBat = true
+    private var showRam = true
+    private var showDdr = true
+    private var showFps = true
+    private var showLow01 = true
+    private var showGraphPref = true
+
     /** 0 = Opaque Dark Box (default), 1 = Opaque Dark Box + Frametime Graph, 2 = Transparent OSD */
     var displayStyle: Int = 0
         set(value) {
@@ -104,26 +120,62 @@ class AfterburnerOverlayView(context: Context) : View(context) {
     private val colRam = Color.parseColor("#229CFF")
     private val colDdr = Color.parseColor("#BD80FA")
     private val colFps = Color.parseColor("#EC8686")
+    private val colLow = Color.parseColor("#F472B6")
     private val colVal = Color.parseColor("#FF7A00")
     private val colNa  = Color.parseColor("#A5ACB8")
     private val colRes = Color.parseColor("#FFA64D")
 
-    private val mainTextPx = 11.4f * scaledDensity
-    private val unitTextPx = 8.4f * scaledDensity
-    private val smallTextPx = 8.6f * scaledDensity
+    private val mainTextPx get() = 11.4f * scaledDensity * uiScale * textScale
+    private val unitTextPx get() = 8.4f * scaledDensity * uiScale * textScale
+    private val smallTextPx get() = 8.6f * scaledDensity * uiScale * textScale
 
-    private val padH = 7.5f * density
-    private val padV = 6.0f * density
-    private val rowH = 14.8f * density
-    private val rowCount = 7
-    private val graphH = 26f * density
-    private val graphGap = 4.5f * density
+    private val padH get() = 7.5f * density * uiScale
+    private val padV get() = 6.0f * density * uiScale
+    private val rowH get() = 14.8f * density * uiScale * maxOf(1.0f, textScale * 0.94f)
+    private val graphH get() = 26f * density * uiScale
+    private val graphGap get() = 4.5f * density * uiScale
 
-    // Cleanly spaced right-aligned RTSS columns
-    private val col1Right = 88f * density
-    private val col2Right = 136f * density
-    private val col3Right = 198f * density
-    private val totalWidthPx = (col3Right + padH).toInt()
+    private val widthFactor get() = uiScale * maxOf(1.0f, textScale * 0.96f)
+    private val col1Right get() = 92f * density * widthFactor
+    private val col2Right get() = 142f * density * widthFactor
+    private val col3Right get() = 206f * density * widthFactor
+    private val totalWidthPx get() = (col3Right + padH).toInt()
+
+    fun applyCustomization(prefs: PrefsStore) {
+        uiScale = prefs.overlayScale
+        textScale = prefs.overlayTextScale
+        bgAlphaPct = prefs.overlayBgAlphaPct
+        showGpu = prefs.ovShowGpu
+        showCpu = prefs.ovShowCpu
+        showSoc = prefs.ovShowSoc
+        showBat = prefs.ovShowBat
+        showRam = prefs.ovShowRam
+        showDdr = prefs.ovShowDdr
+        showFps = prefs.ovShowFps
+        showLow01 = prefs.ovShowLow01
+        showGraphPref = prefs.ovShowGraph
+        val alpha = ((bgAlphaPct * 255) / 100).coerceIn(0, 255)
+        bgPaint.color = Color.argb(alpha, 14, 19, 26)
+        bgBorderPaint.color = Color.argb((alpha / 6).coerceIn(0, 48), 255, 255, 255)
+        graphLinePaint.strokeWidth = 1.45f * density * uiScale
+        requestLayout()
+        invalidate()
+    }
+
+    private fun activeRowCount(): Int {
+        var c = 0
+        if (showGpu) c++
+        if (showCpu) c++
+        if (showSoc) c++
+        if (showBat) c++
+        if (showRam) c++
+        if (showDdr) c++
+        if (showFps) c++
+        if (showFps && showLow01) c++
+        return c.coerceAtLeast(1)
+    }
+
+    private fun shouldDrawGraph(): Boolean = displayStyle == 1 && showGraphPref
 
     fun updateTelemetry(s: LiveTelemetry) {
         snapshot = s
@@ -134,8 +186,6 @@ class AfterburnerOverlayView(context: Context) : View(context) {
             ftHistory.addLast(lastGoodFt)
             while (ftHistory.size > 44) ftHistory.removeFirst()
         } else if (ftHistory.isNotEmpty()) {
-            // A momentary 0 FPS sample (latency poll hiccup) must not tear the line apart:
-            // hold the last good value for up to 2 ticks, only then break the line.
             idleStreak++
             ftHistory.addLast(if (idleStreak <= 2 && lastGoodFt > 0f) lastGoodFt else 0f)
             while (ftHistory.size > 44) ftHistory.removeFirst()
@@ -144,24 +194,23 @@ class AfterburnerOverlayView(context: Context) : View(context) {
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val showGraph = displayStyle == 1
-        val h = (padV * 2f + rowCount * rowH + if (showGraph) (graphGap + graphH) else 0f).toInt()
+        val rows = activeRowCount()
+        val showGraph = shouldDrawGraph()
+        val h = (padV * 2f + rows * rowH + if (showGraph) (graphGap + graphH) else 0f).toInt()
         setMeasuredDimension(totalWidthPx, h)
     }
 
     private fun drawOsdText(canvas: Canvas, text: String, x: Float, y: Float, color: Int, textSizePx: Float, align: Paint.Align) {
-        if (displayStyle == 2) {
-            // Transparent OSD mode: crisp black outline around letters
+        if (displayStyle == 2 || bgAlphaPct < 15) {
             strokePaint.textSize = textSizePx
             strokePaint.textAlign = align
-            strokePaint.strokeWidth = (if (textSizePx >= mainTextPx * 0.9f) 2.2f else 1.6f) * density
+            strokePaint.strokeWidth = (if (textSizePx >= mainTextPx * 0.9f) 2.2f else 1.6f) * density * uiScale
             canvas.drawText(text, x, y, strokePaint)
         } else {
-            // Opaque dark RTSS box mode: subtle 1px crisp dark shadow matching classic Afterburner panel
             fillPaint.textSize = textSizePx
             fillPaint.textAlign = align
             fillPaint.color = Color.parseColor("#B0000000")
-            canvas.drawText(text, x + 0.8f * density, y + 0.8f * density, fillPaint)
+            canvas.drawText(text, x + 0.8f * density * uiScale, y + 0.8f * density * uiScale, fillPaint)
         }
 
         fillPaint.textSize = textSizePx
@@ -177,7 +226,7 @@ class AfterburnerOverlayView(context: Context) : View(context) {
         }
         fillPaint.textSize = unitTextPx
         val unitW = fillPaint.measureText(unit)
-        val gap = 2.0f * density
+        val gap = 2.0f * density * uiScale
         drawOsdText(canvas, unit, rightX, baselineY, valColor, unitTextPx, Paint.Align.RIGHT)
         drawOsdText(canvas, value, rightX - unitW - gap, baselineY, valColor, mainTextPx, Paint.Align.RIGHT)
     }
@@ -192,10 +241,9 @@ class AfterburnerOverlayView(context: Context) : View(context) {
         val w = width.toFloat()
         val h = height.toFloat()
 
-        // Default Styles 0 & 1: Opaque dark RTSS panel (matches reference 58436.png bottom box)
-        if (displayStyle != 2) {
+        if (displayStyle != 2 && bgAlphaPct > 0) {
             bgRect.set(0.5f * density, 0.5f * density, w - 0.5f * density, h - 0.5f * density)
-            val rad = 4f * density
+            val rad = 4f * density * uiScale
             canvas.drawRoundRect(bgRect, rad, rad, bgPaint)
             canvas.drawRoundRect(bgRect, rad, rad, bgBorderPaint)
         }
@@ -210,13 +258,12 @@ class AfterburnerOverlayView(context: Context) : View(context) {
 
         var rowIdx = 0
         fun nextBaseline(): Float {
-            val y = padV + (rowIdx + 1) * rowH - 2.6f * density
+            val y = padV + (rowIdx + 1) * rowH - 2.6f * density * uiScale
             rowIdx++
             return y
         }
 
-        // Row 1: GPU  |  temp °C  |  load %  |  clock MHz
-        run {
+        if (showGpu) {
             val y = nextBaseline()
             drawOsdText(canvas, "GPU", xLabel, y, colGpu, mainTextPx, Paint.Align.LEFT)
             if (s.thermals.gpuC > 0.5f) drawValueWithUnit(canvas, "${s.thermals.gpuC.toInt()}", "°C", xC1, y)
@@ -227,8 +274,7 @@ class AfterburnerOverlayView(context: Context) : View(context) {
             else drawNa(canvas, xC3, y)
         }
 
-        // Row 2: CPU  |  temp °C  |  load %  |  top clock MHz
-        run {
+        if (showCpu) {
             val y = nextBaseline()
             drawOsdText(canvas, "CPU", xLabel, y, colCpu, mainTextPx, Paint.Align.LEFT)
             if (s.thermals.cpuC > 0.5f) drawValueWithUnit(canvas, "${s.thermals.cpuC.toInt()}", "°C", xC1, y)
@@ -238,18 +284,16 @@ class AfterburnerOverlayView(context: Context) : View(context) {
             else drawNa(canvas, xC3, y)
         }
 
-        // Row 3: SOC  |  soc temp °C
-        run {
+        if (showSoc) {
             val y = nextBaseline()
             drawOsdText(canvas, "SOC", xLabel, y, colSoc, mainTextPx, Paint.Align.LEFT)
             if (s.thermals.socC > 0.5f) drawValueWithUnit(canvas, String.format("%.1f", s.thermals.socC), "°C", xC1, y)
             else drawNa(canvas, xC1, y)
         }
 
-        // Row 4: BAT  |  bat temp °C  |  level %  |  power W
-        run {
+        if (showBat) {
             val y = nextBaseline()
-            drawOsdText(canvas, "BAT", xLabel, y, colBat, mainTextPx, Paint.Align.LEFT)
+            drawOsdText(canvas, if (s.boomerModeActive) "PSU" else "BAT", xLabel, y, colBat, mainTextPx, Paint.Align.LEFT)
             if (s.thermals.batteryC > 0.5f) drawValueWithUnit(canvas, String.format("%.1f", s.thermals.batteryC), "°C", xC1, y)
             else drawNa(canvas, xC1, y)
             if (s.batteryPercent > 0) drawValueWithUnit(canvas, "${s.batteryPercent}", "%", xC2, y)
@@ -258,8 +302,7 @@ class AfterburnerOverlayView(context: Context) : View(context) {
             else drawNa(canvas, xC3, y)
         }
 
-        // Row 5: RAM  |  used MB  |  usage %
-        run {
+        if (showRam) {
             val y = nextBaseline()
             drawOsdText(canvas, "RAM", xLabel, y, colRam, mainTextPx, Paint.Align.LEFT)
             if (s.ramUsedMb > 0L) drawValueWithUnit(canvas, "${s.ramUsedMb}", "MB", xC1, y)
@@ -267,29 +310,36 @@ class AfterburnerOverlayView(context: Context) : View(context) {
             if (s.ramTotalMb > 0L) drawValueWithUnit(canvas, "${s.ramPercent}", "%", xC2, y)
         }
 
-        // Row 6: DDR  |  ddr speed MHz  |  ddr temp °C (when exposed)
-        run {
+        if (showDdr) {
             val y = nextBaseline()
-            drawOsdText(canvas, "DDR", xLabel, y, colDdr, mainTextPx, Paint.Align.LEFT)
+            drawOsdText(canvas, if (s.boomerModeActive) "DDR2" else "DDR", xLabel, y, colDdr, mainTextPx, Paint.Align.LEFT)
             if (s.ddrFreqMhz > 0) drawValueWithUnit(canvas, "${s.ddrFreqMhz}", "MHz", xC1, y)
             else drawNa(canvas, xC1, y)
             if (s.thermals.ddrC > 0.5f) drawValueWithUnit(canvas, "${s.thermals.ddrC.toInt()}", "°C", xC2, y)
         }
 
-        // Row 7: OGL / VK / FPS  |  FPS  |  frametime ms  |  render viewport WxH (or VULKAN / OPENGLES)
-        run {
+        if (showFps || rowIdx == 0) {
             val y = nextBaseline()
             val apiUpper = s.graphicsApi.uppercase()
             val isVulkan = apiUpper == "VK" || apiUpper == "VULKAN"
             val isOpenGl = apiUpper == "GL" || apiUpper == "GLES" || apiUpper == "OGL" || apiUpper == "OPENGL" || apiUpper == "OPENGLES" || apiUpper == "OPENGL ES"
+            val isD3d = apiUpper.startsWith("D3D") || apiUpper.startsWith("DIRECTX")
             val apiLabel = when {
+                isD3d -> "D3D9"
                 isVulkan -> "VK"
                 isOpenGl -> "OGL"
                 else -> "FPS"
             }
+            val apiFull = when {
+                isD3d -> "DirectX 9"
+                isVulkan -> "Vulkan"
+                isOpenGl -> "OpenGLES"
+                else -> ""
+            }
             val apiColor = when {
-                isVulkan -> Color.parseColor("#FF6D40") // Vibrant Vulkan orange-coral
-                isOpenGl -> Color.parseColor("#4FC3F7") // Crisp OpenGL ES sky-blue
+                isD3d -> Color.parseColor("#20E858")
+                isVulkan -> Color.parseColor("#FF6D40")
+                isOpenGl -> Color.parseColor("#4FC3F7")
                 else -> colFps
             }
             drawOsdText(canvas, apiLabel, xLabel, y, apiColor, mainTextPx, Paint.Align.LEFT)
@@ -300,26 +350,40 @@ class AfterburnerOverlayView(context: Context) : View(context) {
                 drawValueWithUnit(canvas, ftStr, "ms", xC2, y)
                 if (s.renderResolution.isNotBlank()) {
                     drawOsdText(canvas, s.renderResolution, xC3, y, colRes, smallTextPx, Paint.Align.RIGHT)
-                } else if (isVulkan || isOpenGl) {
-                    drawOsdText(canvas, if (isVulkan) "VULKAN" else "OPENGLES", xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
+                } else if (apiFull.isNotEmpty()) {
+                    drawOsdText(canvas, apiFull, xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
                 }
             } else {
                 drawValueWithUnit(canvas, "0.0", "FPS", xC1, y, colNa)
                 drawNa(canvas, xC2, y)
-                if (isVulkan || isOpenGl) {
-                    drawOsdText(canvas, if (isVulkan) "VULKAN" else "OPENGLES", xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
+                if (apiFull.isNotEmpty()) {
+                    drawOsdText(canvas, apiFull, xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
+                }
+            }
+
+            if (showLow01) {
+                val yLow = nextBaseline()
+                drawOsdText(canvas, "0.1%", xLabel, yLow, colLow, mainTextPx, Paint.Align.LEFT)
+                if (s.fpsPointOneLow >= 0.1f) {
+                    drawValueWithUnit(canvas, String.format("%.1f", s.fpsPointOneLow), "FPS", xC1, yLow)
+                    drawOsdText(canvas, "LOW", xC2, yLow, colNa, unitTextPx, Paint.Align.RIGHT)
+                    if (s.renderResolution.isNotBlank() && apiFull.isNotEmpty()) {
+                        drawOsdText(canvas, apiFull, xC3, yLow, apiColor, smallTextPx, Paint.Align.RIGHT)
+                    }
+                } else {
+                    drawNa(canvas, xC1, yLow)
+                    drawOsdText(canvas, "LOW", xC2, yLow, colNa, unitTextPx, Paint.Align.RIGHT)
                 }
             }
         }
 
-        // Optional RTSS Live Frametime Graph (Style 1)
-        if (displayStyle == 1) {
-            val gTop = padV + rowCount * rowH + graphGap
+        if (shouldDrawGraph()) {
+            val gTop = padV + rowIdx * rowH + graphGap
             val gBot = gTop + graphH
             val gLeft = padH
             val gRight = xC3
             graphRect.set(gLeft, gTop, gRight, gBot)
-            canvas.drawRoundRect(graphRect, 3f * density, 3f * density, graphBgPaint)
+            canvas.drawRoundRect(graphRect, 3f * density * uiScale, 3f * density * uiScale, graphBgPaint)
 
             val y16 = gBot - (16.67f / 50f) * graphH
             val y33 = gBot - (33.33f / 50f) * graphH
@@ -335,7 +399,6 @@ class AfterburnerOverlayView(context: Context) : View(context) {
                 var segLen = 0
                 var lastX = 0f
                 var lastY = 0f
-                // A segment of exactly one point draws nothing with a Path, so render it as a dot
                 fun flushLoneDot() {
                     if (started && segLen == 1) {
                         canvas.drawCircle(lastX, lastY, graphLinePaint.strokeWidth * 0.75f, graphDotPaint)
@@ -345,7 +408,7 @@ class AfterburnerOverlayView(context: Context) : View(context) {
                     val ft = ftHistory[i]
                     if (ft <= 0f) { flushLoneDot(); started = false; segLen = 0; continue }
                     val x = gLeft + (startIdx + i) * stepX
-                    val y = gBot - (ft.coerceIn(0f, 50f) / 50f) * (graphH - 2f * density) - 1f * density
+                    val y = gBot - (ft.coerceIn(0f, 50f) / 50f) * (graphH - 2f * density * uiScale) - 1f * density * uiScale
                     if (!started) {
                         graphPath.moveTo(x, y)
                         started = true

@@ -286,10 +286,38 @@ private fun PerfCatRootShell(
                         .statusBarsPadding()
                         .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 8.dp)
                 ) {
+                    var logoTapCount by remember { mutableIntStateOf(0) }
+                    var lastLogoTapMs by remember { mutableStateOf(0L) }
                     Image(
                         painter = painterResource(id = R.drawable.ic_perfcat_logo),
                         contentDescription = "PerfCat",
-                        modifier = Modifier.size(30.dp)
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                val now = System.currentTimeMillis()
+                                if (now - lastLogoTapMs > 2500L) logoTapCount = 0
+                                lastLogoTapMs = now
+                                logoTapCount++
+                                if (logoTapCount in 5..6) {
+                                    val left = 7 - logoTapCount
+                                    Toast.makeText(context, "$left more tap${if (left == 1) "" else "s"} for Boomer PC Mode...", Toast.LENGTH_SHORT).show()
+                                } else if (logoTapCount >= 7) {
+                                    logoTapCount = 0
+                                    val next = !prefs.boomerPcMode
+                                    prefs.boomerPcMode = next
+                                    PerfCatApp.instance.repository.triggerImmediateRefresh()
+                                    if (prefs.anyOverlayEnabled() && Settings.canDrawOverlays(context)) {
+                                        OverlayService.sync(context)
+                                    }
+                                    val msg = if (next) {
+                                        "CRT warmed up! Boomer PC Mode ON (Pentium 4 HT + GeForce 8800 GT)"
+                                    } else {
+                                        "Boomer PC Mode OFF — back to mobile silicon"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            }
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
@@ -300,10 +328,11 @@ private fun PerfCatRootShell(
                             color = MiuixTheme.colorScheme.onSurface
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        val (badgeText, badgeCol) = when (liveSnap.privilegeMode) {
-                            PrivilegeMode.ROOT -> (if (DeviceCaps.isDuchamp) "ROOT" else "ROOT") to Color(0xFF22C55E)
-                            PrivilegeMode.SHIZUKU -> "SHIZUKU" to Color(0xFF38BDF8)
-                            PrivilegeMode.BASIC -> "BASIC" to Color(0xFFEAB308)
+                        val (badgeText, badgeCol) = when {
+                            liveSnap.boomerModeActive -> "BOOMER PC" to Color(0xFFFF7800)
+                            liveSnap.privilegeMode == PrivilegeMode.ROOT -> "ROOT" to Color(0xFF22C55E)
+                            liveSnap.privilegeMode == PrivilegeMode.SHIZUKU -> "SHIZUKU" to Color(0xFF38BDF8)
+                            else -> "BASIC" to Color(0xFFEAB308)
                         }
                         Box(
                             modifier = Modifier
