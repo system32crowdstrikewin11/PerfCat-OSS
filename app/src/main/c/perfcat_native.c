@@ -11,7 +11,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #define MAX_CPUS 12
@@ -1258,44 +1263,148 @@ static void handle_write(const char *path, const char *val) {
     else puts("OK");
 }
 
-int main(void) {
-    setvbuf(stdout, NULL, _IOFBF, 16384);
-    char line[1024];
-    while (fgets(line, sizeof(line), stdin)) {
-        trim_inplace(line);
-        if (!line[0]) continue;
-        if (strcmp(line, "QUIT") == 0) {
-            puts("@@END@@");
-            fflush(stdout);
-            break;
-        } else if (strcmp(line, "INIT") == 0) {
-            handle_init();
-        } else if (strcmp(line, "TELEM") == 0) {
-            handle_telem();
-        } else if (strncmp(line, "PROCS", 5) == 0) {
-            int lim = 160;
-            sscanf(line + 5, "%d", &lim);
-            handle_procs(lim);
-        } else if (strncmp(line, "PIDOF ", 6) == 0) {
-            handle_pidof(line + 6);
-        } else if (strncmp(line, "THREADS ", 8) == 0) {
-            int pid = 0, lim = 6;
-            sscanf(line + 8, "%d %d", &pid, &lim);
-            handle_threads(pid, lim);
-        } else if (strncmp(line, "READ ", 5) == 0) {
-            handle_read(line + 5);
-        } else if (strncmp(line, "WRITE ", 6) == 0) {
-            char *p = line + 6;
-            char *sp = strchr(p, ' ');
-            if (sp) {
-                *sp = '\0';
-                handle_write(p, sp + 1);
-            } else {
-                puts("ERR:ARGS");
-            }
-        }
+static void handle_exec_shell(const char *cmd) {
+    if (!cmd || !cmd[0]) return;
+    size_t clen = strlen(cmd);
+    char *wrapped = (char *)malloc(clen + 16);
+    if (!wrapped) return;
+    snprintf(wrapped, clen + 16, "(%s) 2>&1", cmd);
+    FILE *fp = popen(wrapped, "r");
+    free(wrapped);
+    if (!fp) return;
+    char buf[4096];
+    size_t n;
+    int last_nl = 1;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        fwrite(buf, 1, n, stdout);
+        last_nl = (buf[n - 1] == '\n');
+    }
+    if (!last_nl) fputc('\n', stdout);
+    pclose(fp);
+}
+
+static int dispatch_line(char *line) {
+    trim_inplace(line);
+    if (!line[0]) return 0;
+    if (strcmp(line, "QUIT") == 0) {
         puts("@@END@@");
         fflush(stdout);
+        return 1;
+    } else if (strcmp(line, "STOP_SERVER") == 0) {
+        puts("OK");
+        puts("@@END@@");
+        fflush(stdout);
+        return 2;
+    } else if (strcmp(line, "INIT") == 0) {
+        handle_init();
+    } else if (strcmp(line, "TELEM") == 0) {
+        handle_telem();
+    } else if (strncmp(line, "PROCS", 5) == 0) {
+        int lim = 160;
+        sscanf(line + 5, "%d", &lim);
+        handle_procs(lim);
+    } else if (strncmp(line, "PIDOF ", 6) == 0) {
+        handle_pidof(line + 6);
+    } else if (strncmp(line, "THREADS ", 8) == 0) {
+        int pid = 0, lim = 6;
+        sscanf(line + 8, "%d %d", &pid, &lim);
+        handle_threads(pid, lim);
+    } else if (strncmp(line, "READ ", 5) == 0) {
+        handle_read(line + 5);
+    } else if (strncmp(line, "WRITE ", 6) == 0) {
+        char *p = line + 6;
+        char *sp = strchr(p, ' ');
+        if (sp) {
+            *sp = '\0';
+            handle_write(p, sp + 1);
+        } else {
+            puts("ERR:ARGS");
+        }
+    } else if (strncmp(line, "EXEC ", 5) == 0) {
+        handle_exec_shell(line + 5);
+    }
+    puts("@@END@@");
+    fflush(stdout);
+    return 0;
+}
+
+/* Loopback-only authenticated ADB shell server (127.0.0.1:<port>) for non-root USB/Wireless ADB activation */
+static int run_adb_tcp_server(int port, const char *token) {
+    signal(SIGPIPE, SIG_IGN);
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    if (srv < 0) return 1;
+    int opt = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((uint16_t)port);
+    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(srv);
+        return 2;
+    }
+    if (listen(srv, 8) < 0) {
+        close(srv);
+        return 3;
+    }
+
+    int orig_stdout = dup(STDOUT_FILENO);
+    int stop_all = 0;
+    char line[4096];
+
+    while (!stop_all) {
+        int cli = accept(srv, NULL, NULL);
+        if (cli < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        struct timeval tv;
+        tv.tv_sec = 8;
+        tv.tv_usec = 0;
+        setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        setsockopt(cli, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+        int rfd = dup(cli);
+        if (rfd < 0) { close(cli); continue; }
+        FILE *in = fdopen(rfd, "r");
+        if (!in) { close(rfd); close(cli); continue; }
+
+        if (fgets(line, sizeof(line), in)) {
+            trim_inplace(line);
+            if (strncmp(line, "AUTH ", 5) == 0 && strcmp(line + 5, token) == 0) {
+                fflush(stdout);
+                dup2(cli, STDOUT_FILENO);
+                setvbuf(stdout, NULL, _IOFBF, 16384);
+                while (fgets(line, sizeof(line), in)) {
+                    int rc = dispatch_line(line);
+                    if (rc == 1) break;
+                    if (rc == 2) { stop_all = 1; break; }
+                }
+                fflush(stdout);
+                if (orig_stdout >= 0) dup2(orig_stdout, STDOUT_FILENO);
+            }
+        }
+        fclose(in);
+        close(cli);
+    }
+
+    if (orig_stdout >= 0) close(orig_stdout);
+    close(srv);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc >= 4 && strcmp(argv[1], "--adb-server") == 0) {
+        int port = atoi(argv[2]);
+        if (port < 1024 || port > 65535 || !argv[3][0]) return 1;
+        return run_adb_tcp_server(port, argv[3]);
+    }
+    setvbuf(stdout, NULL, _IOFBF, 16384);
+    char line[4096];
+    while (fgets(line, sizeof(line), stdin)) {
+        if (dispatch_line(line) != 0) break;
     }
     return 0;
 }

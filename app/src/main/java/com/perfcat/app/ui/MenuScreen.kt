@@ -80,6 +80,18 @@ fun MenuScreen(
                     enabled = hasPriv
                 ) { onOpenSub(SubScreen.AppTools) }
             )
+            MenuTileRow(
+                left = MenuTile(
+                    PcIcon.WRENCH, Color(0xFF10B981), "Shell Terminal",
+                    "BusyBox, Shizuku, ADB & Basic",
+                    enabled = true
+                ) { onOpenSub(SubScreen.Terminal) },
+                right = MenuTile(
+                    PcIcon.ANDROID, Color(0xFF14B8A6), "ADB / Wireless",
+                    if (live.privilegeMode == PrivilegeMode.ADB) "ADB Daemon Connected" else "Start via USB / Wi-Fi ADB",
+                    enabled = true
+                ) { onOpenSub(SubScreen.AdbSetup) }
+            )
         }
         item {
             SmallTitle(text = if (isRoot) "Hardware Tuning (Root Unlocked)" else "Hardware Tuning (Root Only)")

@@ -106,7 +106,7 @@ fun KernelManagerScreen(
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = if (live.privilegeMode == PrivilegeMode.BASIC) "Root Required (Basic Mode)" else "Root Required (Shizuku Mode)",
+                            text = when (live.privilegeMode) { PrivilegeMode.BASIC -> "Root Required (Basic Mode)"; PrivilegeMode.ADB -> "Root Required (ADB Mode)"; else -> "Root Required (Shizuku Mode)" },
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFFEAB308)
@@ -359,6 +359,7 @@ private fun formatDurationCompact(ms: Long): String {
 
 @Composable
 fun KernelInspectorScreen(onBack: () -> Unit) {
+    val scope = rememberCoroutineScope()
     val live by PerfCatApp.instance.repository.telemetry.collectAsState()
     val isRoot = live.privilegeMode == PrivilegeMode.ROOT
 

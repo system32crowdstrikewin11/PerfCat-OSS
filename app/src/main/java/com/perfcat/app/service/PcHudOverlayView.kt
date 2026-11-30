@@ -205,6 +205,7 @@ class PcHudOverlayView(context: Context) : View(context) {
     }
 
     private fun splitGpuName(s: LiveTelemetry): Pair<String, String> {
+        if (s.boomerPreset == 1) return "NVIDIA GEFORCE GTX" to "1050"
         if (s.boomerModeActive) return "NVIDIA GEFORCE" to "8800 GT"
         val r = s.gpuRenderer.trim()
         return when {
@@ -217,6 +218,7 @@ class PcHudOverlayView(context: Context) : View(context) {
     }
 
     private fun splitSocName(s: LiveTelemetry): Pair<String, String> {
+        if (s.boomerPreset == 1) return "INTEL CORE i5" to "6500"
         if (s.boomerModeActive) return "INTEL PENTIUM 4" to "3.4G HT"
         val raw = s.socName.substringBefore("(").trim()
         val up = raw.uppercase()
@@ -279,7 +281,7 @@ class PcHudOverlayView(context: Context) : View(context) {
                 val yDdr = stepY(rowH)
                 drawTxt(canvas, if (s.boomerModeActive) "VRAM" else "DDR", xL, yDdr, colGreen, rowTextPx, Paint.Align.LEFT)
                 if (s.boomerModeActive) {
-                    drawRowVal(canvas, "482", "MB", xR, yDdr)
+                    drawRowVal(canvas, "${s.simVramUsedMb.takeIf { it > 0 } ?: 482}", "MB", xR, yDdr)
                 } else if (s.ddrFreqMhz > 0) {
                     drawRowVal(canvas, "${s.ddrFreqMhz}", "MHz", xR, yDdr)
                 } else {
@@ -313,7 +315,11 @@ class PcHudOverlayView(context: Context) : View(context) {
             }
 
             if (showBat) {
-                val wattsAbs = if (s.bypass.bypassActive && s.bypass.cableDrawW > 0f) s.bypass.cableDrawW else abs(s.powerWatts)
+                val wattsAbs = when {
+                    s.boomerModeActive && s.simCpuPowerW > 0.5f -> s.simCpuPowerW
+                    s.bypass.bypassActive && s.bypass.cableDrawW > 0f -> s.bypass.cableDrawW
+                    else -> abs(s.powerWatts)
+                }
                 val yPwr = stepY(rowH)
                 drawTxt(canvas, "power", xL, yPwr, colRed, rowTextPx, Paint.Align.LEFT)
                 if (wattsAbs > 0.05f) drawRowVal(canvas, String.format("%.1f", wattsAbs), "W", xR, yPwr)
@@ -341,7 +347,9 @@ class PcHudOverlayView(context: Context) : View(context) {
             val isD3d = apiUpper.startsWith("D3D") || apiUpper.startsWith("DIRECTX")
             val isVulkan = apiUpper == "VK" || apiUpper == "VULKAN"
             val isOpenGl = apiUpper == "GL" || apiUpper == "GLES" || apiUpper == "OGL" || apiUpper == "OPENGL" || apiUpper == "OPENGLES" || apiUpper == "OPENGL ES"
+            val isD3d11 = apiUpper == "D3D11" || apiUpper.contains("11")
             val apiText = when {
+                isD3d11 -> "D3D11"
                 isD3d -> "D3D9"
                 isVulkan -> "Vulkan"
                 isOpenGl -> "OpenGLES"

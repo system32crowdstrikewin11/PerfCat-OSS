@@ -312,7 +312,7 @@ class AfterburnerOverlayView(context: Context) : View(context) {
 
         if (showDdr) {
             val y = nextBaseline()
-            drawOsdText(canvas, if (s.boomerModeActive) "DDR2" else "DDR", xLabel, y, colDdr, mainTextPx, Paint.Align.LEFT)
+            drawOsdText(canvas, when (s.boomerPreset) { 1 -> "DDR4"; 2 -> "DDR2"; else -> "DDR" }, xLabel, y, colDdr, mainTextPx, Paint.Align.LEFT)
             if (s.ddrFreqMhz > 0) drawValueWithUnit(canvas, "${s.ddrFreqMhz}", "MHz", xC1, y)
             else drawNa(canvas, xC1, y)
             if (s.thermals.ddrC > 0.5f) drawValueWithUnit(canvas, "${s.thermals.ddrC.toInt()}", "°C", xC2, y)
@@ -324,13 +324,16 @@ class AfterburnerOverlayView(context: Context) : View(context) {
             val isVulkan = apiUpper == "VK" || apiUpper == "VULKAN"
             val isOpenGl = apiUpper == "GL" || apiUpper == "GLES" || apiUpper == "OGL" || apiUpper == "OPENGL" || apiUpper == "OPENGLES" || apiUpper == "OPENGL ES"
             val isD3d = apiUpper.startsWith("D3D") || apiUpper.startsWith("DIRECTX")
+            val isD3d11 = apiUpper == "D3D11" || apiUpper.contains("11")
             val apiLabel = when {
+                isD3d11 -> "D3D11"
                 isD3d -> "D3D9"
                 isVulkan -> "VK"
                 isOpenGl -> "OGL"
                 else -> "FPS"
             }
             val apiFull = when {
+                isD3d11 -> "DirectX 11"
                 isD3d -> "DirectX 9"
                 isVulkan -> "Vulkan"
                 isOpenGl -> "OpenGLES"

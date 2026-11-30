@@ -55,6 +55,8 @@ import com.perfcat.app.R
 import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.PrivilegeMode
 import com.perfcat.app.root.RootShell
+import com.perfcat.app.root.AdbBridge
+import com.perfcat.app.root.PcSimulator
 import com.perfcat.app.root.ShizukuBridge
 import com.perfcat.app.service.OverlayService
 import com.perfcat.app.service.PerfCatDaemonService
@@ -79,6 +81,8 @@ sealed class SubScreen {
     data object AppTools : SubScreen()
     data object KernelManager : SubScreen()
     data object KernelInspector : SubScreen()
+    data object Terminal : SubScreen()
+    data object AdbSetup : SubScreen()
     data object Settings : SubScreen()
 }
 
@@ -96,6 +100,7 @@ class MainActivity : ComponentActivity() {
         }
         batteryOptIgnored = BatteryOptHelper.isIgnoringBatteryOptimizations(this)
         ShizukuBridge.init(this)
+        CoroutineScope(Dispatchers.IO).launch { AdbBridge.prepareStartScript(this@MainActivity); AdbBridge.probeNow() }
 
         setContent {
             val isDark = isSystemInDarkTheme()
@@ -282,7 +287,9 @@ private fun PerfCatRootShell(
                     onOpenInspector = { subStack.add(SubScreen.KernelInspector) }
                 )
                 SubScreen.KernelInspector -> KernelInspectorScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
-                SubScreen.Settings -> SettingsScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
+                SubScreen.Terminal -> TerminalScreen(onBack = { subStack.removeAt(subStack.lastIndex) }, onOpenAdbSetup = { subStack.add(SubScreen.AdbSetup) })
+                SubScreen.AdbSetup -> AdbSetupScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
+                SubScreen.Settings -> SettingsScreen(onBack = { subStack.removeAt(subStack.lastIndex) }, onOpenAdbSetup = { subStack.add(SubScreen.AdbSetup) })
             }
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
@@ -311,16 +318,16 @@ private fun PerfCatRootShell(
                                     Toast.makeText(context, "$left more tap${if (left == 1) "" else "s"} for Boomer PC Mode...", Toast.LENGTH_SHORT).show()
                                 } else if (logoTapCount >= 7) {
                                     logoTapCount = 0
-                                    val next = !prefs.boomerPcMode
-                                    prefs.boomerPcMode = next
+                                    val nextPreset = (prefs.boomerPcPreset + 1) % 3
+                                    prefs.boomerPcPreset = nextPreset
                                     PerfCatApp.instance.repository.triggerImmediateRefresh()
                                     if (prefs.anyOverlayEnabled() && Settings.canDrawOverlays(context)) {
                                         OverlayService.sync(context)
                                     }
-                                    val msg = if (next) {
-                                        "CRT warmed up! Boomer PC Mode ON (Pentium 4 HT + GeForce 8800 GT)"
-                                    } else {
-                                        "Boomer PC Mode OFF — back to mobile silicon"
+                                    val msg = when (nextPreset) {
+                                        PcSimulator.PRESET_GTX1050 -> "PC Sim ON: GTX 1050 2GB + Core i5-6500 (DX11 1080p)"
+                                        PcSimulator.PRESET_8800GT -> "Retro Boomer PC ON: GeForce 8800 GT + Pentium 4 HT (DX9)"
+                                        else -> "PC Sim OFF — back to real mobile silicon"
                                     }
                                     Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                 }
@@ -336,9 +343,11 @@ private fun PerfCatRootShell(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         val (badgeText, badgeCol) = when {
+                            liveSnap.boomerPreset == PcSimulator.PRESET_GTX1050 -> "GTX 1050" to Color(0xFF22E858)
                             liveSnap.boomerModeActive -> "BOOMER PC" to Color(0xFFFF7800)
                             liveSnap.privilegeMode == PrivilegeMode.ROOT -> "ROOT" to Color(0xFF22C55E)
                             liveSnap.privilegeMode == PrivilegeMode.SHIZUKU -> "SHIZUKU" to Color(0xFF38BDF8)
+                            liveSnap.privilegeMode == PrivilegeMode.ADB -> "ADB" to Color(0xFF14B8A6)
                             else -> "BASIC" to Color(0xFFEAB308)
                         }
                         Box(

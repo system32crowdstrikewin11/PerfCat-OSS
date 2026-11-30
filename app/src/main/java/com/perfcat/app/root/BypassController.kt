@@ -220,15 +220,19 @@ object BypassController {
         curSpoof: Boolean
     ): BypassStatus {
         val nodeWritable = map["w"] == "1"
-        val curNode = map["n"]?.toLongOrNull() ?: -1L
-        val bypassOn = curNode == 0L
-        val stStr = map["st"].orEmpty().ifBlank { "Unknown" }
+        var curNode = map["n"]?.toLongOrNull() ?: -1L
+        var bypassOn = curNode == 0L
+        var statusSpoofNow = statusSpoof
+        var curSpoofNow = curSpoof
+        var stStr = map["st"].orEmpty().ifBlank { "Unknown" }
 
         val usbOnline = map["usb_on"] == "1"
         val acOnline = map["ac_on"] == "1"
         val usbPresent = map["up_usb"] == "1"
         val usbV = map["uv"]?.toLongOrNull() ?: 0L
-        val plugged = usbOnline || acOnline || (usbPresent && (usbV > 3000L || !stStr.equals("Discharging", ignoreCase = true)))
+        val usbVMv = if (usbV > 100_000L) usbV / 1000L else usbV
+        // Reliable VBUS/online check: NEVER compare raw uV against 3000 and NEVER rely on spoofed "Not charging" status!
+        val plugged = usbOnline || acOnline || (usbPresent && usbVMv >= 3800L)
 
         val usbI = map["ui"]?.toLongOrNull() ?: 0L
         val batCur = map["bc"]?.toLongOrNull() ?: 0L
@@ -238,9 +242,17 @@ object BypassController {
         val isVal = map["isv"] == "1"
         val savedNormal = map["save"]?.toLongOrNull() ?: if (curNode > 0L) curNode else DEFAULT_NORMAL
 
-        if (!plugged && prefs.bypassAutoUnplug && bypassOn) {
+        if (!plugged && prefs.bypassAutoUnplug && (bypassOn || statusSpoofNow || curSpoofNow)) {
             disableBypass()
-            lastMessage = "Charger unplugged: normal charging restored"
+            if (!prefs.bypassThresholdEnabled) {
+                prefs.bypassDesired = false
+            }
+            bypassOn = false
+            statusSpoofNow = false
+            curSpoofNow = false
+            curNode = savedNormal
+            stStr = "Discharging"
+            lastMessage = "Charger unplugged: Bypass turned OFF"
         }
 
         if (prefs.bypassThresholdEnabled && plugged && nodeWritable) {
@@ -258,7 +270,7 @@ object BypassController {
             }
         }
 
-        if (curSpoof) {
+        if (curSpoofNow) {
             if (bypassOn && plugged) {
                 val sign = if (prefs.bypassCurrentSignNegative) "-" else ""
                 val ua = usbI * 1000L
@@ -289,16 +301,16 @@ object BypassController {
             cableHist.clear()
         }
 
-        val realUa = if (curSpoof && bmsCur != null) bmsCur else batCur
+        val realUa = if (curSpoofNow && bmsCur != null) bmsCur else batCur
         val realMa = if (kotlin.math.abs(realUa) > 20_000L) (realUa / 1000L).toInt() else realUa.toInt()
-        val spoofMa = if (curSpoof) (batCur / 1000L).toInt() else null
+        val spoofMa = if (curSpoofNow) (batCur / 1000L).toInt() else null
 
         return BypassStatus(
             nodeAvailable = nodeWritable,
             bypassActive = bypassOn,
             chargerPlugged = plugged,
-            statusSpoofMounted = statusSpoof,
-            currentSpoofMounted = curSpoof,
+            statusSpoofMounted = statusSpoofNow,
+            currentSpoofMounted = curSpoofNow,
             reportedStatus = stStr,
             realCurrentMa = realMa,
             spoofedCurrentMa = spoofMa,

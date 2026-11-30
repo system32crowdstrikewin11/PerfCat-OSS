@@ -84,7 +84,7 @@ fun TunerScreen(isVisible: Boolean = true) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = when (live.privilegeMode) { PrivilegeMode.SHIZUKU -> "Disabled in Shizuku Mode"; PrivilegeMode.BASIC -> "Disabled in Basic Mode"; else -> "Root Access Required" },
+                            text = when (live.privilegeMode) { PrivilegeMode.SHIZUKU -> "Disabled in Shizuku Mode"; PrivilegeMode.ADB -> "Disabled in ADB Mode"; PrivilegeMode.BASIC -> "Disabled in Basic Mode"; else -> "Root Access Required" },
                             fontSize = 16.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFFEAB308)

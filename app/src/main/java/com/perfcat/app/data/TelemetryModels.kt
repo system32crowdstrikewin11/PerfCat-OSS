@@ -101,6 +101,11 @@ data class LiveTelemetry(
     val recentFrameTimesMs: List<Float> = emptyList(),
     val maxFrameTimeMs: Float = 0f,
     val boomerModeActive: Boolean = false,
+    val boomerPreset: Int = 0,
+    val simVramUsedMb: Int = 0,
+    val simVramTotalMb: Int = 0,
+    val simGpuPowerW: Float = 0f,
+    val simCpuPowerW: Float = 0f,
     val topProcesses: List<ProcessStat> = emptyList(),
     val topThreads: List<ThreadStat> = emptyList(),
     val bypass: BypassStatus = BypassStatus()

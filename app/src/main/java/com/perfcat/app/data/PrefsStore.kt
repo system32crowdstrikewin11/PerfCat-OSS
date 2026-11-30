@@ -96,10 +96,24 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("ov_show_graph", true)
         set(v) = prefs.edit().putBoolean("ov_show_graph", v).apply()
 
-    /** Easter egg: tap the PerfCat logo 7 times to toggle classic Boomer PC fake stats! */
+    /** Easter egg preset: 0 = Off, 1 = GTX 1050 2GB + i5-6500 (DX11 1080p), 2 = 8800 GT + P4 (DX9 1024x768) */
+    var boomerPcPreset: Int
+        get() = prefs.getInt("boomer_pc_preset", if (prefs.getBoolean("boomer_pc_mode", false)) 1 else 0).coerceIn(0, 2)
+        set(v) = prefs.edit().putInt("boomer_pc_preset", v.coerceIn(0, 2)).putBoolean("boomer_pc_mode", v != 0).apply()
+
     var boomerPcMode: Boolean
-        get() = prefs.getBoolean("boomer_pc_mode", false)
-        set(v) = prefs.edit().putBoolean("boomer_pc_mode", v).apply()
+        get() = boomerPcPreset != 0
+        set(v) { boomerPcPreset = if (v) 1 else 0 }
+
+    /** Per-install random auth token for localhost ADB loopback daemon */
+    val adbAuthToken: String
+        get() {
+            val cur = prefs.getString("adb_auth_token", null)
+            if (!cur.isNullOrBlank()) return cur
+            val gen = java.util.UUID.randomUUID().toString().replace("-", "").take(24)
+            prefs.edit().putString("adb_auth_token", gen).apply()
+            return gen
+        }
 
     fun resetOverlayCustomization() {
         prefs.edit()

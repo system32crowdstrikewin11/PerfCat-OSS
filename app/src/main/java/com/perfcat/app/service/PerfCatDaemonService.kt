@@ -92,7 +92,10 @@ class PerfCatDaemonService : Service() {
                 }
                 Intent.ACTION_POWER_DISCONNECTED -> {
                     androidPlugged = false
-                    scope.launch { runGuardTick(reason = "power_disconnected") }
+                    scope.launch {
+                        runGuardTick(reason = "power_disconnected")
+                        app.repository.triggerImmediateRefresh()
+                    }
                 }
             }
         }
@@ -197,17 +200,26 @@ class PerfCatDaemonService : Service() {
         val curNode = RootShell.readFile("/sys/class/power_supply/battery/constant_charge_current").toLongOrNull() ?: -1L
         val batCap = RootShell.readFile("/sys/class/power_supply/battery/capacity").toIntOrNull()
             ?: androidBatPct.takeIf { it >= 0 } ?: 0
-        val usbOn = RootShell.readFile("/sys/class/power_supply/usb/online") == "1"
-        val acOn = RootShell.readFile("/sys/class/power_supply/ac/online") == "1"
-        val usbPresent = RootShell.readFile("/sys/class/power_supply/usb/present") == "1"
-        val usbVolt = RootShell.readFile("/sys/class/power_supply/usb/voltage_now").toLongOrNull() ?: 0L
-        val statusStr = RootShell.readFile("/sys/class/power_supply/battery/status")
+        val usbOnRaw = RootShell.readFile("/sys/class/power_supply/usb/online").trim()
+        val acOnRaw = RootShell.readFile("/sys/class/power_supply/ac/online").trim()
+        val usbOn = usbOnRaw == "1"
+        val acOn = acOnRaw == "1"
+        val usbPresent = RootShell.readFile("/sys/class/power_supply/usb/present").trim() == "1"
+        val usbVoltRaw = RootShell.readFile("/sys/class/power_supply/usb/voltage_now").toLongOrNull() ?: 0L
+        val usbVoltMv = if (usbVoltRaw > 100_000L) usbVoltRaw / 1000L else usbVoltRaw
+        val hasSysfsPlug = usbOnRaw.isNotEmpty() || acOnRaw.isNotEmpty()
 
-        val plugged = androidPlugged || usbOn || acOn ||
-            (usbPresent && (usbVolt > 3000L || !statusStr.equals("Discharging", ignoreCase = true)))
+        // Hardware sysfs is ground truth when readable (never fooled by stale Android sticky broadcast or spoofed "Not charging" status!)
+        val plugged = if (reason == "power_disconnected" && !usbOn && !acOn && usbVoltMv < 3800L) {
+            false
+        } else if (hasSysfsPlug) {
+            usbOn || acOn || (usbPresent && usbVoltMv >= 3800L)
+        } else {
+            androidPlugged
+        }
 
         var bypassActive = curNode == 0L
-        val bypassPolicyArmed = prefs.bypassDesired || prefs.bypassThresholdEnabled
+        var bypassPolicyArmed = prefs.bypassDesired || prefs.bypassThresholdEnabled
 
         // === 1. BYPASS CHARGING DRIFT GUARD (ONLY WHEN CHARGING IS AVAILABLE!) ===
         if (bypassPolicyArmed) {
@@ -270,17 +282,30 @@ class PerfCatDaemonService : Service() {
                     lastEvent = "Below threshold band ($batCap%): resumed normal charge"
                 }
             } else {
-                // Charger is UNPLUGGED -> NEVER turn on bypass!
-                if (bypassActive && prefs.bypassAutoUnplug) {
+                // Charger is UNPLUGGED -> turn off bypass immediately & unmount all spoofs!
+                val mnt = RootShell.readFile("/proc/1/mountinfo")
+                val anySpoof = mnt.contains(" - tmpfs ") && (mnt.contains("/battery/status ") || mnt.contains("/battery/current_now "))
+                if ((bypassActive || anySpoof) && prefs.bypassAutoUnplug) {
                     BypassController.disableBypass()
+                    if (!prefs.bypassThresholdEnabled) {
+                        prefs.bypassDesired = false
+                        bypassPolicyArmed = false
+                    }
                     bypassActive = false
-                    lastEvent = "Unplugged: normal charging restored (bypass armed)"
+                    lastEvent = if (prefs.bypassThresholdEnabled) "Unplugged: Bypass OFF (threshold armed)" else "Unplugged: Bypass turned OFF"
                 } else if (reason == "manual_check" || reason == "power_disconnected") {
-                    lastEvent = "Unplugged · Waiting for charger to engage bypass"
+                    lastEvent = "Unplugged · Waiting for charger"
                 }
             }
-        } else if (reason == "manual_check") {
-            lastEvent = "Health OK · Daemon active (${if (nativeOk) "Native C" else "Shell"})"
+        } else {
+            // Even if policy was already cleared, ensure no leftover node=0 or tmpfs spoof remains while unplugged
+            if (!plugged && prefs.bypassAutoUnplug && bypassActive) {
+                BypassController.disableBypass()
+                bypassActive = false
+                lastEvent = "Unplugged: restored normal charging"
+            } else if (reason == "manual_check") {
+                lastEvent = "Health OK · Daemon active (${if (nativeOk) "Native C" else "Shell"})"
+            }
         }
 
         // === 2. CHARGING LIMIT GUARD (input_suspend) ===

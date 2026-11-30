@@ -941,7 +941,7 @@ fun AppToolsScreen(onBack: () -> Unit) {
 }
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     val context = LocalContext.current
     val prefs = PerfCatApp.instance.prefs
     val scope = rememberCoroutineScope()
@@ -966,10 +966,11 @@ fun SettingsScreen(onBack: () -> Unit) {
     }
 
     if (showModeDialog) {
-        val modeKeys = listOf("auto", "basic", "shizuku", "root")
+        val modeKeys = listOf("auto", "basic", "adb", "shizuku", "root")
         val modeLabels = listOf(
-            "Auto (Root → Shizuku → Basic)",
+            "Auto (Root → Shizuku → ADB → Basic)",
             "Basic Mode (No Root / No Shizuku)",
+            "ADB / Wireless ADB Mode (Non-Root · No Shizuku)",
             "Shizuku Mode (Non-Root · Full FPS & Tools)",
             "Root Mode (Full Hardware Control)"
         )
@@ -1010,6 +1011,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     val modeDisplay = when (prefMode) {
                         "basic" -> "Basic"
+                        "adb" -> "ADB"
                         "shizuku" -> "Shizuku"
                         "root" -> "Root"
                         else -> "Auto (${live.privilegeMode})"
@@ -1020,6 +1022,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                         summary = when {
                             live.privilegeMode == PrivilegeMode.BASIC -> "Basic Mode: No root/Shizuku needed · Live RAM, Battery, CPU clocks & Choreographer FPS"
                             live.privilegeMode == PrivilegeMode.SHIZUKU -> "Shizuku active: Real-time SurfaceFlinger FPS, Overlays & App Tools; Root/Bypass disabled"
+                            live.privilegeMode == PrivilegeMode.ADB -> "ADB Daemon active (UID 2000): Real-time SurfaceFlinger FPS, Overlays, Terminal & App Tools"
                             DeviceCaps.canUseDuchampFeatures() -> "Root + duchamp: All hardware & Bypass features unlocked"
                             else -> "Root active (${DeviceCaps.deviceCodename}): Generic tuning & tools unlocked"
                         }
@@ -1047,6 +1050,14 @@ fun SettingsScreen(onBack: () -> Unit) {
                             Toast.makeText(context, "Binding PerfCat Shizuku UserService...", Toast.LENGTH_SHORT).show()
                         }
                     }
+
+                    MiuixValueRow(
+                        title = "Start with USB / Wireless ADB",
+                        value = if (live.privilegeMode == PrivilegeMode.ADB) "Active" else "Setup",
+                        summary = "Launch & elevate PerfCat via USB ADB or Wireless Debugging without Shizuku",
+                        valueColor = if (live.privilegeMode == PrivilegeMode.ADB) Color(0xFF22C55E) else Color(0xFF14B8A6),
+                        onClick = onOpenAdbSetup
+                    )
 
                     MiuixValueRow(
                         title = "Device Features",
@@ -1120,7 +1131,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v6.6.0 Universal Charge Control + Dynamic Clusters + Multi-SoC", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
+                    MiuixValueRow("PerfCat", "v6.7.0 GTX 1050 PC Sim + Bypass Unplug Fix + Shell Terminal + ADB/Wireless", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 SmallTitle(text = "Credits")

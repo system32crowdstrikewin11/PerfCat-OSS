@@ -258,7 +258,7 @@ fun OverviewScreen(isVisible: Boolean = true) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.fillMaxWidth()) {
                             PerfCatIcon(PcIcon.ANDROID, sky, size = 15.dp)
                             Text(text = "SDK ${Build.VERSION.SDK_INT}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
-                            val prefix = when { s.privilegeMode == PrivilegeMode.BASIC -> "BSC·"; s.privilegeMode == PrivilegeMode.SHIZUKU -> "SHZ·"; s.nativeEngineActive -> "C·"; else -> "" }
+                            val prefix = when { s.privilegeMode == PrivilegeMode.BASIC -> "BSC·"; s.privilegeMode == PrivilegeMode.SHIZUKU -> "SHZ·"; s.privilegeMode == PrivilegeMode.ADB -> "ADB·"; s.nativeEngineActive -> "C·"; else -> "" }
                             Text(text = "$prefix${s.pollLatencyMs}ms", fontSize = 10.sp, color = if (s.pollLatencyMs < 50) green else amber)
                         }
                         val h = s.uptimeSeconds / 3600

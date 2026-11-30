@@ -4,6 +4,7 @@ import android.os.Build
 
 enum class PrivilegeMode {
     BASIC,
+    ADB,
     SHIZUKU,
     ROOT
 }
@@ -41,6 +42,8 @@ object DeviceCaps {
     fun isRootMode(): Boolean = activeMode() == PrivilegeMode.ROOT
 
     fun isShizukuMode(): Boolean = activeMode() == PrivilegeMode.SHIZUKU
+
+    fun isAdbMode(): Boolean = activeMode() == PrivilegeMode.ADB
 
     fun isBasicMode(): Boolean = activeMode() == PrivilegeMode.BASIC
 

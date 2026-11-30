@@ -183,6 +183,7 @@ fun PowerScreen(isVisible: Boolean = true) {
                             val title = when {
                                 s.privilegeMode == PrivilegeMode.BASIC -> "Basic Mode · Live Battery Monitor"
                                 s.privilegeMode == PrivilegeMode.SHIZUKU -> "Charge Controls Disabled in Shizuku Mode"
+                                s.privilegeMode == PrivilegeMode.ADB -> "Charge Controls Disabled in ADB Mode"
                                 else -> "Root Access Required"
                             }
                             val body = when {

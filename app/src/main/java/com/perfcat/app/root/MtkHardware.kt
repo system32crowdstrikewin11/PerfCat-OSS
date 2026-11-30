@@ -999,7 +999,7 @@ object MtkHardware {
         var socC = parseTempC(thermMap["soc"]).takeIf { it > 0f } ?: cpuC
 
         // Non-root Shizuku fallback: read missing GPU/CPU/SoC temps from Android IThermalService
-        if ((cpuC <= 0.5f || gpuC <= 0.5f) && DeviceCaps.isShizukuMode()) {
+        if ((cpuC <= 0.5f || gpuC <= 0.5f) && (DeviceCaps.isShizukuMode() || DeviceCaps.isAdbMode())) {
             val (tsCpu, tsGpu, tsSkin) = readThermalServiceFallback()
             if (cpuC <= 0.5f && tsCpu > 0.5f) cpuC = tsCpu
             if (gpuC <= 0.5f && tsGpu > 0.5f) gpuC = tsGpu

@@ -137,6 +137,7 @@ object RootShell {
         val pref = preferredMode()
         val resolved = when (pref) {
             "basic" -> PrivilegeMode.BASIC
+            "adb" -> if (AdbBridge.isConnected()) PrivilegeMode.ADB else PrivilegeMode.BASIC
             "shizuku" -> {
                 if (ShizukuBridge.isConnected()) PrivilegeMode.SHIZUKU
                 else {
@@ -150,7 +151,11 @@ object RootShell {
                     PrivilegeMode.ROOT
                 } else {
                     ShizukuBridge.bindIfNeeded()
-                    if (ShizukuBridge.isConnected()) PrivilegeMode.SHIZUKU else PrivilegeMode.BASIC
+                    when {
+                        ShizukuBridge.isConnected() -> PrivilegeMode.SHIZUKU
+                        AdbBridge.isConnected() -> PrivilegeMode.ADB
+                        else -> PrivilegeMode.BASIC
+                    }
                 }
             }
         }
@@ -172,18 +177,21 @@ object RootShell {
     fun exec(command: String): String = when (activeMode()) {
         PrivilegeMode.ROOT -> frameworkCh.exec(command)
         PrivilegeMode.SHIZUKU -> ShizukuBridge.exec(command)
+        PrivilegeMode.ADB -> AdbBridge.exec(command)
         PrivilegeMode.BASIC -> ""
     }
 
     fun execWithExitCode(command: String): Pair<Int, String> = when (activeMode()) {
         PrivilegeMode.ROOT -> frameworkCh.execWithExitCode(command)
         PrivilegeMode.SHIZUKU -> ShizukuBridge.execWithExitCode(command)
+        PrivilegeMode.ADB -> AdbBridge.execWithExitCode(command)
         PrivilegeMode.BASIC -> -1 to ""
     }
 
     fun execFps(command: String): String = when (activeMode()) {
         PrivilegeMode.ROOT -> fpsCh.exec(command)
         PrivilegeMode.SHIZUKU -> ShizukuBridge.execFps(command)
+        PrivilegeMode.ADB -> AdbBridge.execFps(command)
         PrivilegeMode.BASIC -> ""
     }
 
@@ -216,6 +224,7 @@ object RootShell {
                 val fast = ShizukuBridge.readFile(path)
                 if (fast.isNotEmpty()) fast else ShizukuBridge.exec("cat '$path' 2>/dev/null").trim()
             }
+            PrivilegeMode.ADB -> AdbBridge.readFile(path).ifEmpty { AdbBridge.exec("cat '$path' 2>/dev/null").trim() }
             PrivilegeMode.BASIC -> try {
                 val f = File(path)
                 if (f.canRead()) f.readText().trim() else ""

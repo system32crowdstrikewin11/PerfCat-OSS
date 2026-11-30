@@ -31,6 +31,7 @@ object NativeBridge {
     fun isUsingNative(): Boolean = when (RootShell.activeMode()) {
         PrivilegeMode.ROOT -> activeRoot && process?.isAlive == true
         PrivilegeMode.SHIZUKU -> activeShizuku && ShizukuBridge.isConnected()
+        PrivilegeMode.ADB -> AdbBridge.isConnected()
         PrivilegeMode.BASIC -> false
     }
 
@@ -123,6 +124,7 @@ object NativeBridge {
                 activeShizuku = out != null
                 out
             }
+            PrivilegeMode.ADB -> AdbBridge.nativeRequest(cmd)
             PrivilegeMode.BASIC -> null
         }
     }
