@@ -22,3 +22,17 @@ target_link_options(perfcat_adb PRIVATE
 )
 
 target_link_libraries(perfcat_adb log boringssl::crypto_static cxx::cxx)
+
+
+add_library(perfcat_pty SHARED perfcat_pty.c)
+
+target_compile_options(perfcat_pty PRIVATE
+    -Os
+    -fdata-sections
+    -ffunction-sections
+)
+
+target_link_options(perfcat_pty PRIVATE
+    -Wl,--gc-sections
+    -Wl,-z,max-page-size=16384
+)

@@ -1269,7 +1269,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v6.7.67", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v6.7.8", summary = "Performance monitor & hardware tuner")
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 SmallTitle(text = "Credits")
@@ -1285,6 +1285,12 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                         value = "GitHub",
                         summary = "Chandan977808/Duchamp-Essential · GPU profiles, GED & thermal unlock",
                         onClick = { openExternalUrl(context, "https://github.com/Chandan977808/Duchamp-Essential") }
+                    )
+                    MiuixValueRow(
+                        title = "Interactive PTY terminal",
+                        value = "Apache 2.0",
+                        summary = "Termux terminal-emulator & terminal-view (relocated & isolated)",
+                        onClick = { openExternalUrl(context, "https://github.com/termux/termux-app") }
                     )
                     MiuixValueRow(
                         title = "Bypass charging",

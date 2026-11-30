@@ -1,3 +1,4 @@
 -keep class com.perfcat.app.** { *; }
 -keep class org.lsposed.hiddenapibypass.** { *; }
 -dontwarn com.android.org.conscrypt.**
+-keep class com.perfcat.term.** { *; }

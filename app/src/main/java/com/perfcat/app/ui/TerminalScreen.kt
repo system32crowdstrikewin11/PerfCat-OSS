@@ -1,20 +1,16 @@
 package com.perfcat.app.ui
 
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.app.NotificationManager
+import android.graphics.Typeface
 import android.os.Build
 import android.provider.Settings
-import com.perfcat.app.adb.PerfCatAdbKey
-import com.perfcat.app.adb.PerfCatAdbPairingClient
-import androidx.compose.ui.window.Dialog
-import com.perfcat.app.adb.NetworkAccessCheck
-import com.perfcat.app.adb.PerfCatAdbPorts
-import com.perfcat.app.adb.PerfCatAdbPairingService
-import com.perfcat.app.adb.PerfCatInvalidPairingCodeException
-import com.perfcat.app.adb.PerfCatWirelessStarter
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,18 +29,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,16 +51,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import com.perfcat.app.PerfCatApp
+import com.perfcat.app.adb.NetworkAccessCheck
+import com.perfcat.app.adb.PerfCatAdbKey
+import com.perfcat.app.adb.PerfCatAdbPairingClient
+import com.perfcat.app.adb.PerfCatAdbPairingService
+import com.perfcat.app.adb.PerfCatAdbPorts
+import com.perfcat.app.adb.PerfCatInvalidPairingCodeException
+import com.perfcat.app.adb.PerfCatWirelessStarter
 import com.perfcat.app.root.AdbBridge
-import com.perfcat.app.root.BusyBoxInfo
 import com.perfcat.app.root.PrivilegeMode
 import com.perfcat.app.root.RootShell
-import com.perfcat.app.root.ShellTerminalEngine
 import com.perfcat.app.root.TerminalBackend
+import com.perfcat.app.terminal.PerfCatTerminalManager
+import com.perfcat.term.emulator.TerminalSession
+import com.perfcat.term.view.TerminalView
+import com.perfcat.term.view.TerminalViewClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -75,14 +78,6 @@ import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-
-private data class TerminalEntry(
-    val id: Long,
-    val prompt: String,
-    val command: String,
-    val output: String,
-    val exitCode: Int
-)
 
 private fun copyToClipboard(context: Context, label: String, text: String) {
     val cm = context.getSystemService(ClipboardManager::class.java)
@@ -96,263 +91,285 @@ fun TerminalScreen(
     onOpenAdbSetup: () -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val live by PerfCatApp.instance.repository.telemetry.collectAsState()
+    val tabs by PerfCatTerminalManager.tabs.collectAsState()
+    val activeTabId by PerfCatTerminalManager.activeTabId.collectAsState()
 
-    val defaultBackend = remember(live.privilegeMode) {
-        when (live.privilegeMode) {
-            PrivilegeMode.ROOT -> TerminalBackend.BUSYBOX_ROOT
-            PrivilegeMode.SHIZUKU -> TerminalBackend.SHIZUKU
-            PrivilegeMode.ADB -> TerminalBackend.ADB
-            PrivilegeMode.BASIC -> TerminalBackend.BASIC
-        }
-    }
-    var backend by remember { mutableStateOf(defaultBackend) }
-    var bbInfo by remember { mutableStateOf(BusyBoxInfo()) }
-    var inputCmd by remember { mutableStateOf("") }
-    var running by remember { mutableStateOf(false) }
-    val entries = remember { mutableStateListOf<TerminalEntry>() }
-    val listState = rememberLazyListState()
+    var ctrlSticky by remember { mutableStateOf(false) }
+    var altSticky by remember { mutableStateOf(false) }
+    var fontSizePx by remember { mutableIntStateOf(34) }
+    var termViewRef by remember { mutableStateOf<TerminalView?>(null) }
 
-    LaunchedEffect(backend) {
-        bbInfo = withContext(Dispatchers.IO) { ShellTerminalEngine.detectBusyBox() }
+    LaunchedEffect(Unit) {
+        PerfCatTerminalManager.ensureDefaultTab(context, live.privilegeMode)
     }
 
-    fun runCommand(raw: String) {
-        val cmd = raw.trim()
-        if (cmd.isEmpty() || running) return
-        if (cmd == "clear") {
-            entries.clear()
-            inputCmd = ""
-            return
-        }
-        inputCmd = ""
-        running = true
-        val chosen = backend
-        scope.launch(Dispatchers.IO) {
-            val (rc, out) = ShellTerminalEngine.execute(chosen, cmd)
-            withContext(Dispatchers.Main) {
-                entries.add(
-                    TerminalEntry(
-                        id = System.nanoTime(),
-                        prompt = chosen.prompt,
-                        command = cmd,
-                        output = out.ifBlank { "(no output)" },
-                        exitCode = rc
-                    )
-                )
-                if (entries.size > 80) entries.removeAt(0)
-                running = false
-                if (entries.isNotEmpty()) {
-                    listState.animateScrollToItem(entries.lastIndex)
-                }
+    val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.lastOrNull()
+
+    DisposableEffect(termViewRef) {
+        PerfCatTerminalManager.setScreenChangedListener { changed ->
+            val tv = termViewRef
+            if (tv != null && tv.currentSession == changed) {
+                tv.post { tv.onScreenUpdated() }
             }
         }
+        onDispose {
+            PerfCatTerminalManager.setScreenChangedListener(null)
+        }
+    }
+
+    fun sendRawToActive(bytes: String) {
+        val s = activeTab?.session ?: return
+        if (!s.isRunning) {
+            Toast.makeText(context, "Session exited — tap + to open a new tab", Toast.LENGTH_SHORT).show()
+            return
+        }
+        s.write(bytes)
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(Color(0xFF0A0C10))
             .navigationBarsPadding()
             .imePadding()
     ) {
         SubScreenHeader(
-            title = "Shell Terminal",
+            title = "Interactive Terminal",
             onBack = onBack,
             trailing = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PillButton(text = "Copy") {
-                        val all = entries.joinToString("\n\n") { "${it.prompt} ${it.command}\n${it.output}" }
-                        if (all.isNotBlank()) copyToClipboard(context, "Terminal Output", all)
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    PillButton(text = "Paste") {
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                        if (!txt.isNullOrEmpty()) activeTab?.session?.emulator?.paste(txt)
                     }
-                    PillButton(text = "Clear") { entries.clear() }
+                    PillButton(text = "Reset") {
+                        activeTab?.session?.reset()
+                        termViewRef?.onScreenUpdated()
+                    }
                 }
             }
         )
 
-        // Shell Backend Switcher (BusyBox/Root, Shizuku, ADB, Basic)
+        // Multi-Tab Strip + New Session Backend Launcher
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp)
-        ) {
-            TerminalBackend.values().forEach { b ->
-                val shortLbl = when (b) {
-                    TerminalBackend.BUSYBOX_ROOT -> "BusyBox"
-                    TerminalBackend.SHIZUKU -> "Shizuku"
-                    TerminalBackend.ADB -> "ADB"
-                    TerminalBackend.BASIC -> "Basic"
-                }
-                PillButton(
-                    text = shortLbl,
-                    active = backend == b,
-                    modifier = Modifier.weight(1f)
-                ) { backend = b }
-            }
-        }
-
-        // Status banner for selected backend
-        Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    val statusTitle = when (backend) {
-                        TerminalBackend.BUSYBOX_ROOT -> if (bbInfo.available) "BusyBox Active · ${bbInfo.path}" else "Root Shell (BusyBox not found)"
-                        TerminalBackend.SHIZUKU -> "Shizuku UserService Shell (UID 2000)"
-                        TerminalBackend.ADB -> "Local ADB Loopback Shell (UID 2000)"
-                        TerminalBackend.BASIC -> "Unprivileged Basic Shell (/system/bin/sh)"
-                    }
-                    val statusSub = when (backend) {
-                        TerminalBackend.BUSYBOX_ROOT -> bbInfo.versionLine.ifBlank { "Runs via su; use `bb` or standard applets" }
-                        TerminalBackend.SHIZUKU -> "Uses Shizuku Binder IPC — no root required"
-                        TerminalBackend.ADB -> "Started via USB or Wireless ADB — tap Setup if offline"
-                        TerminalBackend.BASIC -> "Runs inside app sandbox with zero elevated permissions"
-                    }
-                    Text(text = statusTitle, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF38BDF8))
-                    Text(text = statusSub, fontSize = 10.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-                }
-                if (backend == TerminalBackend.ADB) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    PillButton(text = "ADB Setup", active = true) { onOpenAdbSetup() }
-                }
-            }
-        }
-
-        // Quick command chips
-        val quickCmds = when (backend) {
-            TerminalBackend.BUSYBOX_ROOT -> listOf("id", "bb --list | head -n 5", "uname -a", "free -m", "df -h", "getprop ro.soc.model")
-            TerminalBackend.SHIZUKU, TerminalBackend.ADB -> listOf("id", "dumpsys battery", "uname -a", "getprop ro.soc.model", "pm list packages -3 | head -n 15")
-            TerminalBackend.BASIC -> listOf("id", "uname -a", "getprop ro.product.model", "cat /proc/version", "df -h", "ls /sdcard")
-        }
-        Row(
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .padding(horizontal = 10.dp, vertical = 3.dp)
         ) {
-            quickCmds.forEach { q ->
+            tabs.forEach { tab ->
+                val isSel = tab.id == activeTab?.id
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isSel) Color(0xFF2563EB) else Color(0xFF1A1F2B))
+                        .clickable { PerfCatTerminalManager.selectTab(tab.id) }
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = tab.title,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                        fontFamily = FontFamily.Monospace,
+                        color = Color.White
+                    )
+                    if (tabs.size > 1) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "×",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.clickable { PerfCatTerminalManager.closeTab(tab.id) }
+                        )
+                    }
+                }
+            }
+
+            // Quick "+ Root", "+ Basic", "+ Shizuku", "+ ADB" tab creators
+            listOf(
+                "+Root" to TerminalBackend.BUSYBOX_ROOT,
+                "+Basic" to TerminalBackend.BASIC,
+                "+Shz" to TerminalBackend.SHIZUKU,
+                "+ADB" to TerminalBackend.ADB
+            ).forEach { (lbl, bk) ->
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                        .clickable { runCommand(q) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .background(Color(0xFF141821))
+                        .clickable { PerfCatTerminalManager.createTab(context, bk) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
-                    Text(text = q, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MiuixTheme.colorScheme.onSurface)
+                    Text(text = lbl, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color(0xFF38BDF8))
+                }
+            }
+
+            if (activeTab?.backend == TerminalBackend.ADB) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF0F766E))
+                        .clickable { onOpenAdbSetup() }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(text = "ADB Setup", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
                 }
             }
         }
 
-        // Scrollable Terminal Output
-        Card(
+        // Full Interactive Termux-Grade VT100/xterm-256color TerminalView
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .background(Color(0xFF000000))
+                .padding(horizontal = 4.dp, vertical = 2.dp)
         ) {
-            if (entries.isEmpty()) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.fillMaxSize().padding(18.dp)
-                ) {
-                    Text(
-                        text = "Ready (${backend.label}).\nTap a quick command above or type any shell command below.",
-                        fontSize = 12.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    )
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    items(entries, key = { it.id }) { e ->
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = "${e.prompt} ${e.command}",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = Color(0xFF22C55E),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = "rc=${e.exitCode}",
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (e.exitCode == 0) Color(0xFF38BDF8) else Color(0xFFEF4444)
-                                )
+            AndroidView(
+                factory = { ctx ->
+                    TerminalView(ctx, null).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        setTextSize(fontSizePx)
+                        setTypeface(Typeface.MONOSPACE)
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        setTerminalViewClient(object : TerminalViewClient {
+                            override fun onScale(scale: Float): Float {
+                                if (scale < 0.9f || scale > 1.1f) {
+                                    fontSizePx = (fontSizePx + if (scale > 1f) 2 else -2).coerceIn(18, 64)
+                                    setTextSize(fontSizePx)
+                                    return 1.0f
+                                }
+                                return scale
                             }
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = e.output,
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.92f)
-                            )
+
+                            override fun onSingleTapUp(e: MotionEvent) {
+                                requestFocus()
+                                val imm = ctx.getSystemService(InputMethodManager::class.java)
+                                imm?.showSoftInput(this@apply, InputMethodManager.SHOW_IMPLICIT)
+                            }
+
+                            override fun shouldBackButtonBeMappedToEscape(): Boolean = false
+                            override fun shouldEnforceCharBasedInput(): Boolean = false
+                            override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
+                            override fun isTerminalViewSelected(): Boolean = true
+                            override fun copyModeChanged(copyMode: Boolean) {}
+
+                            override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession): Boolean {
+                                if (keyCode == KeyEvent.KEYCODE_ENTER && !session.isRunning) {
+                                    activeTab?.let { PerfCatTerminalManager.createTab(ctx, it.backend) }
+                                    return true
+                                }
+                                return false
+                            }
+
+                            override fun onKeyUp(keyCode: Int, e: KeyEvent): Boolean = false
+                            override fun onLongPress(event: MotionEvent): Boolean = false
+
+                            override fun readControlKey(): Boolean {
+                                val v = ctrlSticky
+                                if (v) ctrlSticky = false
+                                return v
+                            }
+
+                            override fun readAltKey(): Boolean {
+                                val v = altSticky
+                                if (v) altSticky = false
+                                return v
+                            }
+
+                            override fun readShiftKey(): Boolean = false
+                            override fun readFnKey(): Boolean = false
+                            override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession): Boolean = false
+                            override fun onEmulatorSet() {}
+                            override fun logError(tag: String?, message: String?) {}
+                            override fun logWarn(tag: String?, message: String?) {}
+                            override fun logInfo(tag: String?, message: String?) {}
+                            override fun logDebug(tag: String?, message: String?) {}
+                            override fun logVerbose(tag: String?, message: String?) {}
+                            override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {}
+                            override fun logStackTrace(tag: String?, e: Exception?) {}
+                        })
+                        activeTab?.session?.let { attachSession(it) }
+                        termViewRef = this
+                        post {
+                            requestFocus()
+                            val imm = ctx.getSystemService(InputMethodManager::class.java)
+                            imm?.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
                         }
                     }
-                }
-            }
+                },
+                update = { tv ->
+                    tv.setTextSize(fontSizePx)
+                    val target = activeTab?.session
+                    if (target != null && tv.currentSession != target) {
+                        tv.attachSession(target)
+                        tv.onScreenUpdated()
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
-        // Command Input Bar
-        Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = if (backend == TerminalBackend.BUSYBOX_ROOT) "#" else "\$",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    color = Color(0xFF22C55E)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    if (inputCmd.isEmpty()) {
-                        Text(
-                            text = "Enter shell command...",
-                            fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                    }
-                    BasicTextField(
-                        value = inputCmd,
-                        onValueChange = { inputCmd = it },
-                        singleLine = true,
-                        textStyle = TextStyle(
-                            color = MiuixTheme.colorScheme.onSurface,
-                            fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace
-                        ),
-                        cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { runCommand(inputCmd) }),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                PillButton(
-                    text = if (running) "..." else "Run",
-                    active = true,
-                    enabled = !running
-                ) { runCommand(inputCmd) }
+        // 2-Row Termux-Style Extra Keys Bar
+        Column(
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF11151E))
+                .padding(horizontal = 6.dp, vertical = 5.dp)
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                ExtraKeyBtn("ESC", modifier = Modifier.weight(1f)) { sendRawToActive("\u001B") }
+                ExtraKeyBtn("TAB", modifier = Modifier.weight(1f)) { sendRawToActive("\t") }
+                ExtraKeyBtn("CTRL", active = ctrlSticky, modifier = Modifier.weight(1f)) { ctrlSticky = !ctrlSticky }
+                ExtraKeyBtn("ALT", active = altSticky, modifier = Modifier.weight(1f)) { altSticky = !altSticky }
+                ExtraKeyBtn("-", modifier = Modifier.weight(0.8f)) { sendRawToActive("-") }
+                ExtraKeyBtn("/", modifier = Modifier.weight(0.8f)) { sendRawToActive("/") }
+                ExtraKeyBtn("|", modifier = Modifier.weight(0.8f)) { sendRawToActive("|") }
+                ExtraKeyBtn("~", modifier = Modifier.weight(0.8f)) { sendRawToActive("~") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+                ExtraKeyBtn("HOME", modifier = Modifier.weight(1f)) { sendRawToActive("\u001B[H") }
+                ExtraKeyBtn("END", modifier = Modifier.weight(1f)) { sendRawToActive("\u001B[F") }
+                ExtraKeyBtn("PGUP", modifier = Modifier.weight(1f)) { sendRawToActive("\u001B[5~") }
+                ExtraKeyBtn("PGDN", modifier = Modifier.weight(1f)) { sendRawToActive("\u001B[6~") }
+                ExtraKeyBtn("◀", modifier = Modifier.weight(0.8f)) { sendRawToActive("\u001B[D") }
+                ExtraKeyBtn("▲", modifier = Modifier.weight(0.8f)) { sendRawToActive("\u001B[A") }
+                ExtraKeyBtn("▼", modifier = Modifier.weight(0.8f)) { sendRawToActive("\u001B[B") }
+                ExtraKeyBtn("▶", modifier = Modifier.weight(0.8f)) { sendRawToActive("\u001B[C") }
             }
         }
+    }
+}
+
+@Composable
+private fun ExtraKeyBtn(
+    label: String,
+    active: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (active) Color(0xFF2563EB) else Color(0xFF1E2433))
+            .clickable(onClick = onClick)
+            .padding(vertical = 7.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            color = if (active) Color.White else Color(0xFFE2E8F0)
+        )
     }
 }
 
