@@ -65,9 +65,6 @@ public final class TerminalSession extends TerminalOutput {
      */
     private int mTerminalFileDescriptor;
 
-    /** Window size last reported to the pty. */
-    private int mPtyColumns, mPtyRows, mCellWidth, mCellHeight;
-
     /** Set by the application for user identification of session, not by terminal. */
     public String mSessionName;
 
@@ -144,29 +141,13 @@ public final class TerminalSession extends TerminalOutput {
         if (mEmulator == null) {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels);
         } else {
-            mCellWidth = cellWidthPixels;
-            mCellHeight = cellHeightPixels;
-            mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
             if (mVirtualBridge != null) {
                 mVirtualBridge.resize(columns, rows);
             } else {
-                syncPtySize();
+                JNI.setPtyWindowSize(mTerminalFileDescriptor, rows, columns, cellWidthPixels, cellHeightPixels);
             }
+            mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
         }
-    }
-
-    /**
-     * Report the window size to the pty. Row-only changes (soft keyboard open/close) are held back
-     * at the shell prompt, since each SIGWINCH makes the shell print a new prompt. Full-screen apps
-     * (alternate buffer: vim, nano, htop) still get the real size.
-     */
-    private void syncPtySize() {
-        if (mVirtualBridge != null || mShellPid <= 0 || mEmulator == null) return;
-        int columns = mEmulator.mColumns, rows = mEmulator.mRows;
-        if (columns == mPtyColumns && (rows == mPtyRows || !mEmulator.isAlternateBufferActive())) return;
-        mPtyColumns = columns;
-        mPtyRows = rows;
-        JNI.setPtyWindowSize(mTerminalFileDescriptor, rows, columns, mCellWidth, mCellHeight);
     }
 
     /** The terminal title as set through escape sequences or null if none set. */
@@ -188,11 +169,6 @@ public final class TerminalSession extends TerminalOutput {
             mVirtualBridge.start(columns, rows, this);
             return;
         }
-
-        mPtyColumns = columns;
-        mPtyRows = rows;
-        mCellWidth = cellWidthPixels;
-        mCellHeight = cellHeightPixels;
 
         int[] processId = new int[1];
         mTerminalFileDescriptor = JNI.createSubprocess(mShellPath, mCwd, mArgs, mEnv, processId, rows, columns, cellWidthPixels, cellHeightPixels);
@@ -429,7 +405,6 @@ public final class TerminalSession extends TerminalOutput {
             int bytesRead = mProcessToTerminalIOQueue.read(mReceiveBuffer, false);
             if (bytesRead > 0) {
                 mEmulator.append(mReceiveBuffer, bytesRead);
-                syncPtySize();
                 notifyScreenUpdate();
             }
 

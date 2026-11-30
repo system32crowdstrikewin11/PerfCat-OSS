@@ -203,10 +203,9 @@ object PerfCatTerminalManager {
             append("for B in '${binDir.absolutePath}/bash' /data/adb/ksu/bin/bash /data/adb/magisk/bash /data/adb/ap/bin/bash /system/bin/bash /system/xbin/bash /vendor/bin/bash; do ")
             append("[ -x \"\$B\" ] && export SHELL=\"\$B\" && exec \"\$B\" -i; ")
             append("done; ")
-            if (bb.available) {
-                append("export SHELL='${bb.path}'; export PS1='\\[\\e[1;32m\\]root@perfcat\\[\\e[0m\\]: '; exec '${bb.path}' ash -i; ")
-            }
-            append("export SHELL=/system/bin/sh; exec /system/bin/sh -i")
+            val rootRc = File(homeDir, ".perfcat_rootrc")
+            rootRc.writeText("[ -r /system/etc/mkshrc ] && . /system/etc/mkshrc\nPS1='\u0001\r\u0001\u001B[1;32m\u0001root@perfcat\u0001\u001B[0m\u0001: '\n")
+            append("export SHELL=/system/bin/sh ENV='${rootRc.absolutePath}'; exec /system/bin/sh -i")
         }
 
         return TerminalSession(
@@ -225,7 +224,13 @@ object PerfCatTerminalManager {
         tmpDir: File,
         client: TerminalSessionClient
     ): TerminalSession {
+        val rc = File(homeDir, ".perfcatrc").apply {
+            writeText("[ -r /system/etc/mkshrc ] && . /system/etc/mkshrc\nPS1='\$ '\n")
+        }
         val env = buildIsolatedEnv(homeDir, binDir, tmpDir)
+            .filterNot { it.startsWith("PS1=") }
+            .plus(listOf("PS1=\$ ", "ENV=${rc.absolutePath}"))
+            .toTypedArray()
         val bashCandidates = listOf(
             File(binDir, "bash").absolutePath,
             "/system/bin/bash",
