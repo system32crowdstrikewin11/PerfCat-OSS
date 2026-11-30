@@ -67,6 +67,7 @@ fun KernelManagerScreen(
 ) {
     val context = LocalContext.current
     val prefs = PerfCatApp.instance.prefs
+    val scope = rememberCoroutineScope()
     val live by PerfCatApp.instance.repository.telemetry.collectAsState()
     val isRoot = live.privilegeMode == PrivilegeMode.ROOT
 
@@ -358,7 +359,6 @@ private fun formatDurationCompact(ms: Long): String {
 
 @Composable
 fun KernelInspectorScreen(onBack: () -> Unit) {
-    val scope = rememberCoroutineScope()
     val live by PerfCatApp.instance.repository.telemetry.collectAsState()
     val isRoot = live.privilegeMode == PrivilegeMode.ROOT
 
