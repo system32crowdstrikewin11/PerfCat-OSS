@@ -425,9 +425,7 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                         color = Color(0xFFEF4444)
                     )
                     Text(
-                        text = "${netAccess.reason}
-
-Wireless Debugging communicates with your phone's local adbd over 127.0.0.1. Enable 'Allow network access' (Mobile data & Wi-Fi) in PerfCat's App Info, or uninstall & reinstall cleanly if upgrading from an older build.",
+                        text = "${netAccess.reason}\n\nWireless Debugging communicates with your phone's local adbd over 127.0.0.1. Enable 'Allow network access' (Mobile data & Wi-Fi) in PerfCat's App Info, or uninstall & reinstall cleanly if upgrading from an older build.",
                         fontSize = 12.5.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                     )
@@ -635,7 +633,6 @@ Wireless Debugging communicates with your phone's local adbd over 127.0.0.1. Ena
                                             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                         }
                                     }
-                                    }
                                 }
                             }
 
@@ -714,25 +711,26 @@ Wireless Debugging communicates with your phone's local adbd over 127.0.0.1. Ena
                                         return@PillButton
                                     }
                                     verifyNetworkAllowedOrPrompt {
-                                    manualPairing = true
-                                    scope.launch(Dispatchers.IO) {
-                                        val res = runCatching {
-                                            val k = PerfCatAdbKey(context, "perfcat")
-                                            PerfCatAdbPairingClient("127.0.0.1", p, c, k).use { it.start() }
-                                        }
-                                        withContext(Dispatchers.Main) {
-                                            manualPairing = false
-                                            val ok = res.getOrDefault(false)
-                                            val msg = if (ok) {
-                                                manualCode = ""
-                                                "Paired as 'perfcat'! Now tap '2. Start via Wireless Debugging'."
-                                            } else {
-                                                when (val err = res.exceptionOrNull()) {
-                                                    is PerfCatInvalidPairingCodeException -> "Wrong 6-digit pairing code"
-                                                    else -> "Pair failed: ${err?.message ?: "unknown error"}"
-                                                }
+                                        manualPairing = true
+                                        scope.launch(Dispatchers.IO) {
+                                            val res = runCatching {
+                                                val k = PerfCatAdbKey(context, "perfcat")
+                                                PerfCatAdbPairingClient("127.0.0.1", p, c, k).use { it.start() }
                                             }
-                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                            withContext(Dispatchers.Main) {
+                                                manualPairing = false
+                                                val ok = res.getOrDefault(false)
+                                                val msg = if (ok) {
+                                                    manualCode = ""
+                                                    "Paired as 'perfcat'! Now tap '2. Start via Wireless Debugging'."
+                                                } else {
+                                                    when (val err = res.exceptionOrNull()) {
+                                                        is PerfCatInvalidPairingCodeException -> "Wrong 6-digit pairing code"
+                                                        else -> "Pair failed: ${err?.message ?: "unknown error"}"
+                                                    }
+                                                }
+                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                            }
                                         }
                                     }
                                 }
