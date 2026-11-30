@@ -11,7 +11,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.util.Log
 import androidx.annotation.RequiresApi
 import com.perfcat.app.R
@@ -27,19 +29,20 @@ import java.net.ConnectException
 
 /**
  * Shizuku-style on-device Wireless Debugging pairing notification service:
- * - Discovers `_adb-tls-pairing._tcp` on this device via NsdManager while the user opens
- *   Developer Options -> Wireless Debugging -> "Pair device with pairing code".
- * - Updates the notification with a RemoteInput box so the user enters the 6-digit code
- *   without dismissing Android's pairing dialog.
- * - Uses PerfCat's own RSA identity (`perfcat`) and dedicated notification ID `109`
- *   so it never conflicts with Shizuku.
+ * - Posts foreground notification FIRST, then starts mDNS discovery (eliminating any race overwrite).
+ * - Immediately updates notification to "Pairing service found" with inline RemoteInput "Enter pairing code"
+ *   the moment Android's "Pair device with pairing code" dialog opens.
+ * - After pairing succeeds as `perfcat`, automatically connects to `_adb-tls-connect._tcp` and starts
+ *   PerfCat's non-conflicting local ADB daemon (port 47891..47899).
  */
 @RequiresApi(Build.VERSION_CODES.R)
 class PerfCatAdbPairingService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var adbMdns: PerfCatAdbMdns? = null
     @Volatile private var searching = false
+    @Volatile private var currentPort = -1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -49,47 +52,54 @@ class PerfCatAdbPairingService : Service() {
         nm.createNotificationChannel(
             NotificationChannel(
                 NOTIFICATION_CHANNEL,
-                "PerfCat Wireless ADB Pairing",
+                "Wireless Debugging Pairing",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 setSound(null, null)
                 setShowBadge(false)
                 setAllowBubbles(false)
-                description = "Discovers local Wireless Debugging pairing service and accepts 6-digit pairing code"
+                description = "Auto-detects local Wireless Debugging pairing port and lets you enter the pairing code"
             }
         )
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = when (intent?.action) {
+        when (intent?.action) {
             ACTION_START -> {
-                startSearch()
-                buildSearchingNotification()
+                val initNotif = if (searching && currentPort in 1..65535) {
+                    buildInputNotification(currentPort)
+                } else {
+                    buildSearchingNotification()
+                }
+                enterForeground(initNotif)
+                restartSearch()
             }
             ACTION_REPLY -> {
                 val code = RemoteInput.getResultsFromIntent(intent)
                     ?.getCharSequence(REMOTE_INPUT_KEY)?.toString()?.trim().orEmpty()
-                val port = intent.getIntExtra(EXTRA_PORT, -1)
+                val port = intent.getIntExtra(EXTRA_PORT, currentPort)
                 if (port in 1..65535 && code.isNotEmpty()) {
+                    enterForeground(buildWorkingNotification("Pairing..."))
                     performPairing(code, port)
-                    buildWorkingNotification("Pairing with 127.0.0.1:$port...")
                 } else {
-                    startSearch()
-                    buildSearchingNotification()
+                    enterForeground(buildSearchingNotification())
+                    restartSearch()
                 }
             }
             ACTION_START_DAEMON -> {
                 stopSearch()
+                enterForeground(buildWorkingNotification("Starting PerfCat Wireless ADB..."))
                 PerfCatWirelessStarter.startWirelessAsync(this) { ok, msg ->
-                    postResultNotification(
-                        title = if (ok) "PerfCat Wireless ADB Active" else "Wireless ADB Start Failed",
-                        text = msg,
-                        showStartAction = !ok
-                    )
-                    stopForeground(STOP_FOREGROUND_DETACH)
-                    stopSelf()
+                    mainHandler.post {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        postResultNotification(
+                            title = if (ok) "PerfCat Wireless ADB Running" else "Wireless ADB Start Failed",
+                            text = msg,
+                            showStartAction = !ok
+                        )
+                        stopSelf()
+                    }
                 }
-                buildWorkingNotification("Connecting to Wireless Debugging & starting PerfCat daemon...")
             }
             ACTION_STOP -> {
                 stopSearch()
@@ -99,7 +109,16 @@ class PerfCatAdbPairingService : Service() {
             }
             else -> return START_NOT_STICKY
         }
+        return START_REDELIVER_INTENT
+    }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSearch()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun enterForeground(notification: Notification) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SHORT_SERVICE)
@@ -112,33 +131,42 @@ class PerfCatAdbPairingService : Service() {
                 getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
             }
         }
-        return START_REDELIVER_INTENT
     }
 
-    private fun startSearch() {
-        if (searching) return
+    private fun restartSearch() {
+        stopSearch()
         searching = true
+        currentPort = -1
         _isSearching.value = true
         _discoveredPairingPort.value = -1
+
         adbMdns = PerfCatAdbMdns(this, PerfCatAdbMdns.TLS_PAIRING) { port ->
-            Log.i(TAG, "Discovered pairing service on port $port")
+            Log.i(TAG, "Pairing service port update: $port")
+            currentPort = port
             _discoveredPairingPort.value = port
-            if (port in 1..65535) {
+            mainHandler.post {
+                if (!searching) return@post
                 val nm = getSystemService(NotificationManager::class.java)
-                nm.notify(NOTIFICATION_ID, buildInputNotification(port))
+                if (port in 1..65535) {
+                    nm.notify(NOTIFICATION_ID, buildInputNotification(port))
+                } else {
+                    nm.notify(NOTIFICATION_ID, buildSearchingNotification())
+                }
             }
         }.apply { start() }
     }
 
     private fun stopSearch() {
-        if (!searching) return
         searching = false
+        currentPort = -1
         _isSearching.value = false
+        _discoveredPairingPort.value = -1
         adbMdns?.stop()
         adbMdns = null
     }
 
     private fun performPairing(code: String, port: Int) {
+        stopSearch()
         scope.launch {
             val key = try {
                 PerfCatAdbKey(this@PerfCatAdbPairingService, "perfcat")
@@ -149,7 +177,34 @@ class PerfCatAdbPairingService : Service() {
             runCatching {
                 PerfCatAdbPairingClient("127.0.0.1", port, code, key).use { it.start() }
             }.onSuccess { ok ->
-                handlePairResult(ok, null)
+                if (ok) {
+                    // Auto-start PerfCat ADB right away so user doesn't even have to switch back!
+                    mainHandler.post {
+                        getSystemService(NotificationManager::class.java)
+                            .notify(NOTIFICATION_ID, buildWorkingNotification("Paired! Starting PerfCat ADB..."))
+                    }
+                    PerfCatWirelessStarter.startWirelessAsync(this@PerfCatAdbPairingService) { started, msg ->
+                        mainHandler.post {
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            if (started) {
+                                postResultNotification(
+                                    title = "Pairing & Wireless ADB Ready!",
+                                    text = msg,
+                                    showStartAction = false
+                                )
+                            } else {
+                                postResultNotification(
+                                    title = "Pairing successful",
+                                    text = "Paired as 'perfcat'. Tap 'Start PerfCat ADB' below or open PerfCat.",
+                                    showStartAction = true
+                                )
+                            }
+                            stopSelf()
+                        }
+                    }
+                } else {
+                    handlePairResult(false, null)
+                }
             }.onFailure { err ->
                 handlePairResult(false, err)
             }
@@ -157,21 +212,23 @@ class PerfCatAdbPairingService : Service() {
     }
 
     private fun handlePairResult(success: Boolean, error: Throwable?) {
-        stopSearch()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        val title = if (success) "PerfCat Pairing Succeeded!" else "PerfCat Pairing Failed"
-        val text = if (success) {
-            "Paired as 'perfcat'. Tap 'Start PerfCat ADB' below or return to PerfCat."
-        } else {
-            when (error) {
-                is PerfCatInvalidPairingCodeException -> "Wrong 6-digit pairing code. Re-open 'Pair device with pairing code' and try again."
-                is ConnectException -> "Pairing port closed. Keep the pairing code dialog open while submitting."
-                is PerfCatAdbKeyException -> "Android KeyStore error: ${error.cause?.message}"
-                else -> error?.message ?: "Pairing handshake failed"
+        mainHandler.post {
+            stopSearch()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            val title = if (success) "Pairing successful" else "Pairing failed"
+            val text = if (success) {
+                "Paired as 'perfcat'. Tap 'Start PerfCat ADB' below."
+            } else {
+                when (error) {
+                    is PerfCatInvalidPairingCodeException -> "Pairing code is wrong. Re-open 'Pair device with pairing code' and try again."
+                    is ConnectException -> "Cannot connect to pairing port. Keep the code dialog open while submitting."
+                    is PerfCatAdbKeyException -> "KeyStore error: ${error.cause?.message}"
+                    else -> error?.message ?: "Pairing failed"
+                }
             }
+            postResultNotification(title, text, showStartAction = success)
+            stopSelf()
         }
-        postResultNotification(title, text, showStartAction = success)
-        stopSelf()
     }
 
     private fun postResultNotification(title: String, text: String, showStartAction: Boolean) {
@@ -202,16 +259,14 @@ class PerfCatAdbPairingService : Service() {
         )
         return Notification.Builder(this, NOTIFICATION_CHANNEL)
             .setSmallIcon(R.drawable.ic_bypass_tile)
-            .setContentTitle("Searching for Wireless Debugging pairing...")
-            .setContentText("Open Developer Options -> Wireless Debugging -> Pair device with pairing code")
-            .addAction(Notification.Action.Builder(null, "Stop", stopPi).build())
-            .setOngoing(true)
+            .setContentTitle("Searching for pairing service")
+            .addAction(Notification.Action.Builder(null, "Stop searching", stopPi).build())
             .build()
     }
 
     private fun buildInputNotification(port: Int): Notification {
         val remoteInput = RemoteInput.Builder(REMOTE_INPUT_KEY)
-            .setLabel("6-digit pairing code")
+            .setLabel("Pairing code")
             .build()
         val replyIntent = Intent(this, PerfCatAdbPairingService::class.java)
             .setAction(ACTION_REPLY)
@@ -225,28 +280,17 @@ class PerfCatAdbPairingService : Service() {
         val replyAction = Notification.Action.Builder(null, "Enter pairing code", replyPi)
             .addRemoteInput(remoteInput)
             .build()
-        val stopPi = PendingIntent.getService(
-            this,
-            REQ_STOP,
-            Intent(this, PerfCatAdbPairingService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
         return Notification.Builder(this, NOTIFICATION_CHANNEL)
             .setSmallIcon(R.drawable.ic_bypass_tile)
-            .setContentTitle("Pairing service found (port $port)")
-            .setContentText("Tap 'Enter pairing code' below and submit the 6-digit code shown on screen")
+            .setContentTitle("Pairing service found")
             .addAction(replyAction)
-            .addAction(Notification.Action.Builder(null, "Stop", stopPi).build())
-            .setOngoing(true)
             .build()
     }
 
     private fun buildWorkingNotification(msg: String): Notification {
         return Notification.Builder(this, NOTIFICATION_CHANNEL)
             .setSmallIcon(R.drawable.ic_bypass_tile)
-            .setContentTitle("PerfCat Wireless ADB")
-            .setContentText(msg)
-            .setOngoing(true)
+            .setContentTitle(msg)
             .build()
     }
 

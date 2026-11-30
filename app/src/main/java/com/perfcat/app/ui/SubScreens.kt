@@ -1131,7 +1131,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v6.7.1 On-Device Wireless ADB Pairing + GTX 1050 Sim + Shell Terminal", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
+                    MiuixValueRow("PerfCat", "v6.7.2 Shizuku-Grade Wireless ADB Auto-Discovery + GTX 1050 Sim + Shell Terminal", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 SmallTitle(text = "Credits")

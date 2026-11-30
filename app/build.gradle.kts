@@ -8,6 +8,9 @@ plugins {
 }
 
 val configuredCompileSdk = (findProperty("compileSdkVersion") as String?)?.toIntOrNull() ?: 36
+val isAndroidHost = System.getProperty("os.version", "").contains("android", ignoreCase = true) ||
+    System.getenv("TERMUX_VERSION") != null ||
+    System.getenv("PREFIX")?.contains("com.termux") == true
 // Release signing is optional: it is enabled when keystore.properties exists
 // (locally) or when CI writes it from repository secrets.
 val keystorePropsFile = rootProject.file("keystore.properties")
@@ -30,8 +33,8 @@ android {
         applicationId = "com.perfcat.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 25
-        versionName = "6.7.1"
+        versionCode = 26
+        versionName = "6.7.2"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -124,9 +127,6 @@ android {
 // Android/Termux hosts cannot use Gradle toolchains because Gradle's native
 // `SystemInfo` service is unavailable there; on those hosts we keep the
 // Java 11 source/target settings above, which still emit Java 11 bytecode.
-val isAndroidHost = System.getProperty("os.version", "").contains("android", ignoreCase = true) ||
-    System.getenv("TERMUX_VERSION") != null ||
-    System.getenv("PREFIX")?.contains("com.termux") == true
 
 if (!isAndroidHost) {
     kotlin {
