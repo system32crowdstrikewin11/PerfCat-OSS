@@ -8,7 +8,6 @@ plugins {
 }
 
 val configuredCompileSdk = (findProperty("compileSdkVersion") as String?)?.toIntOrNull() ?: 36
-
 // Release signing is optional: it is enabled when keystore.properties exists
 // (locally) or when CI writes it from repository secrets.
 val keystorePropsFile = rootProject.file("keystore.properties")
@@ -25,13 +24,33 @@ android {
     namespace = "com.perfcat.app"
     compileSdk = configuredCompileSdk
     buildToolsVersion = (findProperty("buildToolsVersion") as String?) ?: "36.0.0"
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "com.perfcat.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 24
-        versionName = "6.7.0"
+        versionCode = 25
+        versionName = "6.7.1"
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+        if (!isAndroidHost) {
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf("-DANDROID_STL=none")
+                }
+            }
+        }
+    }
+
+    if (!isAndroidHost) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/c/CMakeLists.txt")
+                version = "3.22.1"
+            }
+        }
     }
 
     signingConfigs {
@@ -93,6 +112,7 @@ android {
 
     buildFeatures {
         compose = true
+        prefab = true
     }
 }
 
@@ -121,6 +141,11 @@ dependencies {
 
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+
+    // On-device Wireless ADB SPAKE2 + TLS 1.3 pairing (identical BoringSSL prefab stack to Shizuku)
+    implementation("io.github.vvb2060.ndk:boringssl:20250114")
+    implementation("org.lsposed.libcxx:libcxx:27.0.12077973")
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
 
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.activity:activity-compose:1.9.3")

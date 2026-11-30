@@ -1,0 +1,175 @@
+package com.perfcat.app.adb
+
+import android.os.Build
+import android.util.Log
+import androidx.annotation.RequiresApi
+import java.io.Closeable
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import javax.net.ssl.SSLSocket
+
+private const val PAIR_TAG = "PerfCatAdbPairClient"
+private const val KEY_HEADER_VERSION: Byte = 1
+private const val MAX_PEER_INFO_SIZE = 8192
+private const val MAX_PAYLOAD_SIZE = MAX_PEER_INFO_SIZE * 2
+private const val EXPORTED_KEY_LABEL = "adb-label\u0000"
+private const val EXPORTED_KEY_SIZE = 64
+private const val PACKET_HEADER_SIZE = 6
+
+/** JNI wrapper around libperfcat_adb.so (BoringSSL SPAKE2 + HKDF-SHA256 + AES-128-GCM). */
+class PerfCatPairingContext private constructor(private val nativePtr: Long) {
+    val msg: ByteArray = nativeMsg(nativePtr)
+
+    fun initCipher(theirMsg: ByteArray): Boolean = nativeInitCipher(nativePtr, theirMsg)
+    fun encrypt(input: ByteArray): ByteArray? = nativeEncrypt(nativePtr, input)
+    fun decrypt(input: ByteArray): ByteArray? = nativeDecrypt(nativePtr, input)
+    fun destroy() = nativeDestroy(nativePtr)
+
+    private external fun nativeMsg(nativePtr: Long): ByteArray
+    private external fun nativeInitCipher(nativePtr: Long, theirMsg: ByteArray): Boolean
+    private external fun nativeEncrypt(nativePtr: Long, inbuf: ByteArray): ByteArray?
+    private external fun nativeDecrypt(nativePtr: Long, inbuf: ByteArray): ByteArray?
+    private external fun nativeDestroy(nativePtr: Long)
+
+    companion object {
+        @Volatile private var libLoaded = false
+
+        fun ensureLoaded(): Boolean {
+            if (libLoaded) return true
+            return try {
+                System.loadLibrary("perfcat_adb")
+                libLoaded = true
+                true
+            } catch (e: Throwable) {
+                Log.e(PAIR_TAG, "Failed to load libperfcat_adb.so", e)
+                false
+            }
+        }
+
+        fun create(password: ByteArray): PerfCatPairingContext? {
+            if (!ensureLoaded()) return null
+            val ptr = nativeConstructor(true, password)
+            return if (ptr != 0L) PerfCatPairingContext(ptr) else null
+        }
+
+        @JvmStatic
+        private external fun nativeConstructor(isClient: Boolean, password: ByteArray): Long
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.R)
+class PerfCatAdbPairingClient(
+    private val host: String,
+    private val port: Int,
+    private val pairCode: String,
+    private val key: PerfCatAdbKey
+) : Closeable {
+
+    private var socket: Socket? = null
+    private var inputStream: DataInputStream? = null
+    private var outputStream: DataOutputStream? = null
+    private var pairingContext: PerfCatPairingContext? = null
+
+    fun start(): Boolean {
+        setupTlsAndSpake2()
+        if (!exchangeSpake2Msgs()) return false
+        if (!exchangePeerInfo()) return false
+        return true
+    }
+
+    private fun exportKeyingMaterial(sslSocket: SSLSocket): ByteArray {
+        val cls = Class.forName("com.android.org.conscrypt.Conscrypt")
+        val method = cls.getMethod(
+            "exportKeyingMaterial",
+            SSLSocket::class.java,
+            String::class.java,
+            ByteArray::class.java,
+            Int::class.javaPrimitiveType
+        )
+        return method.invoke(null, sslSocket, EXPORTED_KEY_LABEL, null, EXPORTED_KEY_SIZE) as ByteArray
+    }
+
+    private fun setupTlsAndSpake2() {
+        val rawSock = Socket(host, port)
+        rawSock.tcpNoDelay = true
+        rawSock.soTimeout = 10_000
+        socket = rawSock
+
+        val sslSocket = key.sslContext.socketFactory.createSocket(rawSock, host, port, true) as SSLSocket
+        sslSocket.startHandshake()
+
+        inputStream = DataInputStream(sslSocket.inputStream)
+        outputStream = DataOutputStream(sslSocket.outputStream)
+
+        val codeBytes = pairCode.trim().toByteArray(Charsets.UTF_8)
+        val keyMaterial = exportKeyingMaterial(sslSocket)
+        val password = ByteArray(codeBytes.size + keyMaterial.size)
+        codeBytes.copyInto(password, 0)
+        keyMaterial.copyInto(password, codeBytes.size)
+
+        pairingContext = PerfCatPairingContext.create(password)
+            ?: throw PerfCatAdbException("Unable to initialize SPAKE2 native context (libperfcat_adb.so)")
+    }
+
+    private fun writePacket(type: Byte, payload: ByteArray) {
+        val hdr = ByteBuffer.allocate(PACKET_HEADER_SIZE).order(ByteOrder.BIG_ENDIAN).apply {
+            put(KEY_HEADER_VERSION)
+            put(type)
+            putInt(payload.size)
+        }.array()
+        val out = outputStream!!
+        out.write(hdr)
+        out.write(payload)
+        out.flush()
+    }
+
+    private fun readPacket(): Pair<Byte, ByteArray>? {
+        val inp = inputStream!!
+        val hdrBytes = ByteArray(PACKET_HEADER_SIZE)
+        inp.readFully(hdrBytes)
+        val buf = ByteBuffer.wrap(hdrBytes).order(ByteOrder.BIG_ENDIAN)
+        val ver = buf.get()
+        val type = buf.get()
+        val len = buf.int
+        if (ver != KEY_HEADER_VERSION || len <= 0 || len > MAX_PAYLOAD_SIZE) return null
+        val body = ByteArray(len)
+        inp.readFully(body)
+        return type to body
+    }
+
+    private fun exchangeSpake2Msgs(): Boolean {
+        val ctx = pairingContext ?: return false
+        writePacket(0.toByte(), ctx.msg)
+        val (type, theirMsg) = readPacket() ?: return false
+        if (type != 0.toByte()) return false
+        return ctx.initCipher(theirMsg)
+    }
+
+    private fun exchangePeerInfo(): Boolean {
+        val ctx = pairingContext ?: return false
+        val peerBuf = ByteArray(MAX_PEER_INFO_SIZE)
+        peerBuf[0] = 0.toByte() // ADB_RSA_PUB_KEY
+        val pub = key.adbPublicKey
+        pub.copyInto(peerBuf, 1, 0, pub.size.coerceAtMost(MAX_PEER_INFO_SIZE - 1))
+
+        val encrypted = ctx.encrypt(peerBuf) ?: return false
+        writePacket(1.toByte(), encrypted)
+
+        val (type, theirEnc) = readPacket() ?: return false
+        if (type != 1.toByte()) return false
+
+        val decrypted = ctx.decrypt(theirEnc) ?: throw PerfCatInvalidPairingCodeException()
+        return decrypted.size == MAX_PEER_INFO_SIZE
+    }
+
+    override fun close() {
+        try { inputStream?.close() } catch (_: Throwable) {}
+        try { outputStream?.close() } catch (_: Throwable) {}
+        try { socket?.close() } catch (_: Throwable) {}
+        try { pairingContext?.destroy() } catch (_: Throwable) {}
+        pairingContext = null
+    }
+}

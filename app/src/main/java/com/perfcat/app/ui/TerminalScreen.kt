@@ -4,7 +4,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.app.NotificationManager
+import android.os.Build
 import android.provider.Settings
+import com.perfcat.app.adb.PerfCatAdbKey
+import com.perfcat.app.adb.PerfCatAdbPairingClient
+import com.perfcat.app.adb.PerfCatAdbPairingService
+import com.perfcat.app.adb.PerfCatInvalidPairingCodeException
+import com.perfcat.app.adb.PerfCatWirelessStarter
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -351,11 +358,31 @@ fun AdbSetupScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val adbState by AdbBridge.state.collectAsState()
+    val wirelessState by PerfCatWirelessStarter.state.collectAsState()
+    val isSearchingPair by if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        PerfCatAdbPairingService.isSearching.collectAsState()
+    } else {
+        remember { mutableStateOf(false) }
+    }
+    val foundPairPort by if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        PerfCatAdbPairingService.discoveredPairingPort.collectAsState()
+    } else {
+        remember { mutableStateOf(-1) }
+    }
     val live by PerfCatApp.instance.repository.telemetry.collectAsState()
     val isRoot = live.privilegeMode == PrivilegeMode.ROOT
 
     var scriptPath by remember { mutableStateOf("") }
     var wirelessTcpOn by remember { mutableStateOf(false) }
+    var manualPort by remember { mutableStateOf("") }
+    var manualCode by remember { mutableStateOf("") }
+    var manualPairing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(foundPairPort) {
+        if (foundPairPort in 1..65535 && manualPort.isBlank()) {
+            manualPort = foundPairPort.toString()
+        }
+    }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -367,9 +394,19 @@ fun AdbSetupScreen(onBack: () -> Unit) {
 
     val usbStartCmd = if (scriptPath.isNotBlank()) "adb shell sh $scriptPath" else AdbBridge.getUsbAdbCommand()
     val ipDisplay = adbState.localIp.ifBlank { "<phone-wifi-ip>" }
-    val wirelessPairCmd = "adb pair $ipDisplay:<pair-port>"
-    val wirelessConnCmd = "adb connect $ipDisplay:<connect-port>\n$usbStartCmd"
     val launchOnlyCmd = AdbBridge.getLaunchOnlyCommand()
+
+    fun openWirelessDevOptions() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(":settings:fragment_args_key", "toggle_adb_wireless")
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+            Toast.makeText(context, "Enable Developer Options in Android Settings first", Toast.LENGTH_LONG).show()
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
         SubScreenHeader(
@@ -386,7 +423,7 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                         withContext(Dispatchers.Main) {
                             Toast.makeText(
                                 context,
-                                if (ok) "ADB Daemon Connected (UID ${AdbBridge.state.value.uid})" else "ADB Daemon not running yet",
+                                if (ok) "ADB Daemon Connected (UID ${AdbBridge.state.value.uid} · :${AdbBridge.state.value.port})" else "ADB Daemon not running yet",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
@@ -397,7 +434,7 @@ fun AdbSetupScreen(onBack: () -> Unit) {
 
         LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 28.dp)) {
             item(key = "adb_status") {
-                SmallTitle(text = "Local ADB Shell Engine (No Root / No Shizuku)")
+                SmallTitle(text = "Local ADB Shell Engine (Port 47891+ · No Conflict with Shizuku)")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         val connected = adbState.connected
@@ -408,7 +445,7 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                             color = if (connected) Color(0xFF22C55E) else Color(0xFFEAB308)
                         )
                         Text(
-                            text = "Running PerfCat's start script via USB ADB or Wireless ADB launches the app, grants overlay permissions, and starts the authenticated local UID-2000 daemon for SurfaceFlinger FPS, Process Manager, App Freezer & ADB Terminal.",
+                            text = "PerfCat uses its own 'perfcat' RSA key and dedicated loopback port range (47891–47899), so it runs alongside Shizuku with zero conflicts.",
                             fontSize = 12.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                         )
@@ -422,7 +459,7 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                                         PerfCatApp.instance.repository.triggerImmediateRefresh()
                                     }
                                     withContext(Dispatchers.Main) {
-                                        Toast.makeText(context, if (ok) "Connected to ADB daemon!" else "Not detected on 127.0.0.1:${AdbBridge.DEFAULT_PORT}", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, if (ok) "Connected to ADB daemon!" else "Not detected on 127.0.0.1:47891-47899", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             }
@@ -443,12 +480,167 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                 }
             }
 
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                item(key = "on_device_wireless_adb") {
+                    SmallTitle(text = "On-Device Wireless Debugging (Android 11+ · Shizuku Style)")
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Pair & start PerfCat 100% on-device with no PC or Shizuku:\n1. Tap 'Pair via Notification' -> open Developer Options -> Wireless Debugging -> 'Pair device with pairing code'.\n2. Pull down the notification shade and enter the 6-digit code in PerfCat's notification.\n3. Tap 'Start via Wireless Debugging' below (or directly in the notification).",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            )
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                PillButton(
+                                    text = if (isSearchingPair) "Stop Pairing" else "1. Pair via Notification",
+                                    active = true,
+                                    accentColor = if (isSearchingPair) Color(0xFFEF4444) else Color(0xFF38BDF8),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    if (isSearchingPair) {
+                                        PerfCatAdbPairingService.stopSearching(context)
+                                    } else {
+                                        val nm = context.getSystemService(NotificationManager::class.java)
+                                        if (nm != null && !nm.areNotificationsEnabled()) {
+                                            Toast.makeText(context, "Enable notifications for PerfCat first so the pairing input box can appear", Toast.LENGTH_LONG).show()
+                                            try {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                                )
+                                            } catch (_: Throwable) {}
+                                        } else {
+                                            PerfCatAdbPairingService.startSearching(context)
+                                            Toast.makeText(context, "Pairing service listening! Opening Developer Options...", Toast.LENGTH_SHORT).show()
+                                            openWirelessDevOptions()
+                                        }
+                                    }
+                                }
+                                PillButton(
+                                    text = "Dev Options",
+                                    modifier = Modifier.weight(0.62f)
+                                ) { openWirelessDevOptions() }
+                            }
+
+                            PillButton(
+                                text = if (wirelessState.running) "Connecting via Wireless ADB..." else "2. Start via Wireless Debugging",
+                                active = true,
+                                accentColor = Color(0xFF22C55E),
+                                enabled = !wirelessState.running,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                PerfCatWirelessStarter.startWirelessAsync(context) { ok, msg ->
+                                    scope.launch(Dispatchers.Main) {
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+
+                            if (wirelessState.log.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = wirelessState.log.trimEnd(),
+                                        fontSize = 10.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = if (wirelessState.succeeded) Color(0xFF22C55E) else MiuixTheme.colorScheme.onSurface.copy(alpha = 0.9f)
+                                    )
+                                }
+                            }
+
+                            // Split-screen / freeform manual pairing fallback
+                            Text(
+                                text = if (foundPairPort in 1..65535) "Manual Pair (auto-detected port $foundPairPort):" else "Manual Pair (for Split-Screen / Freeform mode):",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+                                        .padding(horizontal = 9.dp, vertical = 8.dp)
+                                ) {
+                                    if (manualPort.isEmpty()) Text("Port", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                    BasicTextField(
+                                        value = manualPort,
+                                        onValueChange = { manualPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                                        cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1.2f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+                                        .padding(horizontal = 9.dp, vertical = 8.dp)
+                                ) {
+                                    if (manualCode.isEmpty()) Text("6-digit code", fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                                    BasicTextField(
+                                        value = manualCode,
+                                        onValueChange = { manualCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = MiuixTheme.colorScheme.onSurface, fontSize = 12.sp, fontFamily = FontFamily.Monospace),
+                                        cursorBrush = SolidColor(MiuixTheme.colorScheme.primary),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                PillButton(
+                                    text = if (manualPairing) "..." else "Pair",
+                                    active = true,
+                                    enabled = !manualPairing
+                                ) {
+                                    val p = manualPort.toIntOrNull() ?: -1
+                                    val c = manualCode.trim()
+                                    if (p !in 1..65535 || c.length < 6) {
+                                        Toast.makeText(context, "Enter valid port and 6-digit pairing code", Toast.LENGTH_SHORT).show()
+                                        return@PillButton
+                                    }
+                                    manualPairing = true
+                                    scope.launch(Dispatchers.IO) {
+                                        val res = runCatching {
+                                            val k = PerfCatAdbKey(context, "perfcat")
+                                            PerfCatAdbPairingClient("127.0.0.1", p, c, k).use { it.start() }
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            manualPairing = false
+                                            val ok = res.getOrDefault(false)
+                                            val msg = if (ok) {
+                                                manualCode = ""
+                                                "Paired as 'perfcat'! Now tap '2. Start via Wireless Debugging'."
+                                            } else {
+                                                when (val err = res.exceptionOrNull()) {
+                                                    is PerfCatInvalidPairingCodeException -> "Wrong 6-digit pairing code"
+                                                    else -> "Pair failed: ${err?.message ?: "unknown error"}"
+                                                }
+                                            }
+                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "usb_adb") {
-                SmallTitle(text = "Option 1 · Start with USB ADB (PC or OTG)")
+                SmallTitle(text = "Start with USB ADB (PC or OTG)")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "Connect via USB cable (or second phone with OTG/Bugjaeger) and run this single command:",
+                            text = "Connect via USB cable (or second phone via OTG) and run this single command:",
                             fontSize = 12.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                         )
@@ -459,31 +651,9 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                 }
             }
 
-            item(key = "wireless_adb") {
-                SmallTitle(text = "Option 2 · Start with Wireless ADB (Android 11+)")
-                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Device Wi-Fi IP: $ipDisplay\n1. Open Developer Options -> Wireless Debugging.\n2. Pair once with Pairing Code, connect, and run the start script:",
-                            fontSize = 12.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                        PillButton(text = "Open Developer / Wireless Debugging Settings", active = true, modifier = Modifier.fillMaxWidth()) {
-                            try {
-                                context.startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
-                            } catch (_: Throwable) {
-                                Toast.makeText(context, "Enable Developer Options in Android Settings first", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                        AdbCommandBox(wirelessPairCmd) { copyToClipboard(context, "Wireless ADB Pair", wirelessPairCmd) }
-                        AdbCommandBox(wirelessConnCmd) { copyToClipboard(context, "Wireless ADB Connect & Start", wirelessConnCmd) }
-                    }
-                }
-            }
-
             if (isRoot) {
                 item(key = "root_wireless_toggle") {
-                    SmallTitle(text = "Root Quick Toggle · Wireless ADB (TCP/IP 5555)")
+                    SmallTitle(text = "Root Quick Toggle · Legacy ADB TCP/IP (Port 5555)")
                     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(

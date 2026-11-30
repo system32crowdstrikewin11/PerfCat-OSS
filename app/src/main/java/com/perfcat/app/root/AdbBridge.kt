@@ -18,20 +18,19 @@ import java.net.Socket
 data class AdbDaemonState(
     val connected: Boolean = false,
     val uid: Int = -1,
-    val port: Int = AdbBridge.DEFAULT_PORT,
+    val port: Int = AdbBridge.BASE_PORT,
     val scriptPath: String = "",
     val localIp: String = ""
 )
 
 /**
- * Direct USB ADB & Wireless ADB elevation backend (UID 2000) without needing Shizuku or Root:
- * - Generates a ready-to-run shell script in app external files (`start_adb.sh`) that stages
- *   `libperfcat_native.so --adb-server 45891 <token>`, grants overlay/notification permissions,
- *   and launches PerfCat automatically.
- * - Communicates strictly over localhost (`127.0.0.1`) with a per-install random auth token.
+ * Direct USB ADB & On-Device Wireless ADB elevation backend (UID 2000) without needing Shizuku or Root:
+ * - Uses dedicated loopback port range `47891..47899` (auto-advances if busy) + per-install 24-char auth token
+ *   so it NEVER conflicts with Shizuku, adbd, or other local services.
  */
 object AdbBridge {
-    const val DEFAULT_PORT = 45891
+    const val BASE_PORT = 47891
+    private const val PORT_RANGE_END = 47899
 
     private val lock = Any()
     private val _state = MutableStateFlow(AdbDaemonState())
@@ -39,8 +38,10 @@ object AdbBridge {
 
     @Volatile private var lastProbeMs = 0L
     @Volatile private var lastAlive = false
+    @Volatile private var activePort = BASE_PORT
     @Volatile private var cachedUid = -1
     @Volatile private var scriptFilePath = "/sdcard/Android/data/com.perfcat.app/files/start_adb.sh"
+    @Volatile private var portFilePath = "/sdcard/Android/data/com.perfcat.app/files/adb_port"
 
     fun getLocalWifiIp(): String {
         return try {
@@ -60,37 +61,41 @@ object AdbBridge {
         }
     }
 
-    /** Writes/updates the ADB startup script on external storage so `adb shell sh <path>` works in 1 command. */
     fun prepareStartScript(context: Context): String {
         val prefs = PerfCatApp.instance.prefs
         val token = prefs.adbAuthToken
         val nativeLib = File(context.applicationInfo.nativeLibraryDir, "libperfcat_native.so").absolutePath
         val extDir = context.getExternalFilesDir(null) ?: context.filesDir
         val outFile = File(extDir, "start_adb.sh")
+        val pf = File(extDir, "adb_port")
+        portFilePath = pf.absolutePath
 
         val script = """
             #!/system/bin/sh
-            # PerfCat USB / Wireless ADB Elevation & Launcher Script
+            # PerfCat USB / Wireless ADB Elevation & Launcher Script (non-conflicting port 47891..47899)
             PKG="com.perfcat.app"
-            PORT="$DEFAULT_PORT"
+            PORT="$BASE_PORT"
             TOKEN="$token"
             SRC="$nativeLib"
             DST="/data/local/tmp/perfcat_adb_native"
+            PFILE="$portFilePath"
 
             echo "[PerfCat] Granting overlay & notification permissions..."
             appops set "${'$'}PKG" SYSTEM_ALERT_WINDOW allow 2>/dev/null
             pm grant "${'$'}PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null
             dumpsys deviceidle whitelist +"${'$'}PKG" >/dev/null 2>&1
 
-            echo "[PerfCat] Starting ADB telemetry & shell daemon on 127.0.0.1:${'$'}PORT (uid=${'$'}(id -u))..."
+            echo "[PerfCat] Starting ADB telemetry & shell daemon on 127.0.0.1:${'$'}PORT+ (uid=${'$'}(id -u))..."
             pkill -f "perfcat_adb_native" 2>/dev/null
+            rm -f "${'$'}PFILE" 2>/dev/null
             if [ -f "${'$'}SRC" ]; then
               cp -f "${'$'}SRC" "${'$'}DST" && chmod 0755 "${'$'}DST"
             fi
             if [ -x "${'$'}DST" ]; then
-              nohup "${'$'}DST" --adb-server "${'$'}PORT" "${'$'}TOKEN" >/dev/null 2>&1 </dev/null &
+              nohup "${'$'}DST" --adb-server "${'$'}PORT" "${'$'}TOKEN" "${'$'}PFILE" >/dev/null 2>&1 </dev/null &
               sleep 1
-              echo "[PerfCat] ADB daemon started! Launching PerfCat..."
+              BOUND="${'$'}(cat "${'$'}PFILE" 2>/dev/null)"
+              echo "[PerfCat] ADB daemon started on 127.0.0.1:${'$'}{BOUND:-${'$'}PORT}!"
             else
               echo "[PerfCat] ERROR: Native binary not found at ${'$'}SRC"
             fi
@@ -103,13 +108,11 @@ object AdbBridge {
             scriptFilePath = outFile.absolutePath
         } catch (_: Throwable) {}
 
-        val ip = getLocalWifiIp()
-        _state.value = _state.value.copy(scriptPath = scriptFilePath, localIp = ip)
+        _state.value = _state.value.copy(scriptPath = scriptFilePath, localIp = getLocalWifiIp())
         return scriptFilePath
     }
 
     fun getUsbAdbCommand(): String = "adb shell sh $scriptFilePath"
-
     fun getLaunchOnlyCommand(): String = "adb shell am start -n com.perfcat.app/.ui.MainActivity"
 
     fun isConnected(): Boolean {
@@ -119,14 +122,37 @@ object AdbBridge {
         return probeNow()
     }
 
+    private fun readPublishedPort(): Int? {
+        return try {
+            val f = File(portFilePath)
+            if (f.exists() && f.canRead()) f.readText().trim().toIntOrNull()?.takeIf { it in BASE_PORT..PORT_RANGE_END } else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun probeNow(): Boolean {
         lastProbeMs = System.currentTimeMillis()
-        val out = sendCommand("INIT", timeoutMs = 900)
-        val ok = out != null && out.contains("uid=")
-        if (ok) {
-            val uid = out!!.lines().firstOrNull { it.startsWith("uid=") }?.removePrefix("uid=")?.trim()?.toIntOrNull() ?: 2000
+        val candidates = LinkedHashSet<Int>()
+        readPublishedPort()?.let { candidates.add(it) }
+        candidates.add(activePort)
+        for (p in BASE_PORT..PORT_RANGE_END) candidates.add(p)
+
+        var foundPort = -1
+        var foundUid = -1
+        for (p in candidates) {
+            val out = sendCommandOnPort(p, "INIT", timeoutMs = 600)
+            if (out != null && out.contains("uid=")) {
+                foundPort = p
+                foundUid = out.lines().firstOrNull { it.startsWith("uid=") }?.removePrefix("uid=")?.trim()?.toIntOrNull() ?: 2000
+                break
+            }
+        }
+
+        if (foundPort > 0) {
+            activePort = foundPort
             lastAlive = true
-            cachedUid = uid
+            cachedUid = foundUid
         } else {
             lastAlive = false
             cachedUid = -1
@@ -134,7 +160,7 @@ object AdbBridge {
         _state.value = AdbDaemonState(
             connected = lastAlive,
             uid = cachedUid,
-            port = DEFAULT_PORT,
+            port = activePort,
             scriptPath = scriptFilePath,
             localIp = getLocalWifiIp()
         )
@@ -142,20 +168,20 @@ object AdbBridge {
     }
 
     fun stopDaemon(): Boolean {
-        val out = sendCommand("STOP_SERVER", timeoutMs = 1000)
+        val out = sendCommandOnPort(activePort, "STOP_SERVER", timeoutMs = 1000)
         lastAlive = false
         cachedUid = -1
         _state.value = _state.value.copy(connected = false, uid = -1)
         return out != null
     }
 
-    private fun sendCommand(cmd: String, timeoutMs: Int = 3500): String? {
+    private fun sendCommandOnPort(port: Int, cmd: String, timeoutMs: Int): String? {
         val token = try { PerfCatApp.instance.prefs.adbAuthToken } catch (_: Throwable) { return null }
         synchronized(lock) {
             var sock: Socket? = null
             return try {
                 sock = Socket()
-                sock.connect(InetSocketAddress("127.0.0.1", DEFAULT_PORT), 450)
+                sock.connect(InetSocketAddress("127.0.0.1", port), 350)
                 sock.soTimeout = timeoutMs
                 val w = BufferedWriter(OutputStreamWriter(sock.getOutputStream()))
                 val r = BufferedReader(InputStreamReader(sock.getInputStream()))
@@ -172,7 +198,6 @@ object AdbBridge {
                 }
                 sb.toString()
             } catch (_: Throwable) {
-                lastAlive = false
                 null
             } finally {
                 try { sock?.close() } catch (_: Throwable) {}
@@ -180,8 +205,13 @@ object AdbBridge {
         }
     }
 
-    fun nativeRequest(cmd: String): String? = sendCommand(cmd, timeoutMs = 2500)
+    private fun sendCommand(cmd: String, timeoutMs: Int = 3500): String? {
+        val res = sendCommandOnPort(activePort, cmd, timeoutMs)
+        if (res == null) lastAlive = false
+        return res
+    }
 
+    fun nativeRequest(cmd: String): String? = sendCommand(cmd, timeoutMs = 2500)
     fun readFile(path: String): String = sendCommand("READ $path", timeoutMs = 1500)?.trim().orEmpty()
 
     fun exec(command: String): String {
@@ -205,7 +235,6 @@ object AdbBridge {
         }
     }
 
-    /** Root-only convenience: toggles Android Wireless ADB TCP/IP on port 5555 directly from the phone. */
     fun toggleWirelessAdbViaRoot(enable: Boolean): Pair<Boolean, String> {
         if (!RootShell.isRootMode()) return false to "Root required to toggle adbd TCP/IP directly"
         val port = if (enable) "5555" else "-1"

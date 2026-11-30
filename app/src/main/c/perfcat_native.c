@@ -1329,7 +1329,7 @@ static int dispatch_line(char *line) {
 }
 
 /* Loopback-only authenticated ADB shell server (127.0.0.1:<port>) for non-root USB/Wireless ADB activation */
-static int run_adb_tcp_server(int port, const char *token) {
+static int run_adb_tcp_server(int port, const char *token, const char *port_file) {
     signal(SIGPIPE, SIG_IGN);
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv < 0) return 1;
@@ -1337,13 +1337,30 @@ static int run_adb_tcp_server(int port, const char *token) {
     setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
 
     struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    addr.sin_port = htons((uint16_t)port);
-    if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    int bound_port = -1;
+    for (int off = 0; off < 10; off++) {
+        int cand = port + off;
+        if (cand > 65535) break;
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons((uint16_t)cand);
+        if (bind(srv, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            bound_port = cand;
+            break;
+        }
+    }
+    if (bound_port < 0) {
         close(srv);
         return 2;
+    }
+    if (port_file && port_file[0]) {
+        FILE *pf = fopen(port_file, "w");
+        if (pf) {
+            fprintf(pf, "%d\n", bound_port);
+            fclose(pf);
+            chmod(port_file, 0644);
+        }
     }
     if (listen(srv, 8) < 0) {
         close(srv);
@@ -1399,7 +1416,8 @@ int main(int argc, char **argv) {
     if (argc >= 4 && strcmp(argv[1], "--adb-server") == 0) {
         int port = atoi(argv[2]);
         if (port < 1024 || port > 65535 || !argv[3][0]) return 1;
-        return run_adb_tcp_server(port, argv[3]);
+        const char *pfile = (argc >= 5) ? argv[4] : NULL;
+        return run_adb_tcp_server(port, argv[3], pfile);
     }
     setvbuf(stdout, NULL, _IOFBF, 16384);
     char line[4096];

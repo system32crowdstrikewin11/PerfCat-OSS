@@ -1,6 +1,8 @@
 package com.perfcat.app
 
 import android.app.Application
+import android.os.Build
+import org.lsposed.hiddenapibypass.HiddenApiBypass
 import com.perfcat.app.data.PrefsStore
 import com.perfcat.app.data.SessionRecorder
 import com.perfcat.app.data.TelemetryRepository
@@ -17,6 +19,9 @@ class PerfCatApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try { HiddenApiBypass.addHiddenApiExemptions("") } catch (_: Throwable) {}
+        }
         instance = this
         NativeBridge.init(applicationInfo.nativeLibraryDir)
         prefs = PrefsStore(this)

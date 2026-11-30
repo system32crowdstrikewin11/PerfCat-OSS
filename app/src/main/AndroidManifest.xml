@@ -90,6 +90,12 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".adb.PerfCatAdbPairingService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
         <receiver
             android:name=".service.BootReceiver"
             android:exported="true">

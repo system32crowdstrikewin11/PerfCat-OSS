@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION_NAME: '6.7.0'
+  VERSION_NAME: '6.7.1'
 
 jobs:
   build:
@@ -65,6 +65,7 @@ jobs:
             platforms;android-36
             build-tools;36.0.0
             ndk;27.0.12077973
+            cmake;3.22.1
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
