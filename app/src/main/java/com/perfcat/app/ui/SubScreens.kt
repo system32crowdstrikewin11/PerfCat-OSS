@@ -172,7 +172,7 @@ fun MemoryStorageScreen(onBack: () -> Unit) {
             item(key = "ddr") { DevfreqSection("ddr", state.ddr, live.ddrFreqMhz, { prompt = it }, { reloadKey++ }) }
             item(key = "ufs") { DevfreqSection("ufs", state.ufs, live.ufsFreqMhz, { prompt = it }, { reloadKey++ }) }
             item(key = "ufs_io") {
-                SmallTitle(text = "UFS Block I/O Scheduler (All LUNs)")
+                SmallTitle(text = "Storage Block I/O Scheduler (UFS / eMMC)")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     MiuixValueRow("Active Scheduler", state.ufsSched) {
                         if (state.availScheds.isEmpty()) return@MiuixValueRow
@@ -1097,7 +1097,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     MiuixSwitchRow("Precision monitor (500ms / 2Hz)", "Doubles synchronized telemetry & FPS refresh from 1.0s to 500ms", precision) { precision = it; prefs.precisionMonitor = it }
                     MiuixSwitchRow("Keep monitor on", "Keep floating overlays active across standby", keepOn) { keepOn = it; prefs.keepMonitorOn = it }
                     MiuixSwitchRow("Frametime on FPS pill", "Show live peak frametime (ms) alongside FPS while recording", frametimePill) { frametimePill = it; prefs.showFrametimeOnRecord = it }
-                    MiuixSwitchRow("Apply Tuner on Boot", "Restore saved cluster clocks & GPU profile after reboot", bootApply) { bootApply = it; prefs.applyOnBoot = it }
+                    MiuixSwitchRow("Apply Tuner on Boot", "Restore clocks, GPU, uclamp & TCP after a safe 25s boot delay", bootApply) { bootApply = it; prefs.applyOnBoot = it }
                 }
             }
             item(key = "probe_card") {
@@ -1120,7 +1120,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v6.4.1 PC Stack HUD + Custom Overlays + 0.1% Low", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
+                    MiuixValueRow("PerfCat", "v6.5.0 Kernel Manager (uclamp/MGLRU/TCP/I/O) + Thermal Inspector", summary = "Universal MTK/Qualcomm/Exynos Telemetry, Shizuku Mode & Duchamp Full Unlock")
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 SmallTitle(text = "Credits")

@@ -77,6 +77,8 @@ sealed class SubScreen {
     data class SessionDetail(val path: String) : SubScreen()
     data object ProcessManager : SubScreen()
     data object AppTools : SubScreen()
+    data object KernelManager : SubScreen()
+    data object KernelInspector : SubScreen()
     data object Settings : SubScreen()
 }
 
@@ -275,6 +277,11 @@ private fun PerfCatRootShell(
                 is SubScreen.SessionDetail -> SessionDetailScreen(path = activeSub.path, onBack = { subStack.removeAt(subStack.lastIndex) })
                 SubScreen.ProcessManager -> ProcessManagerScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
                 SubScreen.AppTools -> AppToolsScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
+                SubScreen.KernelManager -> KernelManagerScreen(
+                    onBack = { subStack.removeAt(subStack.lastIndex) },
+                    onOpenInspector = { subStack.add(SubScreen.KernelInspector) }
+                )
+                SubScreen.KernelInspector -> KernelInspectorScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
                 SubScreen.Settings -> SettingsScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
             }
         } else {

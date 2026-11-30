@@ -1436,7 +1436,7 @@ object MtkHardware {
     }
 
     fun readUfsScheduler(): Pair<String, List<String>> {
-        val raw = RootShell.exec("for d in /sys/block/sd*/queue/scheduler; do [ -r \"\$d\" ] && cat \"\$d\" && break; done").trim()
+        val raw = RootShell.exec("for d in /sys/block/sd*/queue/scheduler /sys/block/mmcblk0/queue/scheduler /sys/block/nvme0n1/queue/scheduler; do [ -r \"\$d\" ] && cat \"\$d\" && break; done").trim()
         if (raw.isBlank()) return "—" to emptyList()
         val current = BRACKETED.find(raw)?.groupValues?.getOrNull(1) ?: "—"
         val all = raw.replace("[", "").replace("]", "").split(WHITESPACE).filter { it.isNotBlank() }
@@ -1446,7 +1446,7 @@ object MtkHardware {
     fun setUfsScheduler(scheduler: String): Boolean {
         if (!DeviceCaps.canUseRootTuning()) return false
         val (rc, _) = RootShell.execWithExitCode(
-            "for d in /sys/block/sd*/queue/scheduler; do [ -w \"\$d\" ] && echo '$scheduler' > \"\$d\" 2>/dev/null; done; true"
+            "for d in /sys/block/sd*/queue/scheduler /sys/block/mmcblk0/queue/scheduler /sys/block/nvme0n1/queue/scheduler; do [ -w \"\$d\" ] && echo '$scheduler' > \"\$d\" 2>/dev/null; done; true"
         )
         return rc == 0
     }

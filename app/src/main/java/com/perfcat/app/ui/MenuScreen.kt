@@ -52,7 +52,7 @@ fun MenuScreen(
             MenuTileRow(
                 left = MenuTile(
                     PcIcon.OVERLAY, Color(0xFFEA580C), "Monitors",
-                    if (isBasic) "RTSS, Classical, FPS & Temp" else "7 live floating overlays",
+                    if (isBasic) "RTSS, Classical, FPS & Temp" else "8 live floating overlays",
                     enabled = true
                 ) { onOpenSub(SubScreen.Monitors) },
                 right = MenuTile(
@@ -106,6 +106,26 @@ fun MenuScreen(
                     },
                     enabled = isRoot
                 ) { onOpenSub(SubScreen.MemoryStorage) }
+            )
+            MenuTileRow(
+                left = MenuTile(
+                    PcIcon.TUNER,
+                    Color(0xFF8B5CF6),
+                    "Kernel Mgr",
+                    when {
+                        isRoot -> "uclamp, MGLRU, TCP & I/O"
+                        isBasic -> "Disabled in Basic Mode"
+                        else -> "Disabled in Shizuku"
+                    },
+                    enabled = isRoot
+                ) { onOpenSub(SubScreen.KernelManager) },
+                right = MenuTile(
+                    PcIcon.THERMO,
+                    Color(0xFFEF4444),
+                    "Thermal & Log",
+                    if (isRoot) "All sensors, sleep & dmesg" else "Sensors & deep sleep",
+                    enabled = true
+                ) { onOpenSub(SubScreen.KernelInspector) }
             )
         }
         item {

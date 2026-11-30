@@ -172,6 +172,22 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("apply_on_boot", false)
         set(v) = prefs.edit().putBoolean("apply_on_boot", v).apply()
 
+    var bootSafeDelaySec: Int
+        get() = prefs.getInt("boot_safe_delay_sec", 25).coerceIn(0, 60)
+        set(v) = prefs.edit().putInt("boot_safe_delay_sec", v.coerceIn(0, 60)).apply()
+
+    var savedUclampPreset: String
+        get() = prefs.getString("saved_uclamp_preset", "stock") ?: "stock"
+        set(v) = prefs.edit().putString("saved_uclamp_preset", v).apply()
+
+    var savedTcpCongestion: String
+        get() = prefs.getString("saved_tcp_congestion", "") ?: ""
+        set(v) = prefs.edit().putString("saved_tcp_congestion", v).apply()
+
+    var savedReadAheadKb: Int
+        get() = prefs.getInt("saved_read_ahead_kb", 0)
+        set(v) = prefs.edit().putInt("saved_read_ahead_kb", v).apply()
+
     var bypassSpoofStatus: Boolean
         get() = prefs.getBoolean("bypass_spoof_status", true)
         set(v) = prefs.edit().putBoolean("bypass_spoof_status", v).apply()
