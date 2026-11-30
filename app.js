@@ -279,6 +279,9 @@
       sdkInt: meta.sdk || "—",
       graphicsApi: meta.api || "Unknown",
       renderResolution: meta.render_res || "N/A",
+      maxCpuMhz: Math.round(toNum(meta.max_cpu_cap_mhz, 0)),
+      maxGpuMhz: Math.round(toNum(meta.max_gpu_cap_mhz, 0)),
+      maxDdrMhz: Math.round(toNum(meta.max_ddr_cap_mhz, 0)),
       note: meta.note || "",
       samples
     }];
@@ -326,6 +329,9 @@
       sdkInt: obj.sdkInt ? `SDK(${obj.sdkInt})` : "—",
       graphicsApi: obj.graphicsApi || "Unknown",
       renderResolution: obj.renderResolution || "N/A",
+      maxCpuMhz: Math.round(toNum(obj.maxCpuMhz, 0)),
+      maxGpuMhz: Math.round(toNum(obj.maxGpuMhz, 0)),
+      maxDdrMhz: Math.round(toNum(obj.maxDdrMhz, 0)),
       note: obj.note || "",
       samples
     };
@@ -370,19 +376,28 @@
     const maxFt = spikes.length ? Math.max(...spikes) : 0;
 
     const peakCpu = Math.max(...s.map((x) => Math.max(x.cpuC0Mhz, x.cpuC1Mhz, x.cpuC2Mhz)), 0);
-    const cpuCap = Math.max(3350, Math.ceil(peakCpu / 100) * 100);
+    const advCpu = toNum(session.maxCpuMhz, 0);
+    const cpuCap = advCpu > 0
+      ? Math.max(advCpu, peakCpu)
+      : Math.max(1000, Math.ceil(peakCpu / 200) * 200);
 
     const gFreqs = s.map((x) => x.gpuMhz);
     const gPcts = s.map((x) => x.gpuPct);
     const peakGpu = Math.max(...gFreqs, 0);
     const avgGpu = Math.round(gFreqs.reduce((a, b) => a + b, 0) / gFreqs.length);
     const avgGpuLoad = Math.round(gPcts.reduce((a, b) => a + b, 0) / gPcts.length);
-    const gpuCap = Math.max(1400, Math.ceil(peakGpu / 100) * 100);
+    const advGpu = toNum(session.maxGpuMhz, 0);
+    const gpuCap = advGpu > 0
+      ? Math.max(advGpu, peakGpu)
+      : Math.max(500, Math.ceil(peakGpu / 100) * 100);
 
     const dFreqs = s.map((x) => x.ddrMhz);
     const peakDdr = Math.max(...dFreqs, 0);
     const avgDdr = Math.round(dFreqs.reduce((a, b) => a + b, 0) / dFreqs.length);
-    const ddrCap = peakDdr > 8533 ? Math.ceil(peakDdr / 500) * 500 : (peakDdr > 4100 ? 8533 : Math.max(4100, peakDdr));
+    const advDdr = toNum(session.maxDdrMhz, 0);
+    const ddrCap = advDdr > 0
+      ? Math.max(advDdr, peakDdr)
+      : Math.max(1600, Math.ceil(peakDdr / 400) * 400);
 
     const absP = s.map((x) => Math.abs(x.powerW));
     const maxP = Math.max(...absP, 0);
@@ -414,7 +429,7 @@
       {
         id: "cpu_pct",
         title: "CPU Usage (%)",
-        legend: "■ CPU 0~3 (Purple)   ■ CPU 4~6 (Cyan)   ■ CPU 7 (Orange)",
+        legend: "■ C0 (Purple)   ■ C1 (Cyan)   ■ C2 (Orange)",
         series: [
           { name: "0-3", values: s.map((x) => x.cpuC0Pct), color: PALETTE.purple },
           { name: "4-6", values: s.map((x) => x.cpuC1Pct), color: PALETTE.cyan },
@@ -426,7 +441,7 @@
       {
         id: "cpu_mhz",
         title: "CPU Frequency (MHz)",
-        legend: `■ 0~3 (Purple)  ■ 4~6 (Cyan)  ■ 7 (Orange)  ·  MAX ${peakCpu} MHz`,
+        legend: `■ C0 (Purple)  ■ C1 (Cyan)  ■ C2 (Orange)  ·  MAX ${peakCpu} MHz${advCpu > 0 ? ` / CAP ${advCpu}` : ""}`,
         series: [
           { name: "0-3", values: s.map((x) => x.cpuC0Mhz), color: PALETTE.purple },
           { name: "4-6", values: s.map((x) => x.cpuC1Mhz), color: PALETTE.cyan },
@@ -438,7 +453,7 @@
       {
         id: "gpu",
         title: "GPU Frequency (MHz) & Usage (%)",
-        legend: `■ Freq MAX ${peakGpu} / AVG ${avgGpu} MHz   ■ Load AVG ${avgGpuLoad}%`,
+        legend: `■ Freq MAX ${peakGpu} / AVG ${avgGpu} MHz${advGpu > 0 ? ` (CAP ${advGpu})` : ""}   ■ Load AVG ${avgGpuLoad}%`,
         series: [
           { name: "Freq", values: gFreqs, color: PALETTE.lightBlue },
           { name: "Usage", values: gPcts, color: PALETTE.deepBlue, useRightAxis: true }
@@ -1151,11 +1166,14 @@
       appLabel: "Sample Session (Demo)",
       packageName: "com.example.benchmark",
       startedAtText: "Sample Data — Drop your own PerfCat CSV",
-      platform: "MT6897",
-      model: "2311DRK48I",
+      platform: "Sample SoC",
+      model: "Android Device",
       sdkInt: "SDK(36)",
       graphicsApi: "Vulkan",
       renderResolution: "1600×720",
+      maxCpuMhz: 3350,
+      maxGpuMhz: 1300,
+      maxDdrMhz: 6400,
       note: "Built-in preview sample. Drop any PerfCat *_detailed.csv or *_summary.csv to analyze your real run.",
       samples
     };
