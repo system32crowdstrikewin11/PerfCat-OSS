@@ -65,17 +65,21 @@ object FpsTracker {
     private val WHITESPACE = Regex("\\s+")
     private val WINDOW_HASH_PREFIX_RE = Regex("^[0-9a-fA-F]{6,8}\\s+")
 
-    // Vendor Vulkan ICD / Mesa Desktop OpenGL / GLES matchers (excludes /system/lib64/libvulkan.so)
+    // Vendor Vulkan ICD / Mesa Desktop OpenGL (Freedreno & Panfrost) / GLES matchers
     private val VENDOR_VK_ICD_RE = Regex(
-        """(?i)(?:^|/)(?:vulkan\.[^/]+\.so|libvulkan_[^/]+\.so|libvk_[^/]+\.so)$|/(?:vendor|odm)/lib(?:64)?/hw/[^/]*vulkan[^/]*\.so$"""
+        """(?i)(?:^|/)(?:vulkan\.[^/]+\.so|libvulkan_[^/]+\.so|libvk_[^/]+\.so)$|/(?:vendor|odm)/lib(?:64)?/hw/(?:[^/]+/)?[^/]*vulkan[^/]*\.so$"""
     )
+    // Actual API translation layers (OpenGL/DirectX -> Vulkan)
     private val VK_TRANSLATOR_RE = Regex(
-        """(?i)(?:zink|dxvk|vkd3d|vortek|turnip|libvulkan_freedreno|libvulkan_adreno|libvulkan_mali)"""
+        """(?i)(?:zink|dxvk|vkd3d|vortek)"""
+    )
+    // OEM hardware Vulkan ICDs (excludes Mesa custom driver bundles like libvulkan_freedreno.so / libvulkan_panfrost.so)
+    private val OEM_HW_VK_ICD_RE = Regex(
+        """(?i)(?:/(?:vendor|odm)/lib(?:64)?/hw/(?:[^/]+/)?[^/]*vulkan[^/]*\.so$|libvulkan_adreno\.so$|libvulkan_mali\.so$)"""
     )
     private val MESA_DESKTOP_GL_RE = Regex(
-        """(?i)(?:libegl_mesa\.so|libgallium_dri\.so|panfrost_dri\.so|(?:^|/)libgl\.so(?:\.|$))"""
+        """(?i)(?:libegl_mesa\.so|libgallium_dri\.so|freedreno_dri\.so|panfrost_dri\.so|(?:^|/)libgl\.so(?:\.|$))"""
     )
-    private val PANFROST_RE = Regex("""(?i)panfrost""")
     private val GL_WRAPPER_RE = Regex(
         """(?i)(?:libltw\.so|gl4es|mobileglues|libmg_|virgl)"""
     )
@@ -261,9 +265,16 @@ object FpsTracker {
         val hwuiVulkan = hwuiLines.any { it.equals("skiavk", true) || it.equals("true", true) }
         val gpuBlock = gpuLines.joinToString("\n")
         val gpuCreatedGles = gpuBlock.contains("createdGlesContext = 1") || gpuBlock.contains("gles1InUse = 1")
+        val gpuCreatedVkDevice = gpuBlock.contains("createdVulkanDevice = 1")
         val gpuCreatedVkSwap = gpuBlock.contains("createdVulkanSwapchain = 1")
+        val gpuHasGlLoadTime = gpuLines.any { l ->
+            l.startsWith("glDriverLoadingTime:") && l.substringAfter(':').any { it.isDigit() }
+        }
         val gpuHasVkLoadTime = gpuLines.any { l ->
             l.startsWith("vkDriverLoadingTime:") && l.substringAfter(':').any { it.isDigit() }
+        }
+        val gpuHasZinkEngine = gpuLines.any { l ->
+            l.startsWith("vulkanEngineNames:") && l.contains("zink", ignoreCase = true)
         }
 
         // Primary truth: live process `/proc/<pid>/maps` (immune to stale dumpsys gpu history!)
@@ -274,18 +285,16 @@ object FpsTracker {
             val hasVendorVkIcd = mapPaths.any { path ->
                 !path.endsWith("/libvulkan.so", ignoreCase = true) && VENDOR_VK_ICD_RE.containsMatchIn(path)
             }
-            val hasNonPanfrostVkIcd = mapPaths.any { path ->
-                !path.endsWith("/libvulkan.so", ignoreCase = true) &&
-                    !PANFROST_RE.containsMatchIn(path) &&
-                    VENDOR_VK_ICD_RE.containsMatchIn(path)
+            val hasOemHwVkIcd = mapPaths.any { path ->
+                !path.endsWith("/libvulkan.so", ignoreCase = true) && OEM_HW_VK_ICD_RE.containsMatchIn(path)
             }
             val hasGlDriver = mapPaths.any { path ->
                 !path.endsWith("/libegl_flags.so", ignoreCase = true) && GL_DRIVER_RE.containsMatchIn(path)
             }
 
-            // Native Mesa Panfrost / Gallium Desktop OpenGL (libEGL_mesa.so + libgallium_dri.so
-            // without Zink or an external vendor Vulkan ICD like vulkan.mali.so / turnip) -> real OpenGL
-            if (hasMesaDesktopGl && !hasVkTranslator && !hasNonPanfrostVkIcd) return "OPENGL"
+            // Native Mesa Freedreno / Panfrost Desktop OpenGL (libEGL_mesa.so + libgallium_dri.so
+            // without Zink/DXVK or an OEM hardware Vulkan ICD like vulkan.adreno.so / vulkan.mali.so)
+            if (hasMesaDesktopGl && !hasVkTranslator && !hasOemHwVkIcd) return "OPENGL"
             if (hasVkTranslator) return "VK"
             if (hasExplicitGlWrapper && !hasVendorVkIcd) return "GL"
             if (hasVendorVkIcd) {
@@ -299,6 +308,14 @@ object FpsTracker {
 
         // Secondary truth (Shizuku / ADB where /proc/maps is SELinux-blocked): EXACT dumpsys gpu block
         if (gpuLines.isNotEmpty()) {
+            if (gpuHasZinkEngine && (gpuCreatedVkDevice || gpuCreatedVkSwap)) return "VK"
+            // Mesa Freedreno / Panfrost bypasses Android libEGL (createdGlesContext = 0) and uses zero Vulkan
+            val lowPkg = pkg.lowercase()
+            val isDesktopGlLauncher = lowPkg.contains("mjlaunch") || lowPkg.contains("pojav") ||
+                lowPkg.contains("amethyst") || lowPkg.contains("zalith") || lowPkg.contains("foldcraft")
+            if (isDesktopGlLauncher && !gpuCreatedGles && !gpuCreatedVkDevice && !gpuCreatedVkSwap && !gpuHasVkLoadTime && gpuHasGlLoadTime) {
+                return "OPENGL"
+            }
             if (gpuCreatedGles && !gpuCreatedVkSwap) return "GL"
             if (gpuCreatedVkSwap && gpuHasVkLoadTime && !gpuCreatedGles) return "VK"
             if (gpuCreatedVkSwap && gpuHasVkLoadTime && !hwuiVulkan) return "VK"
