@@ -1,20 +1,28 @@
 package com.perfcat.app.root
 
+import android.os.SystemClock
 import com.perfcat.app.data.ThreadStat
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Synchronized 1-Second SurfaceFlinger FPS Tracker (Root & Shizuku):
- * - Matches reference 1.0s sampling accuracy & smoothness across games, apps, AND Home Launchers:
- *   * Tracks all visible foreground apps (including launchers/app drawers) using exact hardware VSync
- *     timestamps (`--latency`), instead of wiping state on home screen and triggering noisy fallbacks.
- *   * Clean 1.000s sliding window (`>= 960ms` span) with zero erratic spikes or bogus drops.
- *   * Retains 3.2s of retired timestamps so low FPS (0.4 - 5.0 FPS) stays rock-solid without flashing 0 FPS.
- *   * Strict physical tolerances preserved: <= 61.0 FPS on 60 FPS games, <= maxDisplayHz + 1.0 FPS (121.0 at 120Hz).
- * - Rock-solid OGL / Vulkan Detection:
- *   * Never wipes `graphicsApi` on launcher or transient system overlays.
- *   * Inspects `dumpsys gpu` (`-A 40`) -> `dumpsys gfxinfo` (`Pipeline`) -> heuristics -> safe `GL` default.
+ * Synchronized 1-Second SurfaceFlinger FPS & Live Graphics API Tracker (Root, Shizuku & ADB):
+ * - Accurate OpenGL ES / Vulkan Detection:
+ *   * Inspects live process `/proc/<pid>/maps` across ALL PIDs sharing the foreground app's UID
+ *     (catches multi-process launchers like MojoLauncher `:game` and emulators like Winlator/GameHub)
+ *     to check whether a real vendor Vulkan ICD (`vulkan.*.so` / `libvulkan_*.so` / `zink` / `dxvk`)
+ *     is mapped right now—never fooled by `/system/lib*/libvulkan.so` or stale cumulative `dumpsys gpu` flags!
+ *   * Uses exact single-package `awk` block extraction on `dumpsys gpu` (stops at the first blank line,
+ *     eliminating the `-A 40` cross-app bleed bug in Shizuku/ADB mode).
+ * - Accurate FPS for Launchers (MojoLauncher TextureView) & Emulators (Winlator/GameHub):
+ *   * Tracks full foreground component (`pkg/activity`) so launcher -> game transitions inside the same
+ *     package immediately re-target the game surface and re-detect Graphics API.
+ *   * Clock-domain-independent idle tracking (`elapsedRealtimeNanos` on observed frame advances) so
+ *     deep-sleep offsets between `CLOCK_MONOTONIC` (`System.nanoTime()`) and SurfaceFlinger `CLOCK_BOOTTIME`
+ *     never freeze stale FPS or falsely zero live games.
+ *   * Deduplicates Android 15/16 duplicate `--timestats` layer buckets and tracks per-layer frame deltas.
+ *   * Ranks & probes top candidate layers to pick the highest-FPS real buffer layer (avoiding WindowState
+ *     container layers and slow touch-control overlays).
  */
 object FpsTracker {
     private const val PENDING_TS = Long.MAX_VALUE
@@ -22,7 +30,7 @@ object FpsTracker {
     private var timeStatsEnabled = false
     private var lastTimeStatsSampleNs = 0L
     private var prevTsLayerName: String? = null
-    private var prevTsTotalFrames: Long = -1L
+    private val prevTsFramesByLayer = HashMap<String, Long>(16)
 
     private val retiredTs = ArrayDeque<Long>()
     private val gfxRetiredTs = ArrayDeque<Long>()
@@ -30,12 +38,16 @@ object FpsTracker {
 
     private var usingC2Fallback = false
     private var lastLatencyFps = 0f
+    private var lastLatencyAdvanceBootNs = 0L
+    private var lastGfxAdvanceBootNs = 0L
     private var lastTsFps = 0f
     private var lastTsFrameNs = 0L
     private var useTimeStatsForCurrentPkg = false
 
     private var currentTargetLayer: String? = null
     private var currentFgPkg: String? = null
+    private var currentFgComponent: String? = null
+    private var currentFgActivityShort: String = ""
     private var lastKnownAppPkg: String = ""
     private var currentGraphicsApi: String = ""
     private var currentRenderRes: String = ""
@@ -43,15 +55,29 @@ object FpsTracker {
     private var tickCounter = 0
     private var resProbeAttempts = 0
 
-    private val FOCUS_RE = Regex("(?:mCurrentFocus|mFocusedApp)=.*?([a-zA-Z0-9._]+)/[a-zA-Z0-9._\\$]+")
-    private val RESUMED_RE = Regex("(?:topResumedActivity|mResumedActivity|ResumedActivity).*?([a-zA-Z0-9._]+)/[a-zA-Z0-9._\\$]+")
+    private val FOCUS_COMP_RE = Regex("(?:mCurrentFocus|mFocusedApp)=.*?([a-zA-Z0-9._]+)/([a-zA-Z0-9._\\$]+)")
+    private val RESUMED_COMP_RE = Regex("(?:topResumedActivity|mResumedActivity|ResumedActivity).*?([a-zA-Z0-9._]+)/([a-zA-Z0-9._\\$]+)")
     private val TOP_ACT_RE = Regex("ACTIVITY\\s+([a-zA-Z0-9._]+)/[a-zA-Z0-9._\\$]+")
-    private val PKG_RE = Regex("([a-zA-Z0-9._]+)/[a-zA-Z0-9._\\$]+")
+    private val PKG_COMP_RE = Regex("([a-zA-Z0-9._]+)/([a-zA-Z0-9._\\$]+)")
     private val GLOBAL_FPS_RE = Regex("averageFPS\\s*=\\s*([0-9.]+)")
     private val ACTIVE_BUF_RE = Regex("activeBuffer=\\[\\s*(\\d+)\\s*x\\s*(\\d+)")
     private val SOURCE_CROP_BRACKET_RE = Regex("sourceCrop=\\[\\s*(-?[0-9.]+)\\s+(-?[0-9.]+)\\s+(-?[0-9.]+)\\s+(-?[0-9.]+)\\s*\\]")
-    private val FLOAT_QUAD_RE = Regex("(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)\\s+(-?\\d+\\.\\d+)")
     private val WHITESPACE = Regex("\\s+")
+    private val WINDOW_HASH_PREFIX_RE = Regex("^[0-9a-fA-F]{6,8}\\s+")
+
+    // Vendor Vulkan ICD / Vulkan translation library matchers (explicitly excludes /system/lib*/libvulkan.so)
+    private val VENDOR_VK_ICD_RE = Regex(
+        """(?i)(?:^|/)(?:vulkan\.[^/]+\.so|libvulkan_[^/]+\.so|libvk_[^/]+\.so)$|/(?:vendor|odm)/lib(?:64)?/hw/[^/]*vulkan[^/]*\.so$"""
+    )
+    private val VK_TRANSLATOR_RE = Regex(
+        """(?i)(?:zink|dxvk|vkd3d|vortek|turnip|libvulkan_freedreno|libvulkan_adreno|libvulkan_mali)"""
+    )
+    private val GL_WRAPPER_RE = Regex(
+        """(?i)(?:libltw\.so|gl4es|mobileglues|libmg_|virgl)"""
+    )
+    private val GL_DRIVER_RE = Regex(
+        """(?i)(?:libgles|libegl|angle)"""
+    )
 
     data class FpsSample(
         val foregroundPackage: String,
@@ -66,7 +92,7 @@ object FpsTracker {
         if (!timeStatsEnabled && RootShell.hasPrivilegedAccess()) {
             timeStatsEnabled = true
             RootShell.execFps("dumpsys SurfaceFlinger --timestats -clear -enable 2>/dev/null")
-            lastTimeStatsSampleNs = System.nanoTime()
+            lastTimeStatsSampleNs = SystemClock.elapsedRealtimeNanos()
         }
     }
 
@@ -79,13 +105,16 @@ object FpsTracker {
         }
         lastTimeStatsSampleNs = 0L
         prevTsLayerName = null
-        prevTsTotalFrames = -1L
+        prevTsFramesByLayer.clear()
         currentTargetLayer = null
         currentFgPkg = null
+        currentFgComponent = null
+        currentFgActivityShort = ""
         currentGraphicsApi = ""
         currentRenderRes = ""
         resetLatencyState()
         gfxRetiredTs.clear()
+        lastGfxAdvanceBootNs = 0L
         resetTimeStatsWindow()
         useTimeStatsForCurrentPkg = false
         zeroFpsCount = 0
@@ -97,6 +126,7 @@ object FpsTracker {
         retiredTs.clear()
         usingC2Fallback = false
         lastLatencyFps = 0f
+        lastLatencyAdvanceBootNs = 0L
     }
 
     private fun resetTimeStatsWindow() {
@@ -105,14 +135,9 @@ object FpsTracker {
         lastTsFrameNs = 0L
         lastTimeStatsSampleNs = 0L
         prevTsLayerName = null
-        prevTsTotalFrames = -1L
+        prevTsFramesByLayer.clear()
     }
 
-    /**
-     * Only ignore non-app transient overlays (PerfCat itself, SystemUI, keyboards, game sidebars).
-     * Home launchers ARE valid renderable apps so scrolling home/app drawer measures exact 1.0s FPS
-     * and preserves the OGL / VK indicator!
-     */
     private fun isTransientOverlay(pkg: String): Boolean {
         val low = pkg.lowercase()
         return pkg == "android" ||
@@ -128,10 +153,10 @@ object FpsTracker {
 
     fun resolveForegroundPackageNow(): String {
         if (!RootShell.hasPrivilegedAccess()) return ""
-        val pkg = getForegroundPackage()
-        if (!pkg.isNullOrBlank()) {
-            lastKnownAppPkg = pkg
-            return pkg
+        val fg = getForegroundComponent()
+        if (fg != null && fg.first.isNotBlank()) {
+            lastKnownAppPkg = fg.first
+            return fg.first
         }
         val topOut = RootShell.exec("dumpsys activity top 2>/dev/null | grep -m 3 -E 'ACTIVITY '")
         for (line in topOut.lines()) {
@@ -152,41 +177,125 @@ object FpsTracker {
     }
 
     /**
-     * Fast foreground package detection (`grep -m 2` closes pipe immediately).
-     * Never wipes state when on Home Launcher or when a floating overlay is touched.
+     * Returns `(packageName, fullComponent)` for the focused foreground app.
+     * Tracking full component (`pkg/activity`) lets PerfCat immediately detect launcher -> game
+     * transitions inside MojoLauncher and emulators (Winlator/GameHub) even when `pkg` stays identical.
      */
-    private fun getForegroundPackage(): String? {
+    private fun getForegroundComponent(): Pair<String, String>? {
         val winOut = RootShell.execFps("dumpsys window 2>/dev/null | grep -m 2 -E 'mCurrentFocus|mFocusedApp'")
         for (line in winOut.lines()) {
-            val m = FOCUS_RE.find(line)
+            val m = FOCUS_COMP_RE.find(line)
             if (m != null) {
                 val pkg = m.groupValues[1]
-                if (!isTransientOverlay(pkg)) return pkg
+                val act = m.groupValues[2]
+                if (!isTransientOverlay(pkg)) return pkg to "$pkg/$act"
             }
         }
 
         val actOut = RootShell.execFps("dumpsys activity activities 2>/dev/null | grep -m 3 -E 'topResumedActivity|mResumedActivity|ResumedActivity'")
         for (line in actOut.lines()) {
-            val m = RESUMED_RE.find(line) ?: PKG_RE.find(line)
+            val m = RESUMED_COMP_RE.find(line) ?: PKG_COMP_RE.find(line)
             if (m != null) {
                 val pkg = m.groupValues[1]
-                if (!isTransientOverlay(pkg)) return pkg
+                val act = m.groupValues[2]
+                if (!isTransientOverlay(pkg)) return pkg to "$pkg/$act"
             }
         }
         return null
     }
 
+    /**
+     * Live Graphics API detector (`"VK"` vs `"GL"`):
+     * 1. In Root mode, inspects `/proc/<pid>/maps` across ALL PIDs sharing the app's Linux UID
+     *    (including `:game` processes in MojoLauncher and `wine`/`box64` child processes in emulators).
+     *    Because Android only maps the vendor Vulkan ICD (e.g. `vulkan.mali.so`, `vulkan.adreno.so`,
+     *    `libvulkan_freedreno.so`) when Vulkan is actually loaded in the live process, this completely
+     *    avoids stale cumulative `dumpsys gpu` history when a game switches between Vulkan and OpenGL!
+     * 2. In Shizuku / ADB mode (and as a cross-check on SkiaVK ROMs), extracts the EXACT single-package
+     *    `dumpsys gpu` block using `awk` (stopping at the first blank line so neighboring apps never bleed in).
+     */
     fun detectGraphicsApi(pkg: String): String {
         val esc = pkg.replace("'", "'\\''")
-        val gpuOut = RootShell.execFps("dumpsys gpu 2>/dev/null | grep -F -A 40 'appPackageName = $esc' | head -n 85")
-        if (gpuOut.contains("createdVulkanSwapchain = 1") || gpuOut.contains("createdVulkanDevice = 1")) return "VK"
-        if (gpuOut.contains("createdGlesContext = 1") || gpuOut.contains("gles1InUse = 1")) return "GL"
+        val cmd = buildString {
+            append("PKG='").append(esc).append("'; ")
+            append("echo '@@HWUI@@'; ")
+            append("getprop debug.hwui.renderer 2>/dev/null; ")
+            append("getprop ro.hwui.use_vulkan 2>/dev/null; ")
+            append("echo '@@GPU@@'; ")
+            append("dumpsys gpu 2>/dev/null | awk -v p=\"appPackageName = \$PKG\" 'index(\$0, p){f=1} f{print; if(/^\$/){exit}}'; ")
+            append("echo '@@MAPS@@'; ")
+            append("APP_USER=\$(ps -A -o USER,NAME 2>/dev/null | awk -v p=\"\$PKG\" 'index(\$2, p){print \$1; exit}'); ")
+            append("if [ -n \"\$APP_USER\" ] && [ \"\$APP_USER\" != \"root\" ] && [ \"\$APP_USER\" != \"system\" ] && [ \"\$APP_USER\" != \"shell\" ]; then ")
+            append("ALL_PIDS=\$(ps -A -o USER,PID 2>/dev/null | awk -v u=\"\$APP_USER\" '\$1==u{print \$2}'); ")
+            append("else ")
+            append("ALL_PIDS=\$(ps -A -o PID,NAME 2>/dev/null | awk -v p=\"\$PKG\" 'index(\$2, p){print \$1}'); ")
+            append("fi; ")
+            append("for P in \$ALL_PIDS; do ")
+            append("grep -iE 'vulkan|gles|libegl|angle|zink|ltw|gl4es|mobileglues|mg_|dxvk|vkd3d|vortek|virgl|turnip|freedreno' /proc/\$P/maps 2>/dev/null; ")
+            append("done | awk '{print \$NF}' | sort -u | head -n 64")
+        }
+
+        val raw = RootShell.execFps(cmd)
+        var sec = ""
+        val hwuiLines = ArrayList<String>(4)
+        val gpuLines = ArrayList<String>(24)
+        val mapPaths = ArrayList<String>(32)
+
+        for (line in raw.lines()) {
+            val t = line.trim()
+            when (t) {
+                "@@HWUI@@", "@@GPU@@", "@@MAPS@@" -> { sec = t; continue }
+            }
+            if (t.isEmpty()) continue
+            when (sec) {
+                "@@HWUI@@" -> hwuiLines.add(t)
+                "@@GPU@@" -> gpuLines.add(t)
+                "@@MAPS@@" -> if (t.startsWith("/")) mapPaths.add(t)
+            }
+        }
+
+        val hwuiVulkan = hwuiLines.any { it.equals("skiavk", true) || it.equals("true", true) }
+        val gpuBlock = gpuLines.joinToString("\n")
+        val gpuCreatedGles = gpuBlock.contains("createdGlesContext = 1") || gpuBlock.contains("gles1InUse = 1")
+        val gpuCreatedVkSwap = gpuBlock.contains("createdVulkanSwapchain = 1")
+        val gpuHasVkLoadTime = gpuLines.any { l ->
+            l.startsWith("vkDriverLoadingTime:") && l.substringAfter(':').any { it.isDigit() }
+        }
+
+        // Primary truth: live process `/proc/<pid>/maps` (immune to stale dumpsys gpu history!)
+        if (mapPaths.isNotEmpty()) {
+            val hasVkTranslator = mapPaths.any { VK_TRANSLATOR_RE.containsMatchIn(it) }
+            val hasExplicitGlWrapper = mapPaths.any { GL_WRAPPER_RE.containsMatchIn(it) }
+            val hasVendorVkIcd = mapPaths.any { path ->
+                !path.endsWith("/libvulkan.so", ignoreCase = true) && VENDOR_VK_ICD_RE.containsMatchIn(path)
+            }
+            val hasGlDriver = mapPaths.any { path ->
+                !path.endsWith("/libegl_flags.so", ignoreCase = true) && GL_DRIVER_RE.containsMatchIn(path)
+            }
+
+            if (hasVkTranslator) return "VK"
+            if (hasExplicitGlWrapper && !hasVendorVkIcd) return "GL"
+            if (hasVendorVkIcd) {
+                if (!hwuiVulkan) return "VK"
+                if (hasExplicitGlWrapper) return "GL"
+                if (gpuCreatedGles && !gpuCreatedVkSwap) return "GL"
+                return "VK"
+            }
+            if (hasGlDriver) return "GL"
+        }
+
+        // Secondary truth (Shizuku / ADB where /proc/maps is SELinux-blocked): EXACT dumpsys gpu block
+        if (gpuLines.isNotEmpty()) {
+            if (gpuCreatedGles && !gpuCreatedVkSwap) return "GL"
+            if (gpuCreatedVkSwap && gpuHasVkLoadTime && !gpuCreatedGles) return "VK"
+            if (gpuCreatedVkSwap && gpuHasVkLoadTime && !hwuiVulkan) return "VK"
+            if (gpuCreatedGles) return "GL"
+            if (gpuCreatedVkSwap) return "VK"
+        }
+
         val gfxOut = RootShell.execFps("dumpsys gfxinfo '$esc' 2>/dev/null | grep -m 1 -i 'Pipeline'")
-        if (gfxOut.contains("Vulkan", ignoreCase = true)) return "VK"
         if (gfxOut.contains("OpenGL", ignoreCase = true)) return "GL"
-        val low = pkg.lowercase()
-        if (low.contains("genshin") || low.contains("hoyoverse") || low.contains("wuthering") ||
-            low.contains("zenless") || low.contains("endfield")) return "VK"
+        if (gfxOut.contains("Vulkan", ignoreCase = true) && !hwuiVulkan) return "VK"
         return "GL"
     }
 
@@ -227,6 +336,7 @@ object FpsTracker {
                 val skip = line.contains("Background for") ||
                     line.contains("Bounds for") ||
                     line.contains("ActivityRecord") ||
+                    line.contains("InputSink") ||
                     line.contains("Dim layer") ||
                     line.contains("SnapshotStartingWindow") ||
                     line.contains("leash")
@@ -275,9 +385,12 @@ object FpsTracker {
         anyBuffers.lastOrNull()?.let { return "${it.first}×${it.second}" }
         return bestSvCrop ?: bestAnyCrop ?: ""
     }
+
     private fun isRenderableLayer(layer: String, pkg: String): Boolean {
         if (layer.isEmpty() || !layer.contains(pkg)) return false
         return !(layer.contains("ActivityRecord") ||
+            layer.contains("InputSink") ||
+            layer.contains("InputConsumer") ||
             layer.contains("Background for") ||
             layer.contains("Bounds for") ||
             layer.contains("Dim layer") ||
@@ -292,6 +405,7 @@ object FpsTracker {
         return !(low.contains("systemui") || low.contains("navigationbar") || low.contains("statusbar") ||
             low.contains("notification") || low.contains("inputmethod") || low.contains("wallpaper") ||
             low.contains("screenshot") || low.contains("perfcat") || low.contains("activityrecord") ||
+            low.contains("inputsink") || low.contains("inputconsumer") ||
             low.contains("bounds for") || low.contains("background for") || low.contains("dim layer") ||
             low.contains("snapshot") || low.contains("transition") || low.contains("leash") ||
             layer.startsWith("Task="))
@@ -309,35 +423,71 @@ object FpsTracker {
         return str.trim()
     }
 
-    private fun rankLayerCandidates(rawLayers: List<String>): List<String> {
+    private fun isWindowStateContainer(layer: String): Boolean {
+        return !layer.contains("SurfaceView", true) &&
+            !layer.contains("BLAST", true) &&
+            !layer.contains("BBQ", true) &&
+            WINDOW_HASH_PREFIX_RE.containsMatchIn(layer)
+    }
+
+    private fun scoreLayerCandidate(layer: String, activityHint: String): Int {
+        var sc = 0
+        if (layer.contains("SurfaceView", true) && layer.contains("BLAST", true)) sc += 100
+        else if (layer.contains("SurfaceView", true)) sc += 80
+        else if (layer.contains("BLAST", true) || layer.contains("BBQ", true)) sc += 65
+        else if (!isWindowStateContainer(layer)) sc += 50
+        else sc += 10
+
+        if (activityHint.isNotBlank() && layer.contains(activityHint, ignoreCase = true)) sc += 25
+        if (layer.contains("PopupWindow", true) || layer.contains("Dialog", true)) sc -= 30
+        return sc
+    }
+
+    private fun rankLayerCandidates(rawLayers: List<String>, activityHint: String = currentFgActivityShort): List<String> {
         val uniq = rawLayers.distinct()
         if (uniq.size <= 1) return uniq
-        val out = ArrayList<String>(4)
-        fun pick(pred: (String) -> Boolean) {
-            uniq.lastOrNull { pred(it) && it !in out }?.let { out.add(it) }
-        }
-        pick { it.contains("SurfaceView", true) && it.contains("BLAST", true) }
-        pick { it.contains("SurfaceView", true) }
-        pick { it.contains("BLAST", true) || it.contains("BBQ", true) }
-        pick { !it.contains("PopupWindow") }
-        uniq.lastOrNull { it !in out }?.let { out.add(it) }
-        return out
+        return uniq.withIndex()
+            .sortedWith(
+                compareByDescending<IndexedValue<String>> { scoreLayerCandidate(it.value, activityHint) }
+                    .thenByDescending { it.index }
+            )
+            .map { it.value }
     }
 
     private fun resolveActiveLayerForPackage(pkg: String, maxDisplayHz: Float): Triple<String?, Float, List<Float>> {
         val escPkg = pkg.replace("'", "'\\''")
-        val listOut = RootShell.execFps("dumpsys SurfaceFlinger --list 2>/dev/null | grep -F '$escPkg' | tail -n 60")
+        val listOut = RootShell.execFps("dumpsys SurfaceFlinger --list 2>/dev/null | grep -F '$escPkg' | tail -n 80")
         val listMatches = listOut.lines().map { cleanLayerName(it) }.filter { isRenderableLayer(it, pkg) }
         val ranked = rankLayerCandidates(listMatches)
 
-        var firstValidLayer: String? = null
-        for (cand in ranked.take(3)) {
-            resetLatencyState()
-            val (fps, fts) = measureLayerLatency(cand, maxDisplayHz)
-            if (fps >= 0.1f) return Triple(cand, fps, fts)
-            if (fps >= 0f && firstValidLayer == null) firstValidLayer = cand
+        var bestLayer: String? = null
+        var bestFps = -1f
+        var bestFts: List<Float> = emptyList()
+        var bestScore = Int.MIN_VALUE
+
+        for (cand in ranked.take(4)) {
+            val (fps, fts) = probeLayerLatencyStateless(cand, maxDisplayHz)
+            if (fps >= 0f) {
+                val candScore = scoreLayerCandidate(cand, currentFgActivityShort)
+                val better = when {
+                    bestLayer == null -> true
+                    fps > bestFps + 1.5f -> true
+                    abs(fps - bestFps) <= 1.5f && candScore > bestScore -> true
+                    else -> false
+                }
+                if (better) {
+                    bestLayer = cand
+                    bestFps = fps
+                    bestFts = fts
+                    bestScore = candScore
+                }
+            }
         }
-        if (firstValidLayer != null) return Triple(firstValidLayer, 0f, emptyList())
+        if (bestLayer != null && bestFps >= 0.1f) {
+            resetLatencyState()
+            val (seededFps, seededFts) = measureLayerLatency(bestLayer, maxDisplayHz)
+            return Triple(bestLayer, if (seededFps >= 0.1f) seededFps else bestFps, seededFts.ifEmpty { bestFts })
+        }
 
         val sfOut = RootShell.execFps("dumpsys SurfaceFlinger 2>/dev/null | grep -E 'Output Layer.*$escPkg' | tail -n 20")
         val outLayers = mutableListOf<String>()
@@ -349,32 +499,49 @@ object FpsTracker {
                 if (isRenderableLayer(cand, pkg)) outLayers.add(cand)
             }
         }
-        for (cand in rankLayerCandidates(outLayers).take(2)) {
+        for (cand in rankLayerCandidates(outLayers).take(3)) {
             if (cand in ranked) continue
-            resetLatencyState()
-            val (fps, fts) = measureLayerLatency(cand, maxDisplayHz)
-            if (fps >= 0.1f) return Triple(cand, fps, fts)
-            if (fps >= 0f && firstValidLayer == null) firstValidLayer = cand
+            val (fps, fts) = probeLayerLatencyStateless(cand, maxDisplayHz)
+            if (fps >= 0.1f) {
+                resetLatencyState()
+                val (seededFps, seededFts) = measureLayerLatency(cand, maxDisplayHz)
+                return Triple(cand, if (seededFps >= 0.1f) seededFps else fps, seededFts.ifEmpty { fts })
+            }
+            if (fps >= 0f && bestLayer == null) {
+                bestLayer = cand
+                bestFps = 0f
+            }
         }
-        return Triple(firstValidLayer, -1f, emptyList())
+        return Triple(bestLayer, bestFps, bestFts)
     }
 
     /**
-     * Clean 1.000-second VSync sliding window (matches reference FPS meter accuracy & stability):
-     * - Smooth, rock-solid 1.0s window (`>= 960ms` span) with zero erratic micro-quantization spikes.
-     * - Automatically widens up to 3.2s for low FPS (0.4 - 4.9 FPS) so slow frames NEVER flash 0 FPS!
-     * - Cleanly drops to 0.0 FPS when truly static (> 1.5s idle for >= 5 FPS, > 2.8s idle for < 5 FPS).
-     * - Enforces strict physical tolerances: <= 61.0 FPS on 60 FPS games, <= maxDisplayHz + 1.0 FPS.
+     * Checks whether a SurfaceFlinger / gfxinfo timestamp `ts` is fresh (within the last ~2.8s)
+     * regardless of whether SurfaceFlinger uses `CLOCK_MONOTONIC` (`System.nanoTime()`) OR
+     * `CLOCK_BOOTTIME` (`SystemClock.elapsedRealtimeNanos()`).
      */
-    private fun computeSyncedWindowFps(buf: ArrayDeque<Long>, nowNs: Long, prevFps: Float, maxAllowedFps: Float): Float {
+    private fun isTimestampFresh(tsNs: Long, monoNowNs: Long, bootNowNs: Long, maxAgeNs: Long = 2_800_000_000L): Boolean {
+        val dMono = monoNowNs - tsNs
+        if (dMono in -500_000_000L..maxAgeNs) return true
+        val dBoot = bootNowNs - tsNs
+        if (dBoot in -500_000_000L..maxAgeNs) return true
+        return false
+    }
+
+    /**
+     * Clean 1.000-second VSync sliding window with clock-domain-independent `gapNs`:
+     * - Frame rate is computed strictly from differences between SurfaceFlinger timestamps (`ts_b - ts_a`).
+     * - Idle decay uses `gapNs = elapsedRealtimeNanos() - lastAdvanceBootNs` so deep-sleep clock skew
+     *   between `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` can NEVER freeze stale FPS!
+     */
+    private fun computeSyncedWindowFps(buf: ArrayDeque<Long>, gapNs: Long, prevFps: Float, maxAllowedFps: Float): Float {
         val n = buf.size
         if (n < 2) return 0f
 
-        val newest = buf.last()
-        val gapNs = (nowNs - newest).coerceAtLeast(0L)
         val idleLimitNs = if (prevFps in 0.1f..4.9f) 2_800_000_000L else 1_500_000_000L
         if (gapNs > idleLimitNs) return 0f
 
+        val newest = buf.last()
         var anchorIdx = 0
         for (i in n - 2 downTo 0) {
             if (newest - buf[i] >= 960_000_000L) {
@@ -401,7 +568,6 @@ object FpsTracker {
             }
         }
 
-        // Only blend live wait when truly stalled (> 680ms with no new frame) so steady 60/120 FPS never dips!
         if (fps >= 5.0f && gapNs > 680_000_000L) {
             val liveSpanFps = (intervals * 1_000_000_000.0 / (spanNs + gapNs)).toFloat()
             fps = minOf(fps, liveSpanFps)
@@ -410,11 +576,9 @@ object FpsTracker {
         return fps.coerceIn(0f, maxAllowedFps)
     }
 
-    private fun measureLayerLatency(layer: String, maxDisplayHz: Float): Pair<Float, List<Float>> {
-        val esc = layer.replace("'", "'\\''")
-        val raw = RootShell.execFps("dumpsys SurfaceFlinger --latency '$esc' 2>/dev/null")
+    private fun parseLatencyTimestamps(raw: String, maxDisplayHz: Float): Triple<List<Long>, Boolean, Float>? {
         val lines = raw.lines().filter { it.isNotBlank() }
-        if (lines.size <= 1) return -1f to emptyList()
+        if (lines.size <= 1) return null
 
         val refreshPeriodNs = lines[0].trim().toLongOrNull() ?: 0L
         val layerMaxHz = if (refreshPeriodNs in 5_000_000L..40_000_000L) {
@@ -434,46 +598,69 @@ object FpsTracker {
             if (c1 > 0L && c1 != PENDING_TS) c1List.add(c1)
             if (c2 > 0L && c2 != PENDING_TS) c2List.add(c2)
         }
-
-        val tsList: List<Long>
-        val nowUsingC2: Boolean
-        if (c1List.isNotEmpty()) {
-            tsList = c1List.distinct().sorted()
-            nowUsingC2 = false
-        } else if (c2List.isNotEmpty()) {
-            tsList = c2List.distinct().sorted()
-            nowUsingC2 = true
-        } else {
-            return -1f to emptyList()
+        return when {
+            c1List.isNotEmpty() -> Triple(c1List.distinct().sorted(), false, maxAllowedFps)
+            c2List.isNotEmpty() -> Triple(c2List.distinct().sorted(), true, maxAllowedFps)
+            else -> null
         }
+    }
+
+    private fun probeLayerLatencyStateless(layer: String, maxDisplayHz: Float): Pair<Float, List<Float>> {
+        val esc = layer.replace("'", "'\\''")
+        val raw = RootShell.execFps("dumpsys SurfaceFlinger --latency '$esc' 2>/dev/null")
+        val parsed = parseLatencyTimestamps(raw, maxDisplayHz) ?: return -1f to emptyList()
+        val (tsList, _, maxAllowedFps) = parsed
+        val curMax = tsList.last()
+        val monoNow = System.nanoTime()
+        val bootNow = SystemClock.elapsedRealtimeNanos()
+        if (!isTimestampFresh(curMax, monoNow, bootNow)) return 0f to emptyList()
+
+        val buf = ArrayDeque<Long>(tsList.size)
+        val cutoff = curMax - 3_200_000_000L
+        for (ts in tsList) if (ts >= cutoff) buf.addLast(ts)
+        val fts = mutableListOf<Float>()
+        for (i in 1 until buf.size) {
+            val dtMs = (buf[i] - buf[i - 1]) / 1_000_000f
+            if (dtMs in 2f..3000f) fts.add(dtMs)
+        }
+        val fps = computeSyncedWindowFps(buf, 0L, 0f, maxAllowedFps)
+        return fps to fts.takeLast(16)
+    }
+
+    private fun measureLayerLatency(layer: String, maxDisplayHz: Float): Pair<Float, List<Float>> {
+        val esc = layer.replace("'", "'\\''")
+        val raw = RootShell.execFps("dumpsys SurfaceFlinger --latency '$esc' 2>/dev/null")
+        val parsed = parseLatencyTimestamps(raw, maxDisplayHz) ?: return -1f to emptyList()
+        val (tsList, nowUsingC2, maxAllowedFps) = parsed
 
         if (nowUsingC2 != usingC2Fallback) {
             resetLatencyState()
             usingC2Fallback = nowUsingC2
         }
 
-        val nowNs = System.nanoTime()
+        val monoNow = System.nanoTime()
+        val bootNow = SystemClock.elapsedRealtimeNanos()
         val curMax = tsList.last()
         val fts = mutableListOf<Float>()
 
         if (retiredTs.isEmpty() || curMax < retiredTs.last() || tsList.first() > retiredTs.last()) {
-            // Seed or cleanly recover from 127-frame ring-buffer wraparound (never stitch a fake gap!)
             retiredTs.clear()
-            if (nowNs - curMax > 2_800_000_000L) {
+            if (!isTimestampFresh(curMax, monoNow, bootNow)) {
                 retiredTs.addLast(curMax)
                 lastLatencyFps = 0f
+                lastLatencyAdvanceBootNs = 0L
                 return 0f to emptyList()
             }
             val seedCutoff = curMax - 3_200_000_000L
             for (ts in tsList) {
                 if (ts >= seedCutoff) retiredTs.addLast(ts)
             }
-            // Compute real intra-ring frametimes so spikes aren't lost on wraparound
             for (i in 1 until retiredTs.size) {
                 val dtMs = (retiredTs[i] - retiredTs[i - 1]) / 1_000_000f
                 if (dtMs in 2f..3000f) fts.add(dtMs)
             }
-            val fps = computeSyncedWindowFps(retiredTs, nowNs, lastLatencyFps, maxAllowedFps)
+            lastLatencyAdvanceBootNs = bootNow
+            val fps = computeSyncedWindowFps(retiredTs, 0L, lastLatencyFps, maxAllowedFps)
             lastLatencyFps = fps
             return fps to fts.takeLast(16)
         }
@@ -481,19 +668,24 @@ object FpsTracker {
         val prevLast = retiredTs.last()
         val newFrames = tsList.filter { it > prevLast }
         if (newFrames.isNotEmpty()) {
+            lastLatencyAdvanceBootNs = bootNow
             for (ts in newFrames) {
                 val dtMs = (ts - retiredTs.last()) / 1_000_000f
                 if (dtMs in 2f..3000f) fts.add(dtMs)
                 retiredTs.addLast(ts)
             }
-            val trimCutoff = maxOf(nowNs, retiredTs.last()) - 3_200_000_000L
+            val trimCutoff = retiredTs.last() - 3_200_000_000L
             while (retiredTs.size > 2 && retiredTs.first() < trimCutoff) {
                 retiredTs.removeFirst()
             }
         }
 
-        // If the fresh hardware ring buffer itself spans >= 900ms (true for 0.5..135 FPS),
-        // compute from a contiguous ArrayDeque view of tsList so zero poll gaps can ever skew FPS!
+        val gapNs = if (lastLatencyAdvanceBootNs > 0L) {
+            (bootNow - lastLatencyAdvanceBootNs).coerceAtLeast(0L)
+        } else {
+            3_000_000_000L
+        }
+
         val calcBuf = if (tsList.size >= 2 && (tsList.last() - tsList.first()) >= 900_000_000L) {
             ArrayDeque<Long>(tsList.size).apply {
                 val cutoff = curMax - 3_200_000_000L
@@ -502,18 +694,13 @@ object FpsTracker {
         } else {
             retiredTs
         }
-        val fps = computeSyncedWindowFps(calcBuf, nowNs, lastLatencyFps, maxAllowedFps)
+        val fps = computeSyncedWindowFps(calcBuf, gapNs, lastLatencyFps, maxAllowedFps)
         lastLatencyFps = fps
         return fps to fts
     }
 
     private data class TsLayer(val name: String, val frames: Long, val avgFps: Float)
 
-    /**
-     * Exact 1.0s TimeStats FPS calculation:
-     * - Uses clean `deltaFrames / elapsedSec` on steady ~1.0s polls (zero AOSP integer-ms floor inflation!).
-     * - Keeps a 2.8s rolling buffer for low-FPS apps (< 5 FPS) so slow frames never flash 0 FPS.
-     */
     private fun computeRollingTimeStatsFps(
         deltaFrames: Long,
         avgFpsRaw: Float,
@@ -563,15 +750,14 @@ object FpsTracker {
 
     /**
      * Lossless cumulative TimeStats reader:
-     * - Reads `dumpsys SurfaceFlinger --timestats -dump` WITHOUT clearing every tick, eliminating the
-     *   25–45 ms blind window between `-dump` and `-clear` that previously shaved 2–4 FPS off 60/120 FPS!
-     * - Diffs cumulative `totalFrames` against `prevTsTotalFrames` over exact `(tMid - lastTimeStatsSampleNs)`.
-     * - Only clears TimeStats on app switch (`resetTimeStatsOnAppSwitch`) to keep the layer list compact.
+     * - Deduplicates duplicate `layerName` sections emitted by Android 15/16 (keeping max `totalFrames`).
+     * - Tracks per-layer `prevTsFramesByLayer` so multi-layer games/emulators seamlessly follow whichever
+     *   layer is actually submitting the most frames right now!
      */
     private fun sampleTimeStats(targetPkg: String?, maxDisplayHz: Float): Pair<Float, String?> {
-        val tBefore = System.nanoTime()
+        val tBefore = SystemClock.elapsedRealtimeNanos()
         val out = RootShell.execFps("dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | grep -E 'layerName =|totalFrames =|averageFPS =' | head -n 450")
-        val tAfter = System.nanoTime()
+        val tAfter = SystemClock.elapsedRealtimeNanos()
         val tMid = (tBefore + tAfter) / 2L
         val elapsedSec = if (lastTimeStatsSampleNs > 0L) {
             (tMid - lastTimeStatsSampleNs) / 1_000_000_000.0
@@ -584,7 +770,16 @@ object FpsTracker {
             return decayed to targetPkg
         }
 
-        val layers = mutableListOf<TsLayer>()
+        val mergedByName = LinkedHashMap<String, TsLayer>(24)
+        fun recordLayer(name: String?, frames: Long, avgFps: Float) {
+            if (name.isNullOrBlank() || name == "none") return
+            if (frames <= 0L && avgFps <= 0f) return
+            val existing = mergedByName[name]
+            if (existing == null || frames > existing.frames) {
+                mergedByName[name] = TsLayer(name, frames, avgFps)
+            }
+        }
+
         var curName: String? = null
         var curFrames = 0L
         var curFps = 0f
@@ -592,7 +787,7 @@ object FpsTracker {
             val t = raw.trim()
             when {
                 t.startsWith("layerName =") -> {
-                    if (curName != null && (curFrames > 0L || curFps > 0f)) layers.add(TsLayer(curName, curFrames, curFps))
+                    recordLayer(curName, curFrames, curFps)
                     curName = t.substringAfter("layerName =").trim()
                     curFrames = 0L; curFps = 0f
                 }
@@ -600,37 +795,55 @@ object FpsTracker {
                 t.startsWith("averageFPS =") -> curFps = t.substringAfter("averageFPS =").trim().toFloatOrNull() ?: 0f
             }
         }
-        if (curName != null && (curFrames > 0L || curFps > 0f)) layers.add(TsLayer(curName, curFrames, curFps))
+        recordLayer(curName, curFrames, curFps)
 
-        var chosen: TsLayer? = null
-        var resolvedPkg: String? = targetPkg
-        if (!targetPkg.isNullOrBlank()) {
-            val match = layers.filter { it.name.contains(targetPkg, true) && isRenderableLayer(it.name, targetPkg) }
-            chosen = match.firstOrNull { it.name == prevTsLayerName }
-                ?: match.firstOrNull { it.name.contains("SurfaceView", true) && it.name.contains("BLAST", true) }
-                ?: match.firstOrNull { it.name.contains("SurfaceView", true) }
-                ?: match.maxByOrNull { it.frames }
+        val layers = mergedByName.values.toList()
+        val pool: List<TsLayer> = if (!targetPkg.isNullOrBlank()) {
+            val pkgMatches = layers.filter { it.name.contains(targetPkg, true) && isRenderableLayer(it.name, targetPkg) }
+            if (pkgMatches.isNotEmpty()) pkgMatches
+            else layers.filter { isCandidateLayer(it.name) && it.frames > 0L }
+        } else {
+            layers.filter { isCandidateLayer(it.name) && it.frames > 0L }
         }
-        if (chosen == null) {
-            val cands = layers.filter { isCandidateLayer(it.name) && it.frames > 0L }
-            chosen = cands.firstOrNull { it.name == prevTsLayerName }
-                ?: cands.firstOrNull { it.name.contains("SurfaceView", true) }
-                ?: cands.maxByOrNull { it.frames }
-            if (chosen != null) {
-                resolvedPkg = PKG_RE.find(chosen.name)?.groupValues?.getOrNull(1)?.takeUnless { isTransientOverlay(it) } ?: targetPkg
+
+        var bestActive: TsLayer? = null
+        var bestDelta = -1L
+        for (l in pool) {
+            val prev = prevTsFramesByLayer[l.name]
+            val delta = if (prev != null && l.frames >= prev) l.frames - prev else -1L
+            if (delta > bestDelta) {
+                bestDelta = delta
+                bestActive = l
             }
         }
 
+        for (l in layers) {
+            prevTsFramesByLayer[l.name] = l.frames
+        }
+
+        val chosen: TsLayer? = if (bestActive != null && bestDelta > 0L) {
+            bestActive
+        } else {
+            pool.firstOrNull { it.name == prevTsLayerName }
+                ?: pool.firstOrNull { it.name.contains("SurfaceView", true) && it.name.contains("BLAST", true) }
+                ?: pool.firstOrNull { it.name.contains("SurfaceView", true) }
+                ?: pool.maxByOrNull { it.frames }
+        }
+
+        var resolvedPkg: String? = targetPkg
+        if (chosen != null && resolvedPkg.isNullOrBlank()) {
+            resolvedPkg = PKG_COMP_RE.find(chosen.name)?.groupValues?.getOrNull(1)?.takeUnless { isTransientOverlay(it) }
+        }
+
         if (chosen != null && (chosen.frames > 0L || chosen.avgFps > 0f)) {
-            val deltaFrames: Long
-            if (chosen.name == prevTsLayerName && prevTsTotalFrames >= 0L && chosen.frames >= prevTsTotalFrames) {
-                deltaFrames = chosen.frames - prevTsTotalFrames
-                prevTsTotalFrames = chosen.frames
-                return computeRollingTimeStatsFps(deltaFrames, chosen.avgFps, tMid, elapsedSec, maxAllowedFps) to resolvedPkg
+            if (bestActive != null && bestActive.name == chosen.name && bestDelta >= 0L && elapsedSec > 0.1) {
+                if (prevTsLayerName != chosen.name) {
+                    tsWindow.clear()
+                    prevTsLayerName = chosen.name
+                }
+                return computeRollingTimeStatsFps(bestDelta, chosen.avgFps, tMid, elapsedSec, maxAllowedFps) to resolvedPkg
             } else {
-                // First tick for this layer (or counter reset): seed baseline and show clamped avgFps without +0.5ms over-penalty
                 prevTsLayerName = chosen.name
-                prevTsTotalFrames = chosen.frames
                 val seedFps = if (chosen.avgFps > 0.5f) {
                     val est = if (chosen.avgFps > maxDisplayHz + 0.5f) maxDisplayHz else chosen.avgFps
                     est.coerceIn(0f, maxAllowedFps)
@@ -656,43 +869,42 @@ object FpsTracker {
         return decayed to targetPkg
     }
 
-    private fun onForegroundChanged(pkg: String) {
+    private fun onForegroundChanged(pkg: String, component: String) {
+        val pkgChanged = pkg != currentFgPkg
         lastKnownAppPkg = pkg
         currentFgPkg = pkg
+        currentFgComponent = component
+        currentFgActivityShort = component.substringAfter('/', "").substringAfterLast('.')
         currentTargetLayer = null
         useTimeStatsForCurrentPkg = false
         currentGraphicsApi = detectGraphicsApi(pkg)
         currentRenderRes = ""
         resetLatencyState()
         gfxRetiredTs.clear()
+        lastGfxAdvanceBootNs = 0L
         resetTimeStatsWindow()
         zeroFpsCount = 0
         resProbeAttempts = 0
-        // Clear TimeStats once per app switch so cumulative layer table stays small & fresh
-        if (timeStatsEnabled && RootShell.hasPrivilegedAccess()) {
+        if (pkgChanged && timeStatsEnabled && RootShell.hasPrivilegedAccess()) {
             RootShell.execFps("dumpsys SurfaceFlinger --timestats -clear -enable 2>/dev/null")
-            lastTimeStatsSampleNs = System.nanoTime()
+            lastTimeStatsSampleNs = SystemClock.elapsedRealtimeNanos()
         }
     }
 
-    /**
-     * Runs periodic foreground focus, Graphics API, and real render resolution checks
-     * AFTER the FPS sample has already been measured and published to overlays.
-     */
     fun refreshMetadataAfterSample() {
         if (!RootShell.hasPrivilegedAccess()) return
         val needFocus = currentFgPkg == null || (tickCounter % 2 == 0)
         if (needFocus) {
-            val detected = getForegroundPackage()
-            if (detected != null && detected != currentFgPkg) {
-                onForegroundChanged(detected)
+            val detected = getForegroundComponent()
+            if (detected != null && (detected.first != currentFgPkg || detected.second != currentFgComponent)) {
+                onForegroundChanged(detected.first, detected.second)
                 return
             }
         }
         val pkg = currentFgPkg ?: return
         if (currentGraphicsApi.isBlank()) {
             currentGraphicsApi = detectGraphicsApi(pkg)
-        } else if (tickCounter % 6 == 0) {
+        } else if (tickCounter % 5 == 0) {
             val api = detectGraphicsApi(pkg)
             if (api != currentGraphicsApi) {
                 currentGraphicsApi = api
@@ -717,14 +929,10 @@ object FpsTracker {
         val capHz = maxDisplayHz.coerceIn(30f, 165f)
         tickCounter++
 
-        // Fast-path: only block before FPS measurement when we have NO foreground package yet!
-        // Periodic focus / API / resolution checks run AFTER publishFpsImmediately() via refreshMetadataAfterSample()
-        // so `--latency` and `--timestats` execute at rock-solid 1.000s intervals with zero alternating 1.33s/0.67s stalls!
-        val fgPkg: String? = currentFgPkg ?: getForegroundPackage()?.also { pkg ->
-            onForegroundChanged(pkg)
-        }
+        val fgPkg: String? = currentFgPkg ?: getForegroundComponent()?.also { (pkg, comp) ->
+            onForegroundChanged(pkg, comp)
+        }?.first
 
-        // Guarantee OGL / VK API indicator is populated in privileged modes
         val safeApi = currentGraphicsApi.ifBlank { "GL" }
 
         if (forceTimeStats) {
@@ -755,9 +963,14 @@ object FpsTracker {
                 } else {
                     useTimeStatsForCurrentPkg = true
                 }
-            } else if (!layer.contains("SurfaceView", true) && tickCounter % 4 == 0) {
+            } else if ((!layer.contains("SurfaceView", true) || lastLatencyFps < 1.0f) && tickCounter % 5 == 0) {
                 val (cand, candFps, candFts) = resolveActiveLayerForPackage(fgPkg, capHz)
-                if (cand != null && cand != layer && cand.contains("SurfaceView", true)) {
+                val shouldSwitch = cand != null && cand != layer && (
+                    (cand.contains("SurfaceView", true) && !layer.contains("SurfaceView", true) && candFps >= 0.1f) ||
+                        (candFps > lastLatencyFps + 5.0f) ||
+                        (lastLatencyFps < 1.0f && candFps >= 1.0f)
+                    )
+                if (shouldSwitch && cand != null) {
                     currentTargetLayer = cand
                     currentRenderRes = ""
                     resProbeAttempts = 0
@@ -784,13 +997,12 @@ object FpsTracker {
             }
         }
 
-        // Layer latency is healthy and simply reported 0 on a static screen -> clean 0.0 FPS
         if (latencySupported && zeroFpsCount < 2) {
             zeroFpsCount++
             return FpsSample(fgPkg ?: currentFgPkg.orEmpty(), 0f, safeApi, currentRenderRes, emptyList(), 0f)
         }
 
-        // Engine 2: Exact 1.0s TimeStats fallback
+        // Engine 2: Deduplicated per-layer TimeStats fallback
         val (fbFps, fbPkg) = sampleTimeStats(fgPkg, capHz)
         if (fbFps >= 0.1f) {
             zeroFpsCount = 0
@@ -818,7 +1030,7 @@ object FpsTracker {
         }
 
         zeroFpsCount++
-        if (fgPkg != null && zeroFpsCount >= 4) {
+        if (fgPkg != null && zeroFpsCount >= 3) {
             currentTargetLayer = null
             useTimeStatsForCurrentPkg = false
             resetLatencyState()
@@ -855,8 +1067,9 @@ object FpsTracker {
         if (tsList.size < 2) return 0f to emptyList()
         val sorted = tsList.distinct().sorted()
         val curMax = sorted.last()
-        val nowNs = System.nanoTime()
-        if (nowNs - curMax > 2_800_000_000L) return 0f to emptyList()
+        val monoNow = System.nanoTime()
+        val bootNow = SystemClock.elapsedRealtimeNanos()
+        if (!isTimestampFresh(curMax, monoNow, bootNow)) return 0f to emptyList()
 
         val maxAllowedFps = maxDisplayHz + 1.0f
         val fts = mutableListOf<Float>()
@@ -864,23 +1077,26 @@ object FpsTracker {
             gfxRetiredTs.clear()
             val seedCutoff = curMax - 3_200_000_000L
             for (t in sorted) if (t >= seedCutoff) gfxRetiredTs.addLast(t)
-            return computeSyncedWindowFps(gfxRetiredTs, nowNs, lastLatencyFps, maxAllowedFps) to emptyList()
+            lastGfxAdvanceBootNs = bootNow
+            return computeSyncedWindowFps(gfxRetiredTs, 0L, lastLatencyFps, maxAllowedFps) to emptyList()
         }
 
         val prevLast = gfxRetiredTs.last()
         val newFrames = sorted.filter { it > prevLast }
         if (newFrames.isNotEmpty()) {
+            lastGfxAdvanceBootNs = bootNow
             for (t in newFrames) {
                 val dtMs = (t - gfxRetiredTs.last()) / 1_000_000f
                 if (dtMs in 2f..3000f) fts.add(dtMs)
                 gfxRetiredTs.addLast(t)
             }
-            val trimCutoff = maxOf(nowNs, gfxRetiredTs.last()) - 3_200_000_000L
+            val trimCutoff = gfxRetiredTs.last() - 3_200_000_000L
             while (gfxRetiredTs.size > 2 && gfxRetiredTs.first() < trimCutoff) {
                 gfxRetiredTs.removeFirst()
             }
         }
-        return computeSyncedWindowFps(gfxRetiredTs, nowNs, lastLatencyFps, maxAllowedFps) to fts
+        val gapNs = if (lastGfxAdvanceBootNs > 0L) (bootNow - lastGfxAdvanceBootNs).coerceAtLeast(0L) else 3_000_000_000L
+        return computeSyncedWindowFps(gfxRetiredTs, gapNs, lastLatencyFps, maxAllowedFps) to fts
     }
 
     fun readForegroundThreads(pkg: String, limit: Int = 6): List<ThreadStat> {

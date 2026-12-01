@@ -84,9 +84,9 @@ class SessionRecorder(private val context: Context) {
             activeLabel = resolveAppLabel(activePkg)
         }
 
-        // Capture/upgrade Graphics API (Vulkan takes precedence if game transitions from GL menu -> VK 3D scene)
+        // Track live detected Graphics API cleanly (updates if launcher menu transitions to active game renderer)
         val formattedApi = formatApiName(s.graphicsApi)
-        if (formattedApi == "Vulkan" || (activeGraphicsApi.isBlank() && formattedApi.isNotBlank())) {
+        if (formattedApi.isNotBlank()) {
             activeGraphicsApi = formattedApi
         }
 
