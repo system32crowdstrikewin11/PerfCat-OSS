@@ -33,8 +33,8 @@ android {
         applicationId = "com.perfcat.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 39
-        versionName = "7.1.4"
+        versionCode = 40
+        versionName = "7.1.5"
         if (isAndroidHost) {
             // Termux local single-ABI build (cannot conflict with splits.abi below)
             ndk {

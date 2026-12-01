@@ -1421,7 +1421,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.1.4", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.1.5", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Web CSV Analyzer",
                         value = "Open",

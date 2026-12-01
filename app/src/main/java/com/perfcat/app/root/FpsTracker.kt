@@ -244,7 +244,14 @@ object FpsTracker {
             append("echo '@@FDS@@'; ")
             append("for P in \$ALL_PIDS; do ")
             append("ls -l /proc/\$P/fd 2>/dev/null | grep -m 1 'sync_file'; ")
-            append("done | head -n 4")
+            append("done | head -n 4; ")
+            append("echo '@@MCLOG@@'; ")
+            append("for LOGF in \"/sdcard/Android/data/\$PKG/files/latestlog.txt\" \"/storage/emulated/0/Android/data/\$PKG/files/latestlog.txt\"; do ")
+            append("if [ -r \"\$LOGF\" ]; then ")
+            append("grep -iE 'Selected renderer:|Using graphics backend|Using graphics device:|Booting freedreno|OpenLTW|GL4ES|MobileGlues' \"\$LOGF\" 2>/dev/null | tail -n 8; ")
+            append("break; ")
+            append("fi; ")
+            append("done")
         }
 
         val raw = RootShell.execFps(cmd)
@@ -253,11 +260,12 @@ object FpsTracker {
         val gpuLines = ArrayList<String>(24)
         val mapPaths = ArrayList<String>(32)
         val fdLines = ArrayList<String>(4)
+        val mcLogLines = ArrayList<String>(8)
 
         for (line in raw.lines()) {
             val t = line.trim()
             when (t) {
-                "@@HWUI@@", "@@GPU@@", "@@MAPS@@", "@@FDS@@" -> { sec = t; continue }
+                "@@HWUI@@", "@@GPU@@", "@@MAPS@@", "@@FDS@@", "@@MCLOG@@" -> { sec = t; continue }
             }
             if (t.isEmpty()) continue
             when (sec) {
@@ -265,11 +273,41 @@ object FpsTracker {
                 "@@GPU@@" -> gpuLines.add(t)
                 "@@MAPS@@" -> if (t.startsWith("/")) mapPaths.add(t)
                 "@@FDS@@" -> fdLines.add(t)
+                "@@MCLOG@@" -> mcLogLines.add(t)
             }
         }
 
         val hwuiVulkan = hwuiLines.any { it.equals("skiavk", true) || it.equals("true", true) }
         val gpuBlock = gpuLines.joinToString("\n")
+
+        // Launcher renderer telemetry (works in BOTH Root AND non-root Shizuku/ADB when in GameActivity)
+        val inGameActivity = currentFgActivityShort.contains("Game", ignoreCase = true) ||
+            currentFgActivityShort.contains("Pojav", ignoreCase = true) ||
+            currentFgActivityShort.contains("Minecraft", ignoreCase = true)
+        if (mcLogLines.isNotEmpty() && (inGameActivity || currentFgActivityShort.isBlank())) {
+            val mcBlob = mcLogLines.joinToString("\n")
+            if (mcBlob.contains("(zink/", ignoreCase = true) ||
+                mcBlob.contains("Using graphics backend Vulkan", ignoreCase = true) ||
+                mcBlob.contains("Selected renderer: vulkan", ignoreCase = true)
+            ) {
+                return "VK"
+            }
+            if (mcBlob.contains("OpenLTW", ignoreCase = true) ||
+                mcBlob.contains("GL4ES", ignoreCase = true) ||
+                mcBlob.contains("MobileGlues", ignoreCase = true) ||
+                mcBlob.contains("OpenGL ES", ignoreCase = true)
+            ) {
+                return "GL"
+            }
+            if (mcBlob.contains("Booting freedreno", ignoreCase = true) ||
+                mcBlob.contains("(freedreno/", ignoreCase = true) ||
+                mcBlob.contains("(Panfrost)", ignoreCase = true) ||
+                Regex("""(?i)Selected renderer:.*(?:freedreno|panfrost)""").containsMatchIn(mcBlob) ||
+                Regex("""(?i)Using graphics backend OpenGL.*Mesa""").containsMatchIn(mcBlob)
+            ) {
+                return "OPENGL"
+            }
+        }
         val gpuCreatedGles = gpuBlock.contains("createdGlesContext = 1") || gpuBlock.contains("gles1InUse = 1")
         val gpuCreatedVkDevice = gpuBlock.contains("createdVulkanDevice = 1")
         val gpuCreatedVkSwap = gpuBlock.contains("createdVulkanSwapchain = 1")
