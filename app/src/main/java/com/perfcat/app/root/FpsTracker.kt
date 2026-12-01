@@ -240,7 +240,11 @@ object FpsTracker {
             append("fi; ")
             append("for P in \$ALL_PIDS; do ")
             append("grep -iE 'vulkan|gles|libgl\\.|libegl|mesa|gallium|panfrost|dri|angle|zink|ltw|gl4es|mobileglues|mg_|dxvk|vkd3d|vortek|virgl|turnip|freedreno' /proc/\$P/maps 2>/dev/null; ")
-            append("done | awk '{print \$NF}' | sort -u | head -n 64")
+            append("done | awk '{print \$NF}' | sort -u | head -n 64; ")
+            append("echo '@@FDS@@'; ")
+            append("for P in \$ALL_PIDS; do ")
+            append("ls -l /proc/\$P/fd 2>/dev/null | grep -m 1 'sync_file'; ")
+            append("done | head -n 4")
         }
 
         val raw = RootShell.execFps(cmd)
@@ -248,17 +252,19 @@ object FpsTracker {
         val hwuiLines = ArrayList<String>(4)
         val gpuLines = ArrayList<String>(24)
         val mapPaths = ArrayList<String>(32)
+        val fdLines = ArrayList<String>(4)
 
         for (line in raw.lines()) {
             val t = line.trim()
             when (t) {
-                "@@HWUI@@", "@@GPU@@", "@@MAPS@@" -> { sec = t; continue }
+                "@@HWUI@@", "@@GPU@@", "@@MAPS@@", "@@FDS@@" -> { sec = t; continue }
             }
             if (t.isEmpty()) continue
             when (sec) {
                 "@@HWUI@@" -> hwuiLines.add(t)
                 "@@GPU@@" -> gpuLines.add(t)
                 "@@MAPS@@" -> if (t.startsWith("/")) mapPaths.add(t)
+                "@@FDS@@" -> fdLines.add(t)
             }
         }
 
@@ -292,9 +298,13 @@ object FpsTracker {
                 !path.endsWith("/libegl_flags.so", ignoreCase = true) && GL_DRIVER_RE.containsMatchIn(path)
             }
 
+            val hasVkSyncFds = fdLines.any { it.contains("sync_file", ignoreCase = true) }
+
             // Native Mesa Freedreno / Panfrost Desktop OpenGL (libEGL_mesa.so + libgallium_dri.so
-            // without Zink/DXVK or an OEM hardware Vulkan ICD like vulkan.adreno.so / vulkan.mali.so)
-            if (hasMesaDesktopGl && !hasVkTranslator && !hasOemHwVkIcd) return "OPENGL"
+            // without Zink/DXVK, an OEM hardware Vulkan ICD, or active Vulkan WSI sync_file FDs)
+            if (hasMesaDesktopGl && !hasVkTranslator && !hasOemHwVkIcd && !(hasVendorVkIcd && hasVkSyncFds)) {
+                return "OPENGL"
+            }
             if (hasVkTranslator) return "VK"
             if (hasExplicitGlWrapper && !hasVendorVkIcd) return "GL"
             if (hasVendorVkIcd) {
