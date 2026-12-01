@@ -43,7 +43,8 @@ class SessionRecorder(private val context: Context) {
 
     private fun formatApiName(raw: String): String = when (raw.uppercase()) {
         "VK", "VULKAN" -> "Vulkan"
-        "GL", "GLES", "OPENGL", "OPENGL ES" -> "OpenGL ES"
+        "OPENGL" -> "OpenGL"
+        "GL", "GLES", "OGL", "OPENGLES", "OPENGL ES" -> "OpenGL ES"
         else -> ""
     }
 

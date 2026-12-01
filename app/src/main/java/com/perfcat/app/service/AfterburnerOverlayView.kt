@@ -322,27 +322,30 @@ class AfterburnerOverlayView(context: Context) : View(context) {
             val y = nextBaseline()
             val apiUpper = s.graphicsApi.uppercase()
             val isVulkan = apiUpper == "VK" || apiUpper == "VULKAN"
-            val isOpenGl = apiUpper == "GL" || apiUpper == "GLES" || apiUpper == "OGL" || apiUpper == "OPENGL" || apiUpper == "OPENGLES" || apiUpper == "OPENGL ES"
+            val isDesktopOpenGl = apiUpper == "OPENGL"
+            val isOpenGlEs = apiUpper == "GL" || apiUpper == "GLES" || apiUpper == "OGL" || apiUpper == "OPENGLES" || apiUpper == "OPENGL ES"
+            val isAnyOpenGl = isDesktopOpenGl || isOpenGlEs
             val isD3d = apiUpper.startsWith("D3D") || apiUpper.startsWith("DIRECTX")
             val isD3d11 = apiUpper == "D3D11" || apiUpper.contains("11")
             val apiLabel = when {
                 isD3d11 -> "D3D11"
                 isD3d -> "D3D9"
                 isVulkan -> "VK"
-                isOpenGl -> "OGL"
+                isAnyOpenGl -> "OGL"
                 else -> "FPS"
             }
             val apiFull = when {
                 isD3d11 -> "DirectX 11"
                 isD3d -> "DirectX 9"
                 isVulkan -> "Vulkan"
-                isOpenGl -> "OpenGLES"
+                isDesktopOpenGl -> "OpenGL"
+                isOpenGlEs -> "OpenGLES"
                 else -> ""
             }
             val apiColor = when {
                 isD3d -> Color.parseColor("#20E858")
                 isVulkan -> Color.parseColor("#FF6D40")
-                isOpenGl -> Color.parseColor("#4FC3F7")
+                isAnyOpenGl -> Color.parseColor("#4FC3F7")
                 else -> colFps
             }
             drawOsdText(canvas, apiLabel, xLabel, y, apiColor, mainTextPx, Paint.Align.LEFT)

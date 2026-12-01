@@ -346,18 +346,21 @@ class PcHudOverlayView(context: Context) : View(context) {
             val apiUpper = s.graphicsApi.uppercase()
             val isD3d = apiUpper.startsWith("D3D") || apiUpper.startsWith("DIRECTX")
             val isVulkan = apiUpper == "VK" || apiUpper == "VULKAN"
-            val isOpenGl = apiUpper == "GL" || apiUpper == "GLES" || apiUpper == "OGL" || apiUpper == "OPENGL" || apiUpper == "OPENGLES" || apiUpper == "OPENGL ES"
+            val isDesktopOpenGl = apiUpper == "OPENGL"
+            val isOpenGlEs = apiUpper == "GL" || apiUpper == "GLES" || apiUpper == "OGL" || apiUpper == "OPENGLES" || apiUpper == "OPENGL ES"
+            val isAnyOpenGl = isDesktopOpenGl || isOpenGlEs
             val isD3d11 = apiUpper == "D3D11" || apiUpper.contains("11")
             val apiText = when {
                 isD3d11 -> "D3D11"
                 isD3d -> "D3D9"
                 isVulkan -> "Vulkan"
-                isOpenGl -> "OpenGLES"
+                isDesktopOpenGl -> "OpenGL"
+                isOpenGlEs -> "OpenGLES"
                 else -> "FPS"
             }
             val apiCol = when {
                 isVulkan -> colOrange
-                isOpenGl -> colBlue
+                isAnyOpenGl -> colBlue
                 else -> colMuted
             }
             val subRight = s.renderResolution

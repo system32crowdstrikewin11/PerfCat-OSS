@@ -532,7 +532,7 @@ class OverlayService : Service() {
 
     private fun renderTelemetry(s: LiveTelemetry) {
         val wattsAbs = if (s.bypass.bypassActive && s.bypass.cableDrawW > 0f) s.bypass.cableDrawW else abs(s.powerWatts)
-        val apiTag = if (s.graphicsApi.isNotBlank()) " [${s.graphicsApi}]" else ""
+        val apiTag = when (s.graphicsApi.uppercase()) { "OPENGL" -> " [OpenGL]"; "" -> ""; else -> " [${s.graphicsApi}]" }
 
         miniText?.text = String.format("CPU: %d%%  GPU: %d%%  FPS: %.1f%s  %.2fW", s.cpuTotalPercent, s.gpuLoadPercent, s.fps, apiTag, wattsAbs)
 

@@ -262,12 +262,13 @@ class ReportImageExporter(private val context: Context) {
         val apiRaw = s.graphicsApi.ifBlank { "Unknown" }
         val apiDisplay = when {
             apiRaw.equals("Vulkan", true) -> "Vulkan"
+            apiRaw.equals("OpenGL", true) -> "OpenGL"
             apiRaw.contains("OpenGL", true) || apiRaw.equals("GL", true) -> "OpenGLES"
             else -> apiRaw
         }
         val apiColor = when {
             apiDisplay == "Vulkan" -> colOrange
-            apiDisplay == "OpenGLES" -> colSky
+            apiDisplay == "OpenGL" || apiDisplay == "OpenGLES" -> colSky
             else -> colMuted
         }
         val vpDisplay = s.renderResolution.ifBlank { "N/A" }

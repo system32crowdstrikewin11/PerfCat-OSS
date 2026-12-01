@@ -364,7 +364,12 @@ private fun SessionListCard(s: RecordedSession, dateFmt: SimpleDateFormat, onCli
                         Box(
                             modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(apiCol.copy(alpha = 0.16f)).padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
-                            Text(text = if (s.graphicsApi.equals("Vulkan", true)) "Vulkan" else "OpenGL ES", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = apiCol)
+                            val apiBadge = when {
+                                s.graphicsApi.equals("Vulkan", true) -> "Vulkan"
+                                s.graphicsApi.equals("OpenGL", true) -> "OpenGL"
+                                else -> "OpenGL ES"
+                            }
+                            Text(text = apiBadge, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = apiCol)
                         }
                     }
                     if (s.renderResolution.isNotBlank()) {
@@ -511,7 +516,7 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                         val apiDisplay = s.graphicsApi.ifBlank { "Unknown" }
                         val apiColor = when {
                             apiDisplay.equals("Vulkan", true) -> Color(0xFFF97316)
-                            apiDisplay.equals("OpenGL ES", true) -> Color(0xFF38BDF8)
+                            apiDisplay.equals("OpenGL", true) || apiDisplay.equals("OpenGL ES", true) -> Color(0xFF38BDF8)
                             else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
                         }
                         val vpDisplay = s.renderResolution.ifBlank { "N/A" }
@@ -1416,7 +1421,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.1.1", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.1.2", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Web CSV Analyzer",
                         value = "Open",

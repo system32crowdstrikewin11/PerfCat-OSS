@@ -65,13 +65,17 @@ object FpsTracker {
     private val WHITESPACE = Regex("\\s+")
     private val WINDOW_HASH_PREFIX_RE = Regex("^[0-9a-fA-F]{6,8}\\s+")
 
-    // Vendor Vulkan ICD / Vulkan translation library matchers (explicitly excludes /system/lib*/libvulkan.so)
+    // Vendor Vulkan ICD / Mesa Desktop OpenGL / GLES matchers (excludes /system/lib64/libvulkan.so)
     private val VENDOR_VK_ICD_RE = Regex(
         """(?i)(?:^|/)(?:vulkan\.[^/]+\.so|libvulkan_[^/]+\.so|libvk_[^/]+\.so)$|/(?:vendor|odm)/lib(?:64)?/hw/[^/]*vulkan[^/]*\.so$"""
     )
     private val VK_TRANSLATOR_RE = Regex(
         """(?i)(?:zink|dxvk|vkd3d|vortek|turnip|libvulkan_freedreno|libvulkan_adreno|libvulkan_mali)"""
     )
+    private val MESA_DESKTOP_GL_RE = Regex(
+        """(?i)(?:libegl_mesa\.so|libgallium_dri\.so|panfrost_dri\.so|(?:^|/)libgl\.so(?:\.|$))"""
+    )
+    private val PANFROST_RE = Regex("""(?i)panfrost""")
     private val GL_WRAPPER_RE = Regex(
         """(?i)(?:libltw\.so|gl4es|mobileglues|libmg_|virgl)"""
     )
@@ -231,7 +235,7 @@ object FpsTracker {
             append("ALL_PIDS=\$(ps -A -o PID,NAME 2>/dev/null | awk -v p=\"\$PKG\" 'index(\$2, p){print \$1}'); ")
             append("fi; ")
             append("for P in \$ALL_PIDS; do ")
-            append("grep -iE 'vulkan|gles|libegl|angle|zink|ltw|gl4es|mobileglues|mg_|dxvk|vkd3d|vortek|virgl|turnip|freedreno' /proc/\$P/maps 2>/dev/null; ")
+            append("grep -iE 'vulkan|gles|libgl\\.|libegl|mesa|gallium|panfrost|dri|angle|zink|ltw|gl4es|mobileglues|mg_|dxvk|vkd3d|vortek|virgl|turnip|freedreno' /proc/\$P/maps 2>/dev/null; ")
             append("done | awk '{print \$NF}' | sort -u | head -n 64")
         }
 
@@ -264,15 +268,24 @@ object FpsTracker {
 
         // Primary truth: live process `/proc/<pid>/maps` (immune to stale dumpsys gpu history!)
         if (mapPaths.isNotEmpty()) {
+            val hasMesaDesktopGl = mapPaths.any { MESA_DESKTOP_GL_RE.containsMatchIn(it) }
             val hasVkTranslator = mapPaths.any { VK_TRANSLATOR_RE.containsMatchIn(it) }
             val hasExplicitGlWrapper = mapPaths.any { GL_WRAPPER_RE.containsMatchIn(it) }
             val hasVendorVkIcd = mapPaths.any { path ->
                 !path.endsWith("/libvulkan.so", ignoreCase = true) && VENDOR_VK_ICD_RE.containsMatchIn(path)
             }
+            val hasNonPanfrostVkIcd = mapPaths.any { path ->
+                !path.endsWith("/libvulkan.so", ignoreCase = true) &&
+                    !PANFROST_RE.containsMatchIn(path) &&
+                    VENDOR_VK_ICD_RE.containsMatchIn(path)
+            }
             val hasGlDriver = mapPaths.any { path ->
                 !path.endsWith("/libegl_flags.so", ignoreCase = true) && GL_DRIVER_RE.containsMatchIn(path)
             }
 
+            // Native Mesa Panfrost / Gallium Desktop OpenGL (libEGL_mesa.so + libgallium_dri.so
+            // without Zink or an external vendor Vulkan ICD like vulkan.mali.so / turnip) -> real OpenGL
+            if (hasMesaDesktopGl && !hasVkTranslator && !hasNonPanfrostVkIcd) return "OPENGL"
             if (hasVkTranslator) return "VK"
             if (hasExplicitGlWrapper && !hasVendorVkIcd) return "GL"
             if (hasVendorVkIcd) {
