@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
  *   * Inspects live process `/proc/<pid>/maps` across ALL PIDs sharing the foreground app's UID
  *     (catches multi-process launchers like MojoLauncher `:game` and emulators like Winlator/GameHub)
  *     to check whether a real vendor Vulkan ICD (`vulkan.*.so` / `libvulkan_*.so` / `zink` / `dxvk`)
- *     is mapped right now—never fooled by `/system/lib*/libvulkan.so` or stale cumulative `dumpsys gpu` flags!
+ *     is mapped right now—never fooled by `/system/lib64/libvulkan.so` or stale cumulative `dumpsys gpu` flags!
  *   * Uses exact single-package `awk` block extraction on `dumpsys gpu` (stops at the first blank line,
  *     eliminating the `-A 40` cross-app bleed bug in Shizuku/ADB mode).
  * - Accurate FPS for Launchers (MojoLauncher TextureView) & Emulators (Winlator/GameHub):
