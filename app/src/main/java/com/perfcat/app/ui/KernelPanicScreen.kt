@@ -383,7 +383,7 @@ fun KernelPanicScreen(onBack: () -> Unit) {
                         "pstore" -> "PSTORE" to Color(0xFFEF4444)
                         "last_kmsg" -> "LAST_KMSG" to Color(0xFFF97316)
                         "mtk_aee" -> "MTK AEE" to Color(0xFFA855F7)
-                        "dropbox" -> if (entry.isGzip) "DROPBOX .GZ" else "DROPBOX" to Color(0xFF38BDF8)
+                        "dropbox" -> (if (entry.isGzip) "DROPBOX .GZ" else "DROPBOX") to Color(0xFF38BDF8)
                         else -> "LIVE DMESG" to Color(0xFF22C55E)
                     }
                     Card(modifier = Modifier.fillMaxWidth()) {

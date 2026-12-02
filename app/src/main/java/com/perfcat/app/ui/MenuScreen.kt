@@ -102,6 +102,18 @@ fun MenuScreen(
                     enabled = true
                 ) { onOpenSub(SubScreen.AdbSetup) }
             )
+            MenuTileRow(
+                left = MenuTile(
+                    PcIcon.SETTINGS, Color(0xFF6366F1), "System Toolbox",
+                    if (isRoot) "Wi-Fi, MAC, Model & DEX2OAT" else if (hasPriv) "DPI & DEX2OAT (Root for Wi-Fi)" else "Needs Shizuku or Root",
+                    enabled = hasPriv
+                ) { onOpenSub(SubScreen.SystemToolbox(ToolboxSection.HOME)) },
+                right = MenuTile(
+                    PcIcon.OVERLAY, Color(0xFF0EA5E9), "Display & DPI",
+                    if (hasPriv) "HD / FHD / 2K / 4K & DPI" else "Needs Shizuku or Root",
+                    enabled = hasPriv
+                ) { onOpenSub(SubScreen.SystemToolbox(ToolboxSection.DISPLAY)) }
+            )
         }
         item {
             SmallTitle(text = if (isRoot) "Hardware Tuning (Root Unlocked)" else "Hardware Tuning (Root Only)")

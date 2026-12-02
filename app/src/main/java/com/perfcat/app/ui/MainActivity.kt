@@ -96,6 +96,7 @@ sealed class SubScreen {
     data object PowerStats : SubScreen()
     data object ThermalEditor : SubScreen()
     data object KernelPanicLogs : SubScreen()
+    data class SystemToolbox(val initial: ToolboxSection = ToolboxSection.HOME) : SubScreen()
 }
 
 class MainActivity : ComponentActivity() {
@@ -500,7 +501,11 @@ private fun PerfCatRootShell(
                             )
                             is SubScreen.ThreadStats -> ThreadStatsScreen(path = activeSub.path, onBack = onPopSub)
                             SubScreen.ProcessManager -> ProcessManagerScreen(onBack = onPopSub)
-                            SubScreen.AppTools -> AppToolsScreen(onBack = onPopSub)
+                            SubScreen.AppTools -> AppToolsScreen(
+                                onBack = onPopSub,
+                                onOpenDpi = { onOpenSub(SubScreen.SystemToolbox(ToolboxSection.DISPLAY)) },
+                                onOpenDex2Oat = { onOpenSub(SubScreen.SystemToolbox(ToolboxSection.DEX2OAT)) }
+                            )
                             SubScreen.KernelManager -> KernelManagerScreen(
                                 onBack = onPopSub,
                                 onOpenInspector = { onOpenSub(SubScreen.KernelInspector) }
@@ -521,6 +526,7 @@ private fun PerfCatRootShell(
                             )
                             SubScreen.ThermalEditor -> ThermalEditorScreen(onBack = onPopSub)
                             SubScreen.KernelPanicLogs -> KernelPanicScreen(onBack = onPopSub)
+                            is SubScreen.SystemToolbox -> SystemToolboxScreen(initialSection = activeSub.initial, onBack = onPopSub)
                         }
                     }
                 }

@@ -348,6 +348,19 @@ class PrefsStore(context: Context) {
         get() = prefs.getString("skipped_update_tag", "") ?: ""
         set(v) = prefs.edit().putString("skipped_update_tag", v).apply()
 
+    /** Retain Custom WLAN MAC address across device reboots */
+    var customMacAutoApply: Boolean
+        get() = prefs.getBoolean("custom_mac_auto_apply", false)
+        set(v) = prefs.edit().putBoolean("custom_mac_auto_apply", v).apply()
+
+    var customMacAddress: String
+        get() = prefs.getString("custom_mac_address", "") ?: ""
+        set(v) = prefs.edit().putString("custom_mac_address", v).apply()
+
+    var customMacSolution: Int
+        get() = prefs.getInt("custom_mac_solution", 1).coerceIn(1, 2)
+        set(v) = prefs.edit().putInt("custom_mac_solution", v.coerceIn(1, 2)).apply()
+
     var savedGpuProfile: String
         get() = prefs.getString("saved_gpu_profile", "stock") ?: "stock"
         set(v) = prefs.edit().putString("saved_gpu_profile", v).apply()

@@ -1315,7 +1315,11 @@ private fun ProcessRowItem(p: ProcessStat, onClick: () -> Unit) {
 private data class UserAppRow(val label: String, val pkg: String, val enabled: Boolean)
 
 @Composable
-fun AppToolsScreen(onBack: () -> Unit) {
+fun AppToolsScreen(
+    onBack: () -> Unit,
+    onOpenDpi: () -> Unit = {},
+    onOpenDex2Oat: () -> Unit = {}
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val repo = PerfCatApp.instance.repository
@@ -1366,6 +1370,24 @@ fun AppToolsScreen(onBack: () -> Unit) {
                             }
                         }
                     }
+                }
+            }
+            item(key = "app_tools_extra") {
+                SmallTitle(text = "Display Scale & AOT Optimization")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MiuixValueRow(
+                        title = "DPI & Resolution Adjustment",
+                        value = "Open",
+                        summary = "HD / FHD / 2K / 4K templates, custom DPI & 15s auto-revert",
+                        onClick = onOpenDpi
+                    )
+                    MiuixValueRow(
+                        title = "Force DEX2OAT Compile",
+                        value = "Open",
+                        summary = "speed-profile / speed / everything / reset / compact",
+                        valueColor = Color(0xFF22C55E),
+                        onClick = onOpenDex2Oat
+                    )
                 }
             }
             item(key = "freezer_hdr") { SmallTitle(text = "User Apps (Tap to Freeze / Unfreeze)") }

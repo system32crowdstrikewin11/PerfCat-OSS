@@ -24,6 +24,9 @@ class BootReceiver : BroadcastReceiver() {
                     if (prefs.daemonEnabled && DeviceCaps.canUseDuchampFeatures()) {
                         PerfCatDaemonService.sync(context)
                     }
+                    if (prefs.customMacAutoApply) {
+                        com.perfcat.app.root.SystemToolboxController.applyRetainedMacOnBoot(prefs)
+                    }
                     if (prefs.applyOnBoot) {
                         // Safe anti-bootloop delay before applying clock/kernel overrides
                         val waitSec = prefs.bootSafeDelaySec
