@@ -209,6 +209,11 @@
           summaryExtras: {
             "Max Frame Time": `${toNum(g("max_frametime_ms")).toFixed(2)} ms`,
             "Avg CPU Load": `${toNum(g("avg_cpu_pct")).toFixed(1)}%`,
+            ...(toNum(g("max_cpu_c0_mhz")) > 0 ? {
+              "Peak Cluster Clocks": toNum(g("max_cpu_c2_mhz")) > 0
+                ? `C0 ${g("max_cpu_c0_mhz")} · C1 ${g("max_cpu_c1_mhz")} · C2 ${g("max_cpu_c2_mhz")} MHz`
+                : `C0 ${g("max_cpu_c0_mhz")} · C1 ${g("max_cpu_c1_mhz")} MHz`
+            } : {}),
             "Avg / Max CPU Temp": `${toNum(g("avg_cpu_temp_c")).toFixed(1)}°C / ${toNum(g("max_cpu_temp_c")).toFixed(1)}°C`,
             "Avg / Max Bat Temp": `${toNum(g("avg_bat_temp_c")).toFixed(1)}°C / ${toNum(g("max_bat_temp_c")).toFixed(1)}°C`,
             "Avg / Max GPU Freq": `${g("avg_gpu_mhz", "0")} / ${g("max_gpu_mhz", "0")} MHz`,
@@ -240,6 +245,17 @@
       const elapsedMs = "elapsed_ms" in colIdx
         ? toNum(g("elapsed_ms"))
         : Math.round(toNum(g("elapsed_sec")) * 1000);
+      const thRaw = String(g("threads", "") || "");
+      const threads = thRaw
+        ? thRaw.split(";").map((item) => {
+            const parts = item.split(":");
+            if (parts.length < 3) return null;
+            const tid = Math.round(toNum(parts[0], 0));
+            const pct = toNum(parts[parts.length - 1], 0);
+            const name = parts.slice(1, parts.length - 1).join(":").trim();
+            return (tid > 0 && name) ? { tid, name, cpuPercent: pct } : null;
+          }).filter(Boolean)
+        : [];
 
       samples.push({
         elapsedMs,
@@ -259,7 +275,8 @@
         gpuPct: Math.round(toNum(g("gpu_pct"))),
         ddrMhz: Math.round(toNum(g("ddr_mhz"))),
         powerW: toNum(g("power_w")),
-        batteryPct: Math.round(toNum(g("battery_pct")))
+        batteryPct: Math.round(toNum(g("battery_pct"))),
+        threads
       });
     }
 
@@ -312,7 +329,14 @@
       gpuPct: Math.round(toNum(x.gpuPct ?? x.gp)),
       ddrMhz: Math.round(toNum(x.ddrMhz ?? x.ddr)),
       powerW: toNum(x.powerW ?? x.pw),
-      batteryPct: Math.round(toNum(x.batteryPct ?? x.bp))
+      batteryPct: Math.round(toNum(x.batteryPct ?? x.bp)),
+      threads: Array.isArray(x.threads ?? x.th)
+        ? (x.threads ?? x.th).map((t) => ({
+            tid: Math.round(toNum(t.tid, 0)),
+            name: String(t.name ?? t.n ?? "").trim(),
+            cpuPercent: toNum(t.cpuPercent ?? t.p, 0)
+          })).filter((t) => t.tid > 0 && t.name)
+        : []
     }));
 
     const startedMs = toNum(obj.startedAtMs, 0);
@@ -378,11 +402,18 @@
     const ftVisible = spikes.slice(-220);
     const maxFt = spikes.length ? Math.max(...spikes) : 0;
 
-    const peakCpu = Math.max(...s.map((x) => Math.max(x.cpuC0Mhz, x.cpuC1Mhz, x.cpuC2Mhz)), 0);
+    const peakC0 = Math.max(...s.map((x) => x.cpuC0Mhz), 0);
+    const peakC1 = Math.max(...s.map((x) => x.cpuC1Mhz), 0);
+    const peakC2 = Math.max(...s.map((x) => x.cpuC2Mhz), 0);
+    const hasC2 = s.some((x) => x.cpuC2Mhz > 0 || x.cpuC2Pct > 0);
+    const peakCpu = Math.max(peakC0, peakC1, peakC2);
     const advCpu = toNum(session.maxCpuMhz, 0);
     const cpuCap = advCpu > 0
       ? Math.max(advCpu, peakCpu)
       : Math.max(1000, Math.ceil(peakCpu / 200) * 200);
+    const clusterPeaksStr = hasC2
+      ? `PEAK C0 ${peakC0} · C1 ${peakC1} · C2 ${peakC2} MHz`
+      : `PEAK C0 ${peakC0} · C1 ${peakC1} MHz`;
 
     const gFreqs = s.map((x) => x.gpuMhz);
     const gPcts = s.map((x) => x.gpuPct);
@@ -444,11 +475,11 @@
       {
         id: "cpu_mhz",
         title: "CPU Frequency (MHz)",
-        legend: `■ C0 (Purple)  ■ C1 (Cyan)  ■ C2 (Orange)  ·  MAX ${peakCpu} MHz${advCpu > 0 ? ` / CAP ${advCpu}` : ""}`,
+        legend: `■ C0  ■ C1${hasC2 ? "  ■ C2" : ""}  ·  ${clusterPeaksStr}${advCpu > 0 ? ` / CAP ${advCpu}` : ""}`,
         series: [
-          { name: "Cluster 0", values: s.map((x) => x.cpuC0Mhz), color: PALETTE.purple },
-          { name: "Cluster 1", values: s.map((x) => x.cpuC1Mhz), color: PALETTE.cyan },
-          { name: "Cluster 2", values: s.map((x) => x.cpuC2Mhz), color: PALETTE.orange }
+          { name: `C0 (${peakC0}MHz)`, values: s.map((x) => x.cpuC0Mhz), color: PALETTE.purple },
+          { name: `C1 (${peakC1}MHz)`, values: s.map((x) => x.cpuC1Mhz), color: PALETTE.cyan },
+          ...(hasC2 ? [{ name: `C2 (${peakC2}MHz)`, values: s.map((x) => x.cpuC2Mhz), color: PALETTE.orange }] : [])
         ],
         leftRange: [0, cpuCap],
         rightRange: null
@@ -1006,8 +1037,159 @@
         });
         chartsEl.appendChild(card);
       }
+
+  function aggregateSessionThreads(samples) {
+    const n = samples.length;
+    if (!n) return [];
+    const byTid = new Map();
+    for (let i = 0; i < n; i++) {
+      const list = samples[i].threads || [];
+      for (const th of list) {
+        if (!th || !th.tid || !th.name) continue;
+        let rec = byTid.get(th.tid);
+        if (!rec) {
+          rec = { tid: th.tid, name: th.name, values: new Array(n).fill(0) };
+          byTid.set(th.tid, rec);
+        }
+        rec.name = th.name || rec.name;
+        rec.values[i] = Math.max(0, Math.min(100, toNum(th.cpuPercent, 0)));
+      }
+    }
+    const out = [];
+    for (const rec of byTid.values()) {
+      let sum = 0;
+      let max = 0;
+      for (const v of rec.values) {
+        sum += v;
+        if (v > max) max = v;
+      }
+      out.push({
+        tid: rec.tid,
+        name: rec.name,
+        avg: sum / n,
+        max,
+        values: rec.values
+      });
+    }
+    out.sort((a, b) => (b.avg - a.avg) || (b.max - a.max));
+    return out;
+  }
+
+  function drawThreadSparkline(canvas, values, color, yMax, durationMs) {
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(180, Math.round(rect.width));
+    const cssH = Math.max(54, Math.round(rect.height));
+    if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, cssW, cssH);
+
+    const padL = 6;
+    const padR = 6;
+    const padT = 5;
+    const padB = 16;
+    const cw = Math.max(10, cssW - padL - padR);
+    const ch = Math.max(8, cssH - padT - padB);
+    const topMax = Math.max(5, yMax);
+
+    ctx.strokeStyle = PALETTE.grid;
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 3; i++) {
+      const y = padT + ch * (1 - i / 3);
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + cw, y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.font = "9.5px ui-monospace, Menlo, Consolas, monospace";
+    ctx.fillStyle = PALETTE.muted;
+    const durSec = Math.max(1, durationMs / 1000);
+    for (let i = 0; i <= 5; i++) {
+      const frac = i / 5;
+      const x = padL + cw * frac;
+      ctx.textAlign = i === 0 ? "left" : (i === 5 ? "right" : "center");
+      const sec = Math.round(durSec * frac);
+      const lbl = sec === 0 ? "0" : (sec >= 60 ? `${Math.floor(sec / 60)}m${sec % 60}s` : `${sec}s`);
+      ctx.fillText(lbl, x, cssH - 3);
+    }
+
+    if (values.length) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      const denom = Math.max(1, values.length - 1);
+      for (let i = 0; i < values.length; i++) {
+        const norm = Math.max(0, Math.min(1, values[i] / topMax));
+        const x = padL + (i / denom) * cw;
+        const y = padT + ch * (1 - norm);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function renderThreadStats(session) {
+    const card = $("threadStatsCard");
+    const grid = $("threadStatsGrid");
+    const threads = aggregateSessionThreads(session.samples || []);
+    if (!threads.length) {
+      card.classList.add("hidden");
+      grid.innerHTML = "";
+      return;
+    }
+    card.classList.remove("hidden");
+    $("threadCountBadge").textContent = `${threads.length} threads`;
+    $("threadStatsSub").textContent = `Top active threads in ${session.appLabel}`;
+    grid.innerHTML = "";
+    const durMs = computeMetrics(session).durationMs;
+    const sparkEntries = [];
+
+    for (const th of threads) {
+      const color = (th.avg >= 50 || th.max >= 75)
+        ? "#FF5722"
+        : ((th.avg >= 15 || th.max >= 30) ? "#22C55E" : "#22D3EE");
+      const yMax = th.max > 55 ? 100 : (th.max > 25 ? 60 : (th.max > 10 ? 30 : 15));
+      const item = document.createElement("div");
+      item.className = "thread-item-card";
+      item.innerHTML = `
+        <div class="thread-item-head">
+          <div class="thread-item-title">
+            <span class="thread-name">${escapeHtml(th.name)}</span>
+            <span class="thread-tid mono">${th.tid}</span>
+          </div>
+          <span class="thread-metrics mono">AVG:${th.avg.toFixed(1)}% · MAX:${th.max.toFixed(1)}%</span>
+        </div>
+        <div class="thread-spark-wrap"><canvas class="thread-spark-canvas"></canvas></div>
+      `;
+      const canvas = item.querySelector("canvas");
+      grid.appendChild(item);
+      sparkEntries.push({ canvas, values: th.values, color, yMax });
+    }
+    requestAnimationFrame(() => {
+      for (const se of sparkEntries) {
+        drawThreadSparkline(se.canvas, se.values, se.color, se.yMax, durMs);
+      }
+    });
+  }
+
       requestAnimationFrame(redrawAllCharts);
     }
+
+    // Recorded Thread Statistics (below CPU Temperature)
+    renderThreadStats(active);
 
     // Raw Table
     renderSampleTable(active);
@@ -1296,7 +1478,15 @@
         gpuPct: Math.round(52 + loadWave * 38),
         ddrMhz: loadWave > 0.45 ? 6400 : 4266,
         powerW: 4.8 + loadWave * 2.4,
-        batteryPct: Math.max(10, 78 - Math.floor(i / 35))
+        batteryPct: Math.max(10, 78 - Math.floor(i / 35)),
+        threads: [
+          { tid: 7127, name: "Render thread", cpuPercent: Number((62 + loadWave * 26 + Math.sin(i * 0.9) * 4).toFixed(1)) },
+          { tid: 7413, name: "Server thread", cpuPercent: Number((34 + loadWave * 24 + Math.cos(i * 0.7) * 5).toFixed(1)) },
+          { tid: 7419, name: "Worker-Main-1", cpuPercent: Number((21 + loadWave * 14).toFixed(1)) },
+          { tid: 7420, name: "Worker-Main-2", cpuPercent: Number((19 + loadWave * 13).toFixed(1)) },
+          { tid: 11226, name: "Netty Epoll", cpuPercent: Number((4.5 + loadWave * 3.2).toFixed(1)) },
+          { tid: 7282, name: "Sound engine", cpuPercent: Number((3.2 + Math.abs(Math.sin(i * 0.4)) * 3.8).toFixed(1)) }
+        ]
       });
     }
     return {
