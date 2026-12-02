@@ -66,7 +66,13 @@ fun TunerScreen(isVisible: Boolean = true) {
     val context = LocalContext.current
     val prefs = PerfCatApp.instance.prefs
     val scope = rememberCoroutineScope()
-    val live = if (isVisible) PerfCatApp.instance.repository.telemetry.collectAsState().value else PerfCatApp.instance.repository.telemetry.value
+    val repo = PerfCatApp.instance.repository
+    var live by remember { mutableStateOf(repo.telemetry.value) }
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            repo.telemetry.collect { live = it }
+        }
+    }
 
     var reloadKey by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf(TunerState()) }

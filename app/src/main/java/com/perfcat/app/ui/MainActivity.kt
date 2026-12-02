@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -63,6 +64,8 @@ import com.perfcat.app.service.PerfCatDaemonService
 import com.perfcat.app.util.BatteryOptHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
@@ -172,6 +175,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class RootHeaderState(
+    val privilegeMode: PrivilegeMode,
+    val boomerModeActive: Boolean,
+    val boomerPreset: Int
+)
+
 @Composable
 private fun PerfCatRootShell(
     initialTab: Int,
@@ -180,19 +189,27 @@ private fun PerfCatRootShell(
 ) {
     val context = LocalContext.current
     val prefs = PerfCatApp.instance.prefs
+    val repo = PerfCatApp.instance.repository
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = initialTab, pageCount = { 4 })
     val subStack = remember { mutableStateListOf<SubScreen>() }
     val isRecording by PerfCatApp.instance.recorder.isRecording.collectAsState()
-    val daemonStatus by PerfCatDaemonService.status.collectAsState()
-    val liveSnap by PerfCatApp.instance.repository.telemetry.collectAsState()
-    val shizukuState by ShizukuBridge.state.collectAsState()
+    val daemonRunning by remember {
+        PerfCatDaemonService.status.map { it.running }.distinctUntilChanged()
+    }.collectAsState(initial = PerfCatDaemonService.status.value.running)
+    val initSnap = remember { repo.telemetry.value }
+    val liveSnap by remember {
+        repo.telemetry.map { RootHeaderState(it.privilegeMode, it.boomerModeActive, it.boomerPreset) }.distinctUntilChanged()
+    }.collectAsState(initial = RootHeaderState(initSnap.privilegeMode, initSnap.boomerModeActive, initSnap.boomerPreset))
+    val shizukuBound by remember {
+        ShizukuBridge.state.map { it.serviceBound }.distinctUntilChanged()
+    }.collectAsState(initial = ShizukuBridge.state.value.serviceBound)
 
     // Trigger immediate telemetry refresh as soon as Shizuku service connects
-    LaunchedEffect(shizukuState.serviceBound) {
-        if (shizukuState.serviceBound) {
+    LaunchedEffect(shizukuBound) {
+        if (shizukuBound) {
             RootShell.invalidatePrivilegeCache()
-            PerfCatApp.instance.repository.triggerImmediateRefresh()
+            repo.triggerImmediateRefresh()
         }
     }
 
@@ -365,7 +382,7 @@ private fun PerfCatRootShell(
                         ) {
                             Text(text = badgeText, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = badgeCol)
                         }
-                        if (daemonStatus.running) {
+                        if (daemonRunning) {
                             Spacer(modifier = Modifier.width(5.dp))
                             Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF22C55E)))
                         }
@@ -390,16 +407,25 @@ private fun PerfCatRootShell(
                     }
                 }
 
+                val activeTelemetryPage by remember(pagerState) {
+                    derivedStateOf { if (pagerState.isScrollInProgress) -1 else pagerState.settledPage }
+                }
+                val onSwitchTab = remember(pagerState, scope) {
+                    { idx: Int -> scope.launch { pagerState.animateScrollToPage(idx) }; Unit }
+                }
+                val onOpenSub = remember(subStack) {
+                    { screen: SubScreen -> subStack.add(screen); Unit }
+                }
                 HorizontalPager(
                     state = pagerState,
-                    beyondViewportPageCount = 0,
+                    beyondViewportPageCount = 3,
                     modifier = Modifier.fillMaxWidth().weight(1f)
                 ) { page ->
-                    val vis = pagerState.currentPage == page
+                    val vis = activeTelemetryPage == page
                     when (page) {
                         0 -> MenuScreen(
-                            onSwitchTab = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
-                            onOpenSub = { screen -> subStack.add(screen) }
+                            onSwitchTab = onSwitchTab,
+                            onOpenSub = onOpenSub
                         )
                         1 -> OverviewScreen(isVisible = vis)
                         2 -> TunerScreen(isVisible = vis)

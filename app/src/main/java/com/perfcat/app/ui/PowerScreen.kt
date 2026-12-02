@@ -57,14 +57,26 @@ fun PowerScreen(isVisible: Boolean = true) {
     val prefs = PerfCatApp.instance.prefs
     val repo = PerfCatApp.instance.repository
     val scope = rememberCoroutineScope()
-    val s = if (isVisible) repo.telemetry.collectAsState().value else repo.telemetry.value
+    var s by remember { mutableStateOf(repo.telemetry.value) }
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            repo.telemetry.collect { s = it }
+        }
+    }
     val daemon by PerfCatDaemonService.status.collectAsState()
     val b = s.bypass
 
     var busy by remember { mutableStateOf(false) }
     var bypassDesired by remember(b.bypassActive, daemon.bypassArmed) { mutableStateOf(prefs.bypassDesired) }
     var daemonEnabled by remember(daemon.running) { mutableStateOf(prefs.daemonEnabled) }
-    var batOptIgnored by remember(isVisible) { mutableStateOf(BatteryOptHelper.isIgnoringBatteryOptimizations(context)) }
+    var batOptIgnored by remember { mutableStateOf(true) }
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            batOptIgnored = withContext(Dispatchers.IO) {
+                BatteryOptHelper.isIgnoringBatteryOptimizations(context)
+            }
+        }
+    }
 
     var spoofStatus by remember { mutableStateOf(prefs.bypassSpoofStatus) }
     var spoofCurrent by remember { mutableStateOf(prefs.bypassSpoofCurrent) }

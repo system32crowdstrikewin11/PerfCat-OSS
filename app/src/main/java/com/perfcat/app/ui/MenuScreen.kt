@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,14 +46,17 @@ fun MenuScreen(
     onSwitchTab: (Int) -> Unit,
     onOpenSub: (SubScreen) -> Unit
 ) {
-    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
-    val isRoot = live.privilegeMode == PrivilegeMode.ROOT
-    val isBasic = live.privilegeMode == PrivilegeMode.BASIC
+    val repo = PerfCatApp.instance.repository
+    val privMode by remember {
+        repo.telemetry.map { it.privilegeMode }.distinctUntilChanged()
+    }.collectAsState(initial = repo.telemetry.value.privilegeMode)
+    val isRoot = privMode == PrivilegeMode.ROOT
+    val isBasic = privMode == PrivilegeMode.BASIC
     val hasPriv = !isBasic
     val duchampUnlocked = isRoot && DeviceCaps.isDuchamp
 
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-        item {
+        item(key = "menu_overlays") {
             SmallTitle(text = if (isBasic) "Overlays & FPS (Basic Mode Active)" else "Overlays & FPS Tools (Root & Shizuku)")
             MenuTileRow(
                 left = MenuTile(
@@ -92,7 +97,7 @@ fun MenuScreen(
                 ) { onOpenSub(SubScreen.Terminal) },
                 right = MenuTile(
                     PcIcon.ANDROID, Color(0xFF14B8A6), "ADB / Wireless",
-                    if (live.privilegeMode == PrivilegeMode.ADB) "ADB Daemon Connected" else "Start via USB / Wi-Fi ADB",
+                    if (privMode == PrivilegeMode.ADB) "ADB Daemon Connected" else "Start via USB / Wi-Fi ADB",
                     enabled = true
                 ) { onOpenSub(SubScreen.AdbSetup) }
             )
@@ -180,7 +185,7 @@ private fun MenuTileRow(left: MenuTile, right: MenuTile) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Max)
+            .height(82.dp)
             .padding(horizontal = 12.dp, vertical = 4.dp)
     ) {
         MenuTileCard(tile = left, modifier = Modifier.weight(1f).fillMaxHeight())
@@ -190,7 +195,7 @@ private fun MenuTileRow(left: MenuTile, right: MenuTile) {
 
 @Composable
 private fun MenuTileCard(tile: MenuTile, modifier: Modifier) {
-    Card(modifier = modifier.heightIn(min = 72.dp).alpha(if (tile.enabled) 1f else 0.55f)) {
+    Card(modifier = modifier.alpha(if (tile.enabled) 1f else 0.55f)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier

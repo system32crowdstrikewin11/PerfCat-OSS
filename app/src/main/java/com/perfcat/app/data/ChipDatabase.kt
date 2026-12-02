@@ -446,37 +446,49 @@ object ChipDatabase {
         reloadFramingAndCustom(appCtx)
     }
 
-    /** Immediately updates live framing (auto-crop, zoom, pan X/Y, custom name) without hitting the network. */
+    /** Updates live framing (auto-crop, zoom, pan X/Y, custom name) off the UI thread without hitting the network. */
     fun reloadFramingAndCustom(context: Context) {
         val appCtx = context.applicationContext
         val prefs = PerfCatApp.instance.prefs
         val cur = _profile.value
         val code = cur.rawSocCode.ifBlank { extractCleanCode(lastSocDisplay) }
         val spec = if (code.isNotBlank()) lookupOfflineSpec(code) else null
-        val (bmp, isCustom) = if (code.isNotBlank() && (prefs.onlineChipDbEnabled || prefs.chipUsingCustomImage)) {
-            loadDisplayBitmap(appCtx, code, prefs)
-        } else null to false
 
         val autoName = prefs.cachedChipMarketingName.takeIf { prefs.onlineChipDbEnabled && it.isNotBlank() }
             ?: spec?.marketingName ?: cur.marketingName
         val effectiveName = prefs.chipCustomName.trim().ifBlank { autoName }
 
+        // Publish instant framing/label changes immediately without blocking UI thread on disk/bitmap decode
         _profile.value = cur.copy(
             marketingName = effectiveName,
             compactName = makeCompactChipName(effectiveName),
-            imageBitmap = bmp,
-            imageCached = bmp != null,
-            usingCustomImage = isCustom,
             autoCropEnabled = prefs.chipAutoCrop,
             zoom = prefs.chipImageZoom,
             offsetX = prefs.chipImageOffsetX,
-            offsetY = prefs.chipImageOffsetY,
-            statusText = when {
-                isCustom -> "Custom chipset graphic active"
-                bmp != null -> if (prefs.chipAutoCrop) "Chipset graphic auto-cropped" else "Original chipset graphic"
-                else -> cur.statusText
-            }
+            offsetY = prefs.chipImageOffsetY
         )
+
+        val needBmp = code.isNotBlank() && (prefs.onlineChipDbEnabled || prefs.chipUsingCustomImage)
+        if (!needBmp) {
+            if (cur.imageBitmap != null) {
+                _profile.value = _profile.value.copy(imageBitmap = null, imageCached = false, usingCustomImage = false)
+            }
+            return
+        }
+        scope.launch {
+            val (bmp, isCustom) = loadDisplayBitmap(appCtx, code, prefs)
+            val latest = _profile.value
+            _profile.value = latest.copy(
+                imageBitmap = bmp,
+                imageCached = bmp != null,
+                usingCustomImage = isCustom,
+                statusText = when {
+                    isCustom -> "Custom chipset graphic active"
+                    bmp != null -> if (prefs.chipAutoCrop) "Chipset graphic auto-cropped" else "Original chipset graphic"
+                    else -> latest.statusText
+                }
+            )
+        }
     }
 
     fun clearCache(context: Context) {
@@ -521,13 +533,13 @@ object ChipDatabase {
         lastOnlineFlag = onlineOptIn
 
         val spec = lookupOfflineSpec(code)
-        val (cachedBmp, isCustom) = if (onlineOptIn || prefs.chipUsingCustomImage) {
-            loadDisplayBitmap(appCtx, code, prefs)
-        } else null to false
         val cachedChipName = if (onlineOptIn) prefs.cachedChipMarketingName.takeIf { it.isNotBlank() } else null
         val cachedDevName = if (onlineOptIn) prefs.cachedDeviceMarketingName.takeIf { it.isNotBlank() } else null
         val initChipName = prefs.chipCustomName.trim().ifBlank { cachedChipName ?: spec.marketingName }
+        val wantLocalBmp = onlineOptIn || prefs.chipUsingCustomImage
 
+        // Publish instant offline metadata on Main with ZERO synchronous disk I/O or Bitmap decoding!
+        val prevBmp = _profile.value.imageBitmap.takeIf { _profile.value.rawSocCode == code && wantLocalBmp }
         val offlineProfile = ChipProfile(
             rawSocCode = code,
             marketingName = initChipName,
@@ -535,28 +547,47 @@ object ChipDatabase {
             vendor = spec.vendor,
             processNode = spec.processNode,
             deviceMarketingName = cachedDevName ?: "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
-            imageBitmap = cachedBmp,
-            imageCached = cachedBmp != null,
-            usingCustomImage = isCustom,
+            imageBitmap = prevBmp,
+            imageCached = prevBmp != null,
+            usingCustomImage = prefs.chipUsingCustomImage,
             autoCropEnabled = prefs.chipAutoCrop,
             zoom = prefs.chipImageZoom,
             offsetX = prefs.chipImageOffsetX,
             offsetY = prefs.chipImageOffsetY,
-            onlineEnriched = onlineOptIn && (cachedBmp != null || cachedDevName != null),
-            loading = onlineOptIn && (forceRefresh || (!isCustom && cachedBmp == null) || cachedDevName == null),
+            onlineEnriched = onlineOptIn && (prevBmp != null || cachedDevName != null),
+            loading = onlineOptIn && (forceRefresh || (!prefs.chipUsingCustomImage && prevBmp == null) || cachedDevName == null),
             statusText = when {
-                isCustom -> "Custom chipset graphic active"
+                prefs.chipUsingCustomImage -> "Custom chipset graphic active"
                 !onlineOptIn -> "Offline DB (opt-in OFF)"
-                cachedBmp != null -> "Chipset graphic cached locally"
-                else -> "Fetching exact chipset graphic..."
+                prevBmp != null -> "Chipset graphic cached locally"
+                else -> "Loading chipset graphic..."
             }
         )
         _profile.value = offlineProfile
 
-        if (!onlineOptIn) return
-        if (!forceRefresh && (cachedBmp != null || isCustom) && cachedDevName != null) return
+        if (!wantLocalBmp && !onlineOptIn) return
 
         scope.launch {
+            val (cachedBmp, isCustom) = if (wantLocalBmp) {
+                loadDisplayBitmap(appCtx, code, prefs)
+            } else null to false
+            if (cachedBmp != null || isCustom) {
+                _profile.value = _profile.value.copy(
+                    imageBitmap = cachedBmp,
+                    imageCached = cachedBmp != null,
+                    usingCustomImage = isCustom,
+                    onlineEnriched = onlineOptIn && (cachedBmp != null || cachedDevName != null),
+                    loading = onlineOptIn && (forceRefresh || (!isCustom && cachedBmp == null) || cachedDevName == null),
+                    statusText = when {
+                        isCustom -> "Custom chipset graphic active"
+                        !onlineOptIn -> "Offline DB (opt-in OFF)"
+                        cachedBmp != null -> "Chipset graphic cached locally"
+                        else -> "Fetching exact chipset graphic..."
+                    }
+                )
+            }
+            if (!onlineOptIn) return@launch
+            if (!forceRefresh && (cachedBmp != null || isCustom) && cachedDevName != null) return@launch
             val netCheck = PerfCatAdbPorts.checkNetworkSocketAccess(appCtx)
             if (!netCheck.allowed) {
                 _profile.value = _profile.value.copy(

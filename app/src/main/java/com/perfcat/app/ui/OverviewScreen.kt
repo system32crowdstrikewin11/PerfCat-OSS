@@ -12,7 +12,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -64,7 +65,13 @@ import kotlin.math.abs
 fun OverviewScreen(isVisible: Boolean = true) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val s = if (isVisible) PerfCatApp.instance.repository.telemetry.collectAsState().value else PerfCatApp.instance.repository.telemetry.value
+    val repo = PerfCatApp.instance.repository
+    var s by remember { mutableStateOf(repo.telemetry.value) }
+    LaunchedEffect(isVisible) {
+        if (isVisible) {
+            repo.telemetry.collect { s = it }
+        }
+    }
     val shizuku by ShizukuBridge.state.collectAsState()
     val chipProfile by ChipDatabase.profile.collectAsState()
 
@@ -274,7 +281,7 @@ fun OverviewScreen(isVisible: Boolean = true) {
         item(key = "bottom_row") {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                modifier = Modifier.fillMaxWidth().height(104.dp)
             ) {
                 Card(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     Column(verticalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.padding(14.dp)) {
