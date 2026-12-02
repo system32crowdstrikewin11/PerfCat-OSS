@@ -129,7 +129,8 @@ class SessionRecorder(private val context: Context) {
             gpuPct = s.gpuLoadPercent,
             ddrMhz = s.ddrFreqMhz,
             powerW = if (s.bypass.bypassActive && s.bypass.cableDrawW > 0f) s.bypass.cableDrawW else s.powerWatts,
-            batteryPct = s.batteryPercent
+            batteryPct = s.batteryPercent,
+            threads = s.topThreads.take(16)
         )
         buffer.add(sample)
     }
@@ -193,6 +194,17 @@ class SessionRecorder(private val context: Context) {
                     put("ddr", x.ddrMhz)
                     put("pw", x.powerW.toDouble())
                     put("bp", x.batteryPct)
+                    if (x.threads.isNotEmpty()) {
+                        val thArr = JSONArray()
+                        for (th in x.threads) {
+                            thArr.put(JSONObject().apply {
+                                put("tid", th.tid)
+                                put("n", th.name)
+                                put("p", th.cpuPercent.toDouble())
+                            })
+                        }
+                        put("th", thArr)
+                    }
                 })
             }
             put("samples", arr)
@@ -217,6 +229,15 @@ class SessionRecorder(private val context: Context) {
                 val ftArr = x.optJSONArray("ft") ?: JSONArray()
                 val spikes = ArrayList<Float>(ftArr.length())
                 for (j in 0 until ftArr.length()) spikes.add(ftArr.optDouble(j, 0.0).toFloat())
+                val thArr = x.optJSONArray("th") ?: JSONArray()
+                val thList = ArrayList<ThreadStat>(thArr.length())
+                for (j in 0 until thArr.length()) {
+                    val to = thArr.optJSONObject(j) ?: continue
+                    val tid = to.optInt("tid", 0)
+                    val nm = to.optString("n", "")
+                    val pct = to.optDouble("p", 0.0).toFloat()
+                    if (tid > 0 && nm.isNotBlank()) thList.add(ThreadStat(tid, nm, pct))
+                }
                 samples.add(
                     SessionSample(
                         elapsedMs = x.optLong("t", 0L),
@@ -236,7 +257,8 @@ class SessionRecorder(private val context: Context) {
                         gpuPct = x.optInt("gp", 0),
                         ddrMhz = x.optInt("ddr", 0),
                         powerW = x.optDouble("pw", 0.0).toFloat(),
-                        batteryPct = x.optInt("bp", 0)
+                        batteryPct = x.optInt("bp", 0),
+                        threads = thList
                     )
                 )
             }
@@ -299,7 +321,7 @@ class SessionRecorder(private val context: Context) {
         val endBat = s.samples.lastOrNull()?.batteryPct ?: 0
 
         val sb = StringBuilder()
-        sb.appendLine("app_name,package_name,started_at,duration_sec,sample_count,platform,model,sdk_int,graphics_api,render_resolution,avg_fps,max_fps,min_fps,fps_variance,smoothness_ge45_pct,low_5pct_fps,low_0_1pct_fps,max_frametime_ms,avg_cpu_pct,avg_cpu_temp_c,max_cpu_temp_c,avg_bat_temp_c,max_bat_temp_c,avg_gpu_mhz,max_gpu_mhz,avg_gpu_pct,avg_ddr_mhz,max_ddr_mhz,avg_power_w,max_power_w,battery_start_pct,battery_end_pct,note")
+        sb.appendLine("app_name,package_name,started_at,duration_sec,sample_count,platform,model,sdk_int,graphics_api,render_resolution,avg_fps,max_fps,min_fps,fps_variance,smoothness_ge45_pct,low_5pct_fps,low_0_1pct_fps,max_frametime_ms,avg_cpu_pct,max_cpu_c0_mhz,max_cpu_c1_mhz,max_cpu_c2_mhz,avg_cpu_temp_c,max_cpu_temp_c,avg_bat_temp_c,max_bat_temp_c,avg_gpu_mhz,max_gpu_mhz,avg_gpu_pct,avg_ddr_mhz,max_ddr_mhz,avg_power_w,max_power_w,battery_start_pct,battery_end_pct,note")
         sb.appendLine(
             listOf(
                 csvEscape(s.appLabel), csvEscape(s.packageName), csvEscape(dateIso),
@@ -310,6 +332,7 @@ class SessionRecorder(private val context: Context) {
                 String.format(Locale.US, "%.2f", s.minFps), String.format(Locale.US, "%.2f", s.varianceFps),
                 String.format(Locale.US, "%.1f", s.smoothnessGe45Pct), String.format(Locale.US, "%.2f", s.fivePercentLowFps), String.format(Locale.US, "%.2f", s.pointOnePercentLowFps),
                 String.format(Locale.US, "%.2f", maxFtMs), String.format(Locale.US, "%.1f", avgCpuPct),
+                s.maxC0Mhz.toString(), s.maxC1Mhz.toString(), s.maxC2Mhz.toString(),
                 String.format(Locale.US, "%.1f", avgCpuTemp), String.format(Locale.US, "%.1f", maxCpuTemp),
                 String.format(Locale.US, "%.1f", avgBatTemp), String.format(Locale.US, "%.1f", s.maxTempC),
                 avgGpuMhz.toString(), maxGpuMhz.toString(), String.format(Locale.US, "%.1f", avgGpuPct),
@@ -327,14 +350,18 @@ class SessionRecorder(private val context: Context) {
         val safePkg = s.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         val out = File(dir, "PerfCat_${safePkg}_${stamp}_detailed.csv")
         val sb = StringBuilder()
-        sb.appendLine("# app=${s.appLabel}, package=${s.packageName}, platform=${s.platform}, model=${s.model}, api=${s.graphicsApi.ifBlank { "Unknown" }}, render_res=${s.renderResolution.ifBlank { "Unknown" }}, max_cpu_cap_mhz=${s.maxCpuMhz}, max_gpu_cap_mhz=${s.maxGpuMhz}, max_ddr_cap_mhz=${s.maxDdrMhz}, avg_fps=${String.format(Locale.US, "%.2f", s.avgFps)}, low_5pct=${String.format(Locale.US, "%.2f", s.fivePercentLowFps)}, low_0_1pct=${String.format(Locale.US, "%.2f", s.pointOnePercentLowFps)}, max_temp_c=${String.format(Locale.US, "%.1f", s.maxTempC)}, avg_power_w=${String.format(Locale.US, "%.2f", s.avgPowerW)}")
-        sb.appendLine("sample_index,elapsed_ms,elapsed_sec,fps,avg_frametime_ms,max_frametime_ms,frametime_samples_ms,cpu_total_pct,cpu_c0_pct,cpu_c1_pct,cpu_c2_pct,cpu_c0_mhz,cpu_c1_mhz,cpu_c2_mhz,cpu_temp_c,bat_temp_c,gpu_mhz,gpu_pct,ddr_mhz,power_w,battery_pct")
+        sb.appendLine("# app=${s.appLabel}, package=${s.packageName}, platform=${s.platform}, model=${s.model}, api=${s.graphicsApi.ifBlank { "Unknown" }}, render_res=${s.renderResolution.ifBlank { "Unknown" }}, max_cpu_cap_mhz=${s.maxCpuMhz}, max_c0_mhz=${s.maxC0Mhz}, max_c1_mhz=${s.maxC1Mhz}, max_c2_mhz=${s.maxC2Mhz}, max_gpu_cap_mhz=${s.maxGpuMhz}, max_ddr_cap_mhz=${s.maxDdrMhz}, avg_fps=${String.format(Locale.US, "%.2f", s.avgFps)}, low_5pct=${String.format(Locale.US, "%.2f", s.fivePercentLowFps)}, low_0_1pct=${String.format(Locale.US, "%.2f", s.pointOnePercentLowFps)}, max_temp_c=${String.format(Locale.US, "%.1f", s.maxTempC)}, avg_power_w=${String.format(Locale.US, "%.2f", s.avgPowerW)}")
+        sb.appendLine("sample_index,elapsed_ms,elapsed_sec,fps,avg_frametime_ms,max_frametime_ms,frametime_samples_ms,cpu_total_pct,cpu_c0_pct,cpu_c1_pct,cpu_c2_pct,cpu_c0_mhz,cpu_c1_mhz,cpu_c2_mhz,cpu_temp_c,bat_temp_c,gpu_mhz,gpu_pct,ddr_mhz,power_w,battery_pct,threads")
         s.samples.forEachIndexed { idx, x ->
             val avgFt = if (x.fps > 0.1f) 1000f / x.fps else 0f
             val ftSeries = x.frameTimeSpikes.joinToString(";") { String.format(Locale.US, "%.2f", it) }
+            val thSeries = x.threads.joinToString(";") { th ->
+                val cleanName = th.name.replace(';', '_').replace(':', '_').replace(',', '_')
+                "${th.tid}:$cleanName:${String.format(Locale.US, "%.1f", th.cpuPercent)}"
+            }
             sb.appendLine(
                 "${idx + 1},${x.elapsedMs},${String.format(Locale.US, "%.2f", x.elapsedMs / 1000.0)},${String.format(Locale.US, "%.2f", x.fps)},${String.format(Locale.US, "%.2f", avgFt)},${String.format(Locale.US, "%.2f", x.maxFrameTimeMs)},${csvEscape(ftSeries)},${x.cpuTotalPct},${x.cpuC0Pct},${x.cpuC1Pct},${x.cpuC2Pct}," +
-                    "${x.cpuC0Mhz},${x.cpuC1Mhz},${x.cpuC2Mhz},${String.format(Locale.US, "%.1f", x.cpuTempC)},${String.format(Locale.US, "%.1f", x.batTempC)},${x.gpuMhz},${x.gpuPct},${x.ddrMhz},${String.format(Locale.US, "%.2f", x.powerW)},${x.batteryPct}"
+                    "${x.cpuC0Mhz},${x.cpuC1Mhz},${x.cpuC2Mhz},${String.format(Locale.US, "%.1f", x.cpuTempC)},${String.format(Locale.US, "%.1f", x.batTempC)},${x.gpuMhz},${x.gpuPct},${x.ddrMhz},${String.format(Locale.US, "%.2f", x.powerW)},${x.batteryPct},${csvEscape(thSeries)}"
             )
         }
         out.writeText(sb.toString())
@@ -357,6 +384,7 @@ class SessionRecorder(private val context: Context) {
                 put("varianceFps", s.varianceFps.toDouble()); put("smoothnessGe45Pct", s.smoothnessGe45Pct.toDouble())
                 put("fivePercentLowFps", s.fivePercentLowFps.toDouble()); put("pointOnePercentLowFps", s.pointOnePercentLowFps.toDouble()); put("maxTempC", s.maxTempC.toDouble())
                 put("avgPowerW", s.avgPowerW.toDouble())
+                put("maxC0Mhz", s.maxC0Mhz); put("maxC1Mhz", s.maxC1Mhz); put("maxC2Mhz", s.maxC2Mhz)
             })
             val arr = JSONArray()
             for (x in s.samples) {
@@ -370,6 +398,17 @@ class SessionRecorder(private val context: Context) {
                     put("cpuTempC", x.cpuTempC.toDouble()); put("batTempC", x.batTempC.toDouble())
                     put("gpuMhz", x.gpuMhz); put("gpuPct", x.gpuPct); put("ddrMhz", x.ddrMhz)
                     put("powerW", x.powerW.toDouble()); put("batteryPct", x.batteryPct)
+                    if (x.threads.isNotEmpty()) {
+                        val thArr = JSONArray()
+                        for (th in x.threads) {
+                            thArr.put(JSONObject().apply {
+                                put("tid", th.tid)
+                                put("name", th.name)
+                                put("cpuPercent", th.cpuPercent.toDouble())
+                            })
+                        }
+                        put("threads", thArr)
+                    }
                 })
             }
             put("samples", arr)

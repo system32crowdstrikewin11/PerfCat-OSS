@@ -240,10 +240,11 @@ class TelemetryRepository(
                         if (includeProcesses || prefs.overlayProcess) {
                             latestProcs = MtkHardware.readAllProcesses(limit = 180)
                         }
-                        if (includeThreads || prefs.overlayThread) {
+                        val recordingNow = recorder.isRecording.value
+                        if (includeThreads || prefs.overlayThread || recordingNow) {
                             val pkg = latestFpsSample.foregroundPackage
                             if (pkg.isNotBlank()) {
-                                latestThreads = FpsTracker.readForegroundThreads(pkg, 6)
+                                latestThreads = FpsTracker.readForegroundThreads(pkg, if (recordingNow) 16 else 6)
                             }
                         }
                     } else if (latestProcs.isNotEmpty() || latestThreads.isNotEmpty()) {
@@ -277,7 +278,8 @@ class TelemetryRepository(
                         val maxHz = readLiveDisplayRefreshRateHz()
                         val sample = FpsTracker.sampleFps(
                             forceTimeStats = prefs.forceFpsTimeStats,
-                            maxDisplayHz = maxHz
+                            maxDisplayHz = maxHz,
+                            uncappedMode = prefs.uncappedFpsMode
                         )
                         publishFpsImmediately(sample)
                         FpsTracker.refreshMetadataAfterSample()

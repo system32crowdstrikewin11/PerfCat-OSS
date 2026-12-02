@@ -1158,26 +1158,26 @@ static void handle_pidof(const char *pkg) {
     closedir(d);
 }
 
-static void handle_threads(int pid, int limit) {
-    if (pid <= 0) return;
-    if (limit <= 0 || limit > 32) limit = 6;
-    unsigned long long cur_tot = read_proc_stat_total_only();
-    double scale_pct = (double)(g_cpu_count > 0 ? g_cpu_count : 8) * 100.0;
+static char g_last_th_pkg[160] = "";
 
+static void scan_pid_tasks(
+    int pid,
+    int has_prev,
+    unsigned long long dt,
+    double scale_pct,
+    PidTick *next_th,
+    int *next_cnt,
+    ProcOut *out_list,
+    int *out_cnt
+) {
     char tdir[64];
     snprintf(tdir, sizeof(tdir), "/proc/%d/task", pid);
     DIR *d = opendir(tdir);
     if (!d) return;
 
-    static PidTick next_th[MAX_THREADS];
-    static ProcOut out_list[MAX_THREADS];
-    int next_cnt = 0, out_cnt = 0;
-    int same_pid = (pid == g_last_th_pid && g_prev_th_cpu_tot > 0);
-    unsigned long long dt = (cur_tot > g_prev_th_cpu_tot) ? (cur_tot - g_prev_th_cpu_tot) : 1ULL;
-
     struct dirent *de;
     char path[128], buf[512];
-    while ((de = readdir(d)) != NULL && out_cnt < MAX_THREADS) {
+    while ((de = readdir(d)) != NULL && *out_cnt < MAX_THREADS) {
         if (!isdigit((unsigned char)de->d_name[0])) continue;
         int tid = atoi(de->d_name);
         snprintf(path, sizeof(path), "/proc/%d/task/%d/stat", pid, tid);
@@ -1191,6 +1191,9 @@ static void handle_threads(int pid, int limit) {
         if (clen >= sizeof(tname)) clen = sizeof(tname) - 1;
         memcpy(tname, lp + 1, clen);
         tname[clen] = '\0';
+        for (char *c = tname; *c; c++) {
+            if (*c == '|' || *c == '\n' || *c == '\r' || *c == ';' || *c == ':') *c = '_';
+        }
 
         char *p = rp + 2;
         unsigned long long utime = 0, stime = 0;
@@ -1204,29 +1207,120 @@ static void handle_threads(int pid, int limit) {
             field++;
         }
         unsigned long long ticks = utime + stime;
-        if (next_cnt < MAX_THREADS) {
-            next_th[next_cnt].pid = tid;
-            next_th[next_cnt].ticks = ticks;
-            next_cnt++;
+        if (*next_cnt < MAX_THREADS) {
+            next_th[*next_cnt].pid = tid;
+            next_th[*next_cnt].ticks = ticks;
+            (*next_cnt)++;
         }
         float cpu_pct = 0.0f;
-        if (same_pid) {
+        if (has_prev) {
             int found = 0;
             unsigned long long prev = find_prev_tick(g_prev_th, g_prev_th_cnt, tid, &found);
             if (found && ticks >= prev) {
                 cpu_pct = (float)((ticks - prev) * scale_pct / (double)dt);
-                if (cpu_pct > (float)scale_pct) cpu_pct = (float)scale_pct;
+                if (cpu_pct > 100.0f) cpu_pct = 100.0f;
             }
         }
-        ProcOut *o = &out_list[out_cnt++];
+        ProcOut *o = &out_list[(*out_cnt)++];
         o->pid = tid;
         o->rss_mb = 0;
         o->cpu_pct = cpu_pct;
         snprintf(o->name, sizeof(o->name), "%s", tname);
     }
     closedir(d);
+}
+
+static void handle_threads(int pid, int limit) {
+    if (pid <= 0) return;
+    if (limit <= 0 || limit > 48) limit = 6;
+    unsigned long long cur_tot = read_proc_stat_total_only();
+    double scale_pct = (double)(g_cpu_count > 0 ? g_cpu_count : 8) * 100.0;
+
+    static PidTick next_th[MAX_THREADS];
+    static ProcOut out_list[MAX_THREADS];
+    int next_cnt = 0, out_cnt = 0;
+    int same_pid = (pid == g_last_th_pid && g_prev_th_cpu_tot > 0);
+    unsigned long long dt = (cur_tot > g_prev_th_cpu_tot) ? (cur_tot - g_prev_th_cpu_tot) : 1ULL;
+
+    scan_pid_tasks(pid, same_pid, dt, scale_pct, next_th, &next_cnt, out_list, &out_cnt);
 
     g_last_th_pid = pid;
+    g_last_th_pkg[0] = '\0';
+    g_prev_th_cpu_tot = cur_tot;
+    g_prev_th_cnt = next_cnt;
+    memcpy(g_prev_th, next_th, (size_t)next_cnt * sizeof(PidTick));
+
+    qsort(out_list, (size_t)out_cnt, sizeof(ProcOut), cmp_proc_out);
+    int n = (out_cnt < limit) ? out_cnt : limit;
+    for (int i = 0; i < n; i++) {
+        printf("%d|%.1f|%s\n", out_list[i].pid, out_list[i].cpu_pct, out_list[i].name);
+    }
+}
+
+static void handle_threads_pkg(const char *pkg, int limit) {
+    if (!pkg || !pkg[0]) return;
+    if (limit <= 0 || limit > 48) limit = 16;
+    size_t plen = strlen(pkg);
+
+    DIR *d = opendir("/proc");
+    if (!d) return;
+
+    int pids[32];
+    int pid_cnt = 0;
+    uid_t app_uid = 0;
+    struct dirent *de;
+    char path[128], cmd[256];
+
+    while ((de = readdir(d)) != NULL && pid_cnt < 32) {
+        if (!isdigit((unsigned char)de->d_name[0])) continue;
+        int pid = atoi(de->d_name);
+        if (pid <= 0) continue;
+        snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
+        if (read_small_file(path, cmd, sizeof(cmd)) > 0) {
+            if (strncmp(cmd, pkg, plen) == 0 && (cmd[plen] == '\0' || cmd[plen] == ':')) {
+                pids[pid_cnt++] = pid;
+                if (app_uid == 0) {
+                    struct stat st;
+                    snprintf(path, sizeof(path), "/proc/%d", pid);
+                    if (stat(path, &st) == 0 && st.st_uid >= 10000) app_uid = st.st_uid;
+                }
+            }
+        }
+    }
+    if (app_uid >= 10000 && pid_cnt < 32) {
+        rewinddir(d);
+        while ((de = readdir(d)) != NULL && pid_cnt < 32) {
+            if (!isdigit((unsigned char)de->d_name[0])) continue;
+            int pid = atoi(de->d_name);
+            if (pid <= 0) continue;
+            int dup = 0;
+            for (int k = 0; k < pid_cnt; k++) if (pids[k] == pid) { dup = 1; break; }
+            if (dup) continue;
+            struct stat st;
+            snprintf(path, sizeof(path), "/proc/%d", pid);
+            if (stat(path, &st) == 0 && st.st_uid == app_uid) {
+                pids[pid_cnt++] = pid;
+            }
+        }
+    }
+    closedir(d);
+
+    if (pid_cnt == 0) return;
+
+    unsigned long long cur_tot = read_proc_stat_total_only();
+    double scale_pct = (double)(g_cpu_count > 0 ? g_cpu_count : 8) * 100.0;
+    static PidTick next_th[MAX_THREADS];
+    static ProcOut out_list[MAX_THREADS];
+    int next_cnt = 0, out_cnt = 0;
+    int same_pkg = (strcmp(pkg, g_last_th_pkg) == 0 && g_prev_th_cpu_tot > 0);
+    unsigned long long dt = (cur_tot > g_prev_th_cpu_tot) ? (cur_tot - g_prev_th_cpu_tot) : 1ULL;
+
+    for (int i = 0; i < pid_cnt; i++) {
+        scan_pid_tasks(pids[i], same_pkg, dt, scale_pct, next_th, &next_cnt, out_list, &out_cnt);
+    }
+
+    g_last_th_pid = -1;
+    snprintf(g_last_th_pkg, sizeof(g_last_th_pkg), "%.159s", pkg);
     g_prev_th_cpu_tot = cur_tot;
     g_prev_th_cnt = next_cnt;
     memcpy(g_prev_th, next_th, (size_t)next_cnt * sizeof(PidTick));
@@ -1305,6 +1399,12 @@ static int dispatch_line(char *line) {
         handle_procs(lim);
     } else if (strncmp(line, "PIDOF ", 6) == 0) {
         handle_pidof(line + 6);
+    } else if (strncmp(line, "THREADS_PKG ", 12) == 0) {
+        char pkg_buf[160] = "";
+        int lim = 16;
+        if (sscanf(line + 12, "%159s %d", pkg_buf, &lim) >= 1) {
+            handle_threads_pkg(pkg_buf, lim);
+        }
     } else if (strncmp(line, "THREADS ", 8) == 0) {
         int pid = 0, lim = 6;
         sscanf(line + 8, "%d %d", &pid, &lim);

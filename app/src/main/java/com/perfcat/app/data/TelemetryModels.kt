@@ -159,7 +159,8 @@ data class SessionSample(
     val gpuPct: Int,
     val ddrMhz: Int,
     val powerW: Float,
-    val batteryPct: Int
+    val batteryPct: Int,
+    val threads: List<ThreadStat> = emptyList()
 )
 
 data class RecordedSession(
@@ -222,4 +223,8 @@ data class RecordedSession(
     }
     val maxTempC: Float get() = samples.maxOfOrNull { it.batTempC } ?: 0f
     val avgPowerW: Float get() = if (samples.isEmpty()) 0f else samples.map { it.powerW }.average().toFloat()
+    val maxC0Mhz: Int get() = samples.maxOfOrNull { it.cpuC0Mhz } ?: 0
+    val maxC1Mhz: Int get() = samples.maxOfOrNull { it.cpuC1Mhz } ?: 0
+    val maxC2Mhz: Int get() = samples.maxOfOrNull { it.cpuC2Mhz } ?: 0
+    val hasCluster2: Boolean get() = samples.any { it.cpuC2Mhz > 0 || it.cpuC2Pct > 0 }
 }

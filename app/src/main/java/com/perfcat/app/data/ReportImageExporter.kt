@@ -369,20 +369,28 @@ class ReportImageExporter(private val context: Context) {
             )
         )
 
-        // 4. CPU Frequency (MHz) — Dynamic advertised chip max or observed ceiling
-        val peakCpu = samples.maxOf { maxOf(it.cpuC0Mhz, it.cpuC1Mhz, it.cpuC2Mhz) }
+        // 4. CPU Frequency (MHz) — Dynamic advertised chip max + all cluster peak clocks
+        val peakC0 = s.maxC0Mhz
+        val peakC1 = s.maxC1Mhz
+        val peakC2 = s.maxC2Mhz
+        val peakCpu = maxOf(peakC0, peakC1, peakC2)
         val cpuCap = if (s.maxCpuMhz > 0) {
             maxOf(s.maxCpuMhz, peakCpu).toFloat()
         } else {
             maxOf(1000f, ceil(peakCpu / 200f) * 200f)
         }
+        val clusterPeaksLabel = if (s.hasCluster2 || peakC2 > 0) {
+            "PEAK C0 $peakC0 · C1 $peakC1 · C2 $peakC2 MHz"
+        } else {
+            "PEAK C0 $peakC0 · C1 $peakC1 MHz"
+        }
         out.add(
             ChartBlock(
-                "CPU Frequency (MHz)", "■ C0 (Purple)   ■ C1 (Cyan)   ■ C2 (Orange)   ·   MAX $peakCpu MHz",
+                "CPU Frequency (MHz)", "■ C0  ■ C1  ■ C2   ·   $clusterPeaksLabel",
                 listOf(
-                    SeriesSpec("0-3", colPurple, bucket(samples.map { it.cpuC0Mhz.toFloat() }, maxPts, false)),
-                    SeriesSpec("4-6", colCyan, bucket(samples.map { it.cpuC1Mhz.toFloat() }, maxPts, false)),
-                    SeriesSpec("7", colOrange, bucket(samples.map { it.cpuC2Mhz.toFloat() }, maxPts, false))
+                    SeriesSpec("C0 ($peakC0)", colPurple, bucket(samples.map { it.cpuC0Mhz.toFloat() }, maxPts, false)),
+                    SeriesSpec("C1 ($peakC1)", colCyan, bucket(samples.map { it.cpuC1Mhz.toFloat() }, maxPts, false)),
+                    SeriesSpec("C2 ($peakC2)", colOrange, bucket(samples.map { it.cpuC2Mhz.toFloat() }, maxPts, false))
                 ),
                 0f to cpuCap, null, 300f
             )

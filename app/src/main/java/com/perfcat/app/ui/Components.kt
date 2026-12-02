@@ -389,6 +389,70 @@ fun TelemetryChart(
 
 private fun formatTick(v: Float): String = if (abs(v) >= 100f || v % 1f == 0f) v.toInt().toString() else String.format("%.1f", v)
 
+@Composable
+fun ThreadSparklineChart(
+    values: List<Float>,
+    lineColor: Color,
+    yMax: Float = 100f,
+    totalDurationMs: Long = 0L,
+    modifier: Modifier = Modifier
+) {
+    val gridColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+    val labelColorInt = MiuixTheme.colorScheme.onSurfaceVariantSummary.toArgb()
+    Canvas(modifier = modifier) {
+        val density = this.density
+        val padL = 4f * density
+        val padR = 4f * density
+        val padT = 4f * density
+        val padB = 14f * density
+        val chartW = (size.width - padL - padR).coerceAtLeast(10f)
+        val chartH = (size.height - padT - padB).coerceAtLeast(8f)
+        val topMax = yMax.coerceAtLeast(5f)
+        val dash = PathEffect.dashPathEffect(floatArrayOf(3f * density, 3f * density))
+
+        for (i in 0..3) {
+            val y = padT + chartH * (1f - i / 3f)
+            drawLine(gridColor, Offset(padL, y), Offset(padL + chartW, y), 0.9f * density, pathEffect = dash)
+        }
+
+        drawIntoCanvas { canvas ->
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = labelColorInt
+                textSize = 8.5f * density
+            }
+            val durSec = (totalDurationMs / 1000f).coerceAtLeast(1f)
+            for (i in 0..5) {
+                val frac = i / 5f
+                val x = padL + chartW * frac
+                p.textAlign = when (i) {
+                    0 -> Paint.Align.LEFT
+                    5 -> Paint.Align.RIGHT
+                    else -> Paint.Align.CENTER
+                }
+                val sec = (durSec * frac).toInt()
+                val lbl = when {
+                    sec == 0 -> "0"
+                    sec >= 60 -> "${sec / 60}m${sec % 60}s"
+                    else -> "${sec}s"
+                }
+                canvas.nativeCanvas.drawText(lbl, x, size.height - 2f * density, p)
+            }
+        }
+
+        if (values.isNotEmpty()) {
+            val path = Path()
+            val denom = (values.size - 1).coerceAtLeast(1)
+            for (i in values.indices) {
+                val norm = (values[i] / topMax).coerceIn(0f, 1f)
+                val x = padL + (i / denom.toFloat()) * chartW
+                val y = padT + chartH * (1f - norm)
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, lineColor, style = Stroke(width = 1.65f * density, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+}
+
 /** Clean radio-button list dialog (matches 58333.png style with crisp vector radio rings). */
 @Composable
 fun MiuixChoiceDialog(

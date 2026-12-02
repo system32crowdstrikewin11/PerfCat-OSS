@@ -214,6 +214,11 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("fps_force_timestats", false)
         set(v) = prefs.edit().putBoolean("fps_force_timestats", v).apply()
 
+    /** true = Measure raw BufferQueue submitted frames above display refresh rate (e.g. unlocked Minecraft Java) */
+    var uncappedFpsMode: Boolean
+        get() = prefs.getBoolean("fps_uncapped_mode", false)
+        set(v) = prefs.edit().putBoolean("fps_uncapped_mode", v).apply()
+
     /** "auto" (Root -> Shizuku -> Basic), "basic" (No Root/Shizuku), "shizuku" (Non-Root), or "root" */
     var preferredMode: String
         get() = prefs.getString("preferred_priv_mode", "auto") ?: "auto"

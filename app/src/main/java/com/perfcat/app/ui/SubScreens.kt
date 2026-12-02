@@ -392,7 +392,7 @@ private fun SessionListCard(s: RecordedSession, dateFmt: SimpleDateFormat, onCli
 }
 
 @Composable
-fun SessionDetailScreen(path: String, onBack: () -> Unit) {
+fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val recorder = PerfCatApp.instance.recorder
@@ -631,21 +631,32 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                     )
                 }
                 item(key = "chart_cpu_mhz") {
-                    val peakCpu = samples.maxOf { maxOf(it.cpuC0Mhz, it.cpuC1Mhz, it.cpuC2Mhz) }
+                    val peakC0 = s.maxC0Mhz
+                    val peakC1 = s.maxC1Mhz
+                    val peakC2 = s.maxC2Mhz
+                    val peakCpu = maxOf(peakC0, peakC1, peakC2)
                     val cpuCap = if (s.maxCpuMhz > 0) {
                         maxOf(s.maxCpuMhz, peakCpu).toFloat()
                     } else {
                         maxOf(1000f, kotlin.math.ceil(peakCpu / 200f) * 200f)
                     }
-                    val cpuCapTag = if (s.maxCpuMhz > 0) " / CAP ${s.maxCpuMhz} MHz" else ""
+                    val cpuCapTag = if (s.maxCpuMhz > 0) " · CAP ${s.maxCpuMhz} MHz" else ""
+                    val peaksSummary = if (s.hasCluster2 || peakC2 > 0) {
+                        "PEAK C0 ${peakC0} · C1 ${peakC1} · C2 ${peakC2} MHz${cpuCapTag}"
+                    } else {
+                        "PEAK C0 ${peakC0} · C1 ${peakC1} MHz${cpuCapTag}"
+                    }
+                    val mhzSeries = buildList {
+                        add(ChartSeries("C0 (${peakC0}MHz)", samples.map { it.cpuC0Mhz.toFloat() }, Color(0xFFA855F7)))
+                        add(ChartSeries("C1 (${peakC1}MHz)", samples.map { it.cpuC1Mhz.toFloat() }, Color(0xFF22D3EE)))
+                        if (s.hasCluster2 || peakC2 > 0) {
+                            add(ChartSeries("C2 (${peakC2}MHz)", samples.map { it.cpuC2Mhz.toFloat() }, Color(0xFFF97316)))
+                        }
+                    }
                     ChartCard(
                         "CPU Frequency (MHz)",
-                        "MAX ${peakCpu} MHz${cpuCapTag}",
-                        listOf(
-                            ChartSeries("Cluster 0", samples.map { it.cpuC0Mhz.toFloat() }, Color(0xFFA855F7)),
-                            ChartSeries("Cluster 1", samples.map { it.cpuC1Mhz.toFloat() }, Color(0xFF22D3EE)),
-                            ChartSeries("Cluster 2", samples.map { it.cpuC2Mhz.toFloat() }, Color(0xFFF97316))
-                        ),
+                        peaksSummary,
+                        mhzSeries,
                         0f to cpuCap, null, dur
                     )
                 }
@@ -709,6 +720,177 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit) {
                         listOf(ChartSeries("CPU Temp", ct, Color(0xFF7DD3FC))),
                         0f to maxOf(100f, maxCt + 10f), null, dur, 155.dp
                     )
+                }
+                item(key = "thread_stats_entry") {
+                    val hasThreads = samples.any { it.threads.isNotEmpty() }
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenThreadStats() }
+                                .padding(horizontal = 14.dp, vertical = 13.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(Color(0xFF56C2FF))
+                            ) {
+                                PerfCatIcon(PcIcon.THREAD, Color.White, size = 21.dp)
+                            }
+                            Spacer(modifier = Modifier.width(13.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Thread statistics",
+                                    fontSize = 15.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MiuixTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = if (hasThreads) "View thread load statistics" else "View thread load statistics (none captured)",
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                )
+                            }
+                            Text(
+                                text = "›",
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class ThreadSeriesAggregate(
+    val tid: Int,
+    val name: String,
+    val avgPct: Float,
+    val maxPct: Float,
+    val timeline: List<Float>
+)
+
+@Composable
+fun ThreadStatsScreen(path: String, onBack: () -> Unit) {
+    val recorder = PerfCatApp.instance.recorder
+    var session by remember { mutableStateOf<RecordedSession?>(null) }
+
+    LaunchedEffect(path) {
+        session = withContext(Dispatchers.IO) { recorder.loadSession(path) }
+    }
+
+    val s = session
+    val threadAggregates = remember(s) {
+        val samples = s?.samples.orEmpty()
+        if (samples.isEmpty()) return@remember emptyList()
+        val n = samples.size
+        val map = LinkedHashMap<Int, Pair<String, FloatArray>>(32)
+        samples.forEachIndexed { idx, sample ->
+            for (th in sample.threads) {
+                val existing = map[th.tid]
+                if (existing == null) {
+                    val arr = FloatArray(n)
+                    arr[idx] = th.cpuPercent.coerceIn(0f, 100f)
+                    map[th.tid] = th.name to arr
+                } else {
+                    val label = if (th.name.isNotBlank()) th.name else existing.first
+                    existing.second[idx] = th.cpuPercent.coerceIn(0f, 100f)
+                    if (label != existing.first) map[th.tid] = label to existing.second
+                }
+            }
+        }
+        map.entries.map { (tid, pair) ->
+            val (name, arr) = pair
+            var sum = 0f
+            var mx = 0f
+            for (v in arr) {
+                sum += v
+                if (v > mx) mx = v
+            }
+            val avg = if (n > 0) sum / n else 0f
+            ThreadSeriesAggregate(tid, name, avg, mx, arr.toList())
+        }.sortedWith(compareByDescending<ThreadSeriesAggregate> { it.avgPct }.thenByDescending { it.maxPct })
+    }
+
+    Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
+        SubScreenHeader(title = s?.appLabel ?: "Thread Statistics", onBack = onBack)
+        if (s == null) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                Text("Loading thread statistics...", fontSize = 14.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+            return
+        }
+        if (threadAggregates.isEmpty()) {
+            Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(text = "No thread statistics in this session", fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
+                        Text(text = "Sessions recorded with PerfCat v7.2.0+ in Root, Shizuku, or ADB mode automatically capture per-thread CPU loads.", fontSize = 12.5.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                    }
+                }
+            }
+            return
+        }
+
+        val dur = s.durationMs
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(threadAggregates, key = { it.tid }) { th ->
+                val lineColor = when {
+                    th.avgPct >= 50f || th.maxPct >= 75f -> Color(0xFFFF5722)
+                    th.avgPct >= 15f || th.maxPct >= 30f -> Color(0xFF22C55E)
+                    else -> Color(0xFF22D3EE)
+                }
+                val yTop = when {
+                    th.maxPct > 55f -> 100f
+                    th.maxPct > 25f -> 60f
+                    th.maxPct > 10f -> 30f
+                    else -> 15f
+                }
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = th.name,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "${th.tid}",
+                                fontSize = 12.5.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = String.format(Locale.US, "AVG:%.1f%%  MAX:%.1f%%", th.avgPct, th.maxPct),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        ThreadSparklineChart(
+                            values = th.timeline,
+                            lineColor = lineColor,
+                            yMax = yTop,
+                            totalDurationMs = dur,
+                            modifier = Modifier.fillMaxWidth().height(64.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1127,6 +1309,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     var keepOn by remember { mutableStateOf(prefs.keepMonitorOn) }
     var frametimePill by remember { mutableStateOf(prefs.showFrametimeOnRecord) }
     var forceTimeStats by remember { mutableStateOf(prefs.forceFpsTimeStats) }
+    var uncappedFps by remember { mutableStateOf(prefs.uncappedFpsMode) }
     var bootApply by remember { mutableStateOf(prefs.applyOnBoot) }
     var probeText by remember { mutableStateOf("Running live hardware probe...") }
 
@@ -1395,6 +1578,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                 SmallTitle(text = "Monitor & FPS Engine")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     MiuixSwitchRow("Force SurfaceFlinger TimeStats", "Use compositor TimeStats directly instead of Layer Latency (with auto-fallback)", forceTimeStats) { forceTimeStats = it; prefs.forceFpsTimeStats = it }
+                    MiuixSwitchRow("Uncapped FPS mode (> Refresh Rate)", "Measures raw submitted framerate above display Hz (for unlocked games like Minecraft Java)", uncappedFps) { uncappedFps = it; prefs.uncappedFpsMode = it }
                     MiuixSwitchRow("Precision monitor (500ms / 2Hz)", "Doubles synchronized telemetry & FPS refresh from 1.0s to 500ms", precision) { precision = it; prefs.precisionMonitor = it }
                     MiuixSwitchRow("Keep monitor on", "Keep floating overlays active across standby", keepOn) { keepOn = it; prefs.keepMonitorOn = it }
                     MiuixSwitchRow("Frametime on FPS pill", "Show live peak frametime (ms) alongside FPS while recording", frametimePill) { frametimePill = it; prefs.showFrametimeOnRecord = it }
@@ -1421,7 +1605,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.1.5", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.2.0", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Web CSV Analyzer",
                         value = "Open",
