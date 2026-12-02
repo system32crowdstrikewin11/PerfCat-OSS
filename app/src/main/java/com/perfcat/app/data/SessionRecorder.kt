@@ -293,6 +293,17 @@ class SessionRecorder(private val context: Context) {
         File(path).delete()
     }
 
+    /** Persists an imported Scene / PerfCat CSV or JSON session directly into PerfCat's sessions folder. */
+    @Synchronized
+    fun saveImportedSession(session: RecordedSession): RecordedSession {
+        val safeId = session.id.ifBlank { "imp_${System.currentTimeMillis()}" }
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val outFile = File(sessionsDir, "$safeId.json")
+        val finalSession = session.copy(id = safeId, filePath = outFile.absolutePath)
+        saveSessionJson(finalSession, outFile)
+        return finalSession
+    }
+
     private fun csvEscape(raw: String): String {
         val q = '"'.toString()
         val clean = raw.replace("\r", " ").replace("\n", " ")

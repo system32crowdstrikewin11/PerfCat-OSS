@@ -64,6 +64,7 @@ import androidx.core.graphics.drawable.toBitmap
 import com.perfcat.app.PerfCatApp
 import com.perfcat.app.data.ProcessStat
 import com.perfcat.app.data.RecordedSession
+import com.perfcat.app.data.SessionImporter
 import com.perfcat.app.data.SubsystemClockInfo
 import com.perfcat.app.adb.PerfCatAdbPorts
 import com.perfcat.app.data.AppUpdateInfo
@@ -285,11 +286,37 @@ private fun DevfreqSection(
 @Composable
 fun SessionsScreen(onBack: () -> Unit, onOpenMonitors: () -> Unit, onOpenDetail: (String) -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val recorder = PerfCatApp.instance.recorder
     val isRecording by recorder.isRecording.collectAsState()
     var reloadKey by remember { mutableIntStateOf(0) }
+    var importing by remember { mutableStateOf(false) }
     var sessions by remember { mutableStateOf<List<RecordedSession>>(emptyList()) }
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
+
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        importing = true
+        scope.launch(Dispatchers.IO) {
+            var okCount = 0
+            var lastMsg = ""
+            for (u in uris) {
+                val (saved, msg) = SessionImporter.importFromUri(context, u, recorder)
+                if (saved != null) okCount++
+                lastMsg = msg
+            }
+            withContext(Dispatchers.Main) {
+                importing = false
+                reloadKey++
+                val toastTxt = when {
+                    uris.size == 1 -> lastMsg
+                    okCount > 0 -> "Imported $okCount / ${uris.size} logs cleanly"
+                    else -> "Import failed: $lastMsg"
+                }
+                Toast.makeText(context, toastTxt, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     LaunchedEffect(reloadKey, isRecording) {
         sessions = withContext(Dispatchers.IO) { recorder.listSessions() }
@@ -301,6 +328,14 @@ fun SessionsScreen(onBack: () -> Unit, onOpenMonitors: () -> Unit, onOpenDetail:
             onBack = onBack,
             trailing = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PillButton(
+                        text = if (importing) "..." else "Import",
+                        active = true,
+                        accentColor = Color(0xFF22C55E),
+                        enabled = !importing
+                    ) {
+                        importLauncher.launch(arrayOf("*/*"))
+                    }
                     PillButton(text = "Web") {
                         openExternalUrl(context, PERFCAT_WEB_ANALYZER_URL)
                     }
@@ -314,10 +349,16 @@ fun SessionsScreen(onBack: () -> Unit, onOpenMonitors: () -> Unit, onOpenDetail:
             if (sessions.isEmpty()) {
                 item {
                     Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp)) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(text = "No FPS recordings yet", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(text = "Enable the 'FPS Recorder Pill' in Floating Monitors, launch any game, and tap the floating pill to start & stop a full telemetry recording.", fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            Text(text = "Enable the 'FPS Recorder Pill' in Floating Monitors, or tap Import to load Scene CSV, PerfCat CSV/JSON, or FPS Meter CSV logs directly into PerfCat.", fontSize = 13.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                            PillButton(
+                                text = if (importing) "Importing..." else "Import Scene / PerfCat CSV or JSON",
+                                active = true,
+                                accentColor = Color(0xFF22C55E),
+                                enabled = !importing,
+                                modifier = Modifier.fillMaxWidth()
+                            ) { importLauncher.launch(arrayOf("*/*")) }
                         }
                     }
                 }
@@ -1861,7 +1902,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.4.1", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.4.2", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Check for Updates",
                         value = if (checkingUpdate) "Checking..." else "GitHub",
