@@ -86,6 +86,10 @@ object FpsTracker {
     private val GL_DRIVER_RE = Regex(
         """(?i)(?:libgles|libegl|angle)"""
     )
+    // Strict matcher for actually loaded VulkanMod (ignores Sodium/Iris compatibility mentions)
+    private val VULKANMOD_ACTIVE_RE = Regex(
+        """(?i)(?:^\s*(?:\\--|-)+\s+vulkanmod\b|[\[(]vulkanmod[\])]|initializing\s+vulkanmod)"""
+    )
 
     data class FpsSample(
         val foregroundPackage: String,
@@ -248,8 +252,8 @@ object FpsTracker {
             append("echo '@@MCLOG@@'; ")
             append("for LOGF in \"/sdcard/Android/data/\$PKG/files/latestlog.txt\" \"/storage/emulated/0/Android/data/\$PKG/files/latestlog.txt\"; do ")
             append("if [ -r \"\$LOGF\" ]; then ")
-            append("grep -i -m 2 'vulkanmod' \"\$LOGF\" 2>/dev/null; ")
-            append("grep -iE 'Selected renderer:|Using graphics backend|Using graphics device:|Booting freedreno|OpenLTW|GL4ES|MobileGlues' \"\$LOGF\" 2>/dev/null | tail -n 8; ")
+            append("grep -iE 'vulkanmod' \"\$LOGF\" 2>/dev/null | head -n 16; ")
+            append("grep -iE 'Selected renderer:|Using graphics backend|Using graphics device:|Booting freedreno|OpenLTW|GL4ES|MobileGlues|opengles3_ltw' \"\$LOGF\" 2>/dev/null | tail -n 8; ")
             append("break; ")
             append("fi; ")
             append("done")
@@ -287,7 +291,8 @@ object FpsTracker {
             currentFgActivityShort.contains("Minecraft", ignoreCase = true)
         if (mcLogLines.isNotEmpty() && (inGameActivity || currentFgActivityShort.isBlank())) {
             val mcBlob = mcLogLines.joinToString("\n")
-            if (mcBlob.contains("vulkanmod", ignoreCase = true) ||
+            val hasVulkanModLoaded = mcLogLines.any { VULKANMOD_ACTIVE_RE.containsMatchIn(it) }
+            if (hasVulkanModLoaded ||
                 mcBlob.contains("(zink/", ignoreCase = true) ||
                 mcBlob.contains("Using graphics backend Vulkan", ignoreCase = true) ||
                 mcBlob.contains("Selected renderer: vulkan", ignoreCase = true)
@@ -295,6 +300,7 @@ object FpsTracker {
                 return "VK"
             }
             if (mcBlob.contains("OpenLTW", ignoreCase = true) ||
+                mcBlob.contains("opengles3_ltw", ignoreCase = true) ||
                 mcBlob.contains("GL4ES", ignoreCase = true) ||
                 mcBlob.contains("MobileGlues", ignoreCase = true) ||
                 mcBlob.contains("OpenGL ES", ignoreCase = true)
@@ -347,12 +353,11 @@ object FpsTracker {
                 return "OPENGL"
             }
             if (hasVkTranslator) return "VK"
-            if (hasVendorVkIcd && hasVkSyncFds) return "VK"
-            if (hasExplicitGlWrapper && !hasVendorVkIcd) return "GL"
+            // Explicit OpenGL ES wrappers (OpenLTW / GL4ES / MobileGlues) -> GL even on SkiaVK Android 16 ROMs
+            // (VulkanMod is handled cleanly above via live `latestlog.txt` loaded-mod detection)
+            if (hasExplicitGlWrapper) return "GL"
             if (hasVendorVkIcd) {
                 if (!hwuiVulkan) return "VK"
-                if (gpuCreatedVkSwap && hasOemHwVkIcd) return "VK"
-                if (hasExplicitGlWrapper) return "GL"
                 if (gpuCreatedGles && !gpuCreatedVkSwap) return "GL"
                 return "VK"
             }

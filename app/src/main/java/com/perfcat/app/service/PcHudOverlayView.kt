@@ -30,6 +30,8 @@ class PcHudOverlayView(context: Context) : View(context) {
         Typeface.create("sans-serif-condensed", Typeface.BOLD)
     }
 
+    private val mixedCaseTypeface: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = hudTypeface
         style = Paint.Style.FILL
@@ -174,7 +176,19 @@ class PcHudOverlayView(context: Context) : View(context) {
         setMeasuredDimension(totalWidthPx, computeTotalHeightPx())
     }
 
-    private fun drawTxt(canvas: Canvas, text: String, x: Float, y: Float, color: Int, sizePx: Float, align: Paint.Align) {
+    private fun drawTxt(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        y: Float,
+        color: Int,
+        sizePx: Float,
+        align: Paint.Align,
+        useMixedCase: Boolean = false
+    ) {
+        val tf = if (useMixedCase) mixedCaseTypeface else hudTypeface
+        strokePaint.typeface = tf
+        fillPaint.typeface = tf
         if (bgAlphaPct < 18) {
             strokePaint.textSize = sizePx
             strokePaint.textAlign = align
@@ -190,6 +204,10 @@ class PcHudOverlayView(context: Context) : View(context) {
         fillPaint.textAlign = align
         fillPaint.color = color
         canvas.drawText(text, x, y, fillPaint)
+        if (useMixedCase) {
+            strokePaint.typeface = hudTypeface
+            fillPaint.typeface = hudTypeface
+        }
     }
 
     private fun drawRowVal(canvas: Canvas, value: String, unit: String, rightX: Float, y: Float, color: Int = colVal, valSize: Float = rowTextPx) {
@@ -365,7 +383,7 @@ class PcHudOverlayView(context: Context) : View(context) {
             }
             val subRight = s.renderResolution
             val ySub = stepY(subH)
-            drawTxt(canvas, apiText, xL, ySub, apiCol, subTextPx, Paint.Align.LEFT)
+            drawTxt(canvas, apiText, xL, ySub, apiCol, subTextPx * 1.05f, Paint.Align.LEFT, useMixedCase = true)
             if (subRight.isNotBlank()) {
                 drawTxt(canvas, subRight, xR, ySub, colMuted, subTextPx, Paint.Align.RIGHT)
             }
@@ -380,7 +398,7 @@ class PcHudOverlayView(context: Context) : View(context) {
 
             if (showLow01) {
                 val yLow = stepY(rowH)
-                drawTxt(canvas, "0.1% Lows", xL, yLow, colGreen, rowTextPx * 0.92f, Paint.Align.LEFT)
+                drawTxt(canvas, "0.1% lows", xL, yLow, colGreen, rowTextPx * 0.95f, Paint.Align.LEFT, useMixedCase = true)
                 if (s.fpsPointOneLow >= 0.1f) drawRowVal(canvas, String.format("%.1f", s.fpsPointOneLow), "FPS", xR, yLow, colVal)
                 else drawTxt(canvas, "N/A", xR, yLow, colMuted, rowTextPx, Paint.Align.RIGHT)
             }

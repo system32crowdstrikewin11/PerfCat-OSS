@@ -33,6 +33,9 @@ class AfterburnerOverlayView(context: Context) : View(context) {
         Typeface.create("sans-serif-condensed", Typeface.BOLD)
     }
 
+    /** True mixed-case condensed font for `0.1% lows`, `OpenGLES`, `OpenGL`, `Vulkan` (rtss_afterburner.ttf forces all-caps). */
+    private val mixedCaseTypeface: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = rtssTypeface
         style = Paint.Style.STROKE
@@ -200,7 +203,19 @@ class AfterburnerOverlayView(context: Context) : View(context) {
         setMeasuredDimension(totalWidthPx, h)
     }
 
-    private fun drawOsdText(canvas: Canvas, text: String, x: Float, y: Float, color: Int, textSizePx: Float, align: Paint.Align) {
+    private fun drawOsdText(
+        canvas: Canvas,
+        text: String,
+        x: Float,
+        y: Float,
+        color: Int,
+        textSizePx: Float,
+        align: Paint.Align,
+        useMixedCase: Boolean = false
+    ) {
+        val tf = if (useMixedCase) mixedCaseTypeface else rtssTypeface
+        strokePaint.typeface = tf
+        fillPaint.typeface = tf
         if (displayStyle == 2 || bgAlphaPct < 15) {
             strokePaint.textSize = textSizePx
             strokePaint.textAlign = align
@@ -217,6 +232,10 @@ class AfterburnerOverlayView(context: Context) : View(context) {
         fillPaint.textAlign = align
         fillPaint.color = color
         canvas.drawText(text, x, y, fillPaint)
+        if (useMixedCase) {
+            strokePaint.typeface = rtssTypeface
+            fillPaint.typeface = rtssTypeface
+        }
     }
 
     private fun drawValueWithUnit(canvas: Canvas, value: String, unit: String, rightX: Float, baselineY: Float, valColor: Int = colVal) {
@@ -357,13 +376,13 @@ class AfterburnerOverlayView(context: Context) : View(context) {
                 if (s.renderResolution.isNotBlank()) {
                     drawOsdText(canvas, s.renderResolution, xC3, y, colRes, smallTextPx, Paint.Align.RIGHT)
                 } else if (apiFull.isNotEmpty()) {
-                    drawOsdText(canvas, apiFull, xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
+                    drawOsdText(canvas, apiFull, xC3, y, apiColor, smallTextPx * 1.05f, Paint.Align.RIGHT, useMixedCase = true)
                 }
             } else {
                 drawValueWithUnit(canvas, "0.0", "FPS", xC1, y, colNa)
                 drawNa(canvas, xC2, y)
                 if (apiFull.isNotEmpty()) {
-                    drawOsdText(canvas, apiFull, xC3, y, apiColor, smallTextPx, Paint.Align.RIGHT)
+                    drawOsdText(canvas, apiFull, xC3, y, apiColor, smallTextPx * 1.05f, Paint.Align.RIGHT, useMixedCase = true)
                 }
             }
 
@@ -372,13 +391,16 @@ class AfterburnerOverlayView(context: Context) : View(context) {
                 drawOsdText(canvas, "0.1%", xLabel, yLow, colLow, mainTextPx, Paint.Align.LEFT)
                 if (s.fpsPointOneLow >= 0.1f) {
                     drawValueWithUnit(canvas, String.format("%.1f", s.fpsPointOneLow), "FPS", xC1, yLow)
-                    drawOsdText(canvas, "0.1% LOWS", xC2, yLow, colNa, unitTextPx, Paint.Align.RIGHT)
+                    drawOsdText(canvas, "0.1% lows", xC2, yLow, colNa, unitTextPx * 1.05f, Paint.Align.RIGHT, useMixedCase = true)
                     if (s.renderResolution.isNotBlank() && apiFull.isNotEmpty()) {
-                        drawOsdText(canvas, apiFull, xC3, yLow, apiColor, smallTextPx, Paint.Align.RIGHT)
+                        drawOsdText(canvas, apiFull, xC3, yLow, apiColor, smallTextPx * 1.05f, Paint.Align.RIGHT, useMixedCase = true)
                     }
                 } else {
                     drawNa(canvas, xC1, yLow)
-                    drawOsdText(canvas, "0.1% LOWS", xC2, yLow, colNa, unitTextPx, Paint.Align.RIGHT)
+                    drawOsdText(canvas, "0.1% lows", xC2, yLow, colNa, unitTextPx * 1.05f, Paint.Align.RIGHT, useMixedCase = true)
+                    if (s.renderResolution.isNotBlank() && apiFull.isNotEmpty()) {
+                        drawOsdText(canvas, apiFull, xC3, yLow, apiColor, smallTextPx * 1.05f, Paint.Align.RIGHT, useMixedCase = true)
+                    }
                 }
             }
         }
