@@ -357,6 +357,14 @@ object FpsTracker {
             // (VulkanMod is handled cleanly above via live `latestlog.txt` loaded-mod detection)
             if (hasExplicitGlWrapper) return "GL"
             if (hasVendorVkIcd) {
+                // Ignore probe-only OEM Vulkan ICD mappings (e.g. Chrome/WebView Dawn WebGPU
+                // capability checks) where dumpsys gpu confirms 0 Vulkan devices/swapchains were created.
+                val probeOnlyOemVk = hasOemHwVkIcd &&
+                    gpuLines.isNotEmpty() &&
+                    !gpuCreatedVkDevice &&
+                    !gpuCreatedVkSwap &&
+                    !gpuHasVkLoadTime
+                if (probeOnlyOemVk) return "GL"
                 if (!hwuiVulkan) return "VK"
                 if (gpuCreatedGles && !gpuCreatedVkSwap) return "GL"
                 return "VK"
