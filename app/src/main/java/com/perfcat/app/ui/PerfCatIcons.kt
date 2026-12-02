@@ -39,7 +39,7 @@ enum class PcIcon {
     BROOM, BATTERY, THERMO, CLOCK,
     CHIP, MEMORY, CHART, PROCESS,
     SNOWFLAKE, OVERLAY, SETTINGS, WRENCH,
-    THREAD, MINI_BAR, FPS_PILL, SEARCH, ANDROID
+    THREAD, MINI_BAR, FPS_PILL, SEARCH, ANDROID, POWER_BTN
 }
 
 @Composable
@@ -207,6 +207,25 @@ fun PerfCatIcon(
                 drawLine(tint, Offset(w * 0.66f, h * 0.32f), Offset(w * 0.76f, h * 0.18f), sw, StrokeCap.Round)
                 drawCircle(tint, w * 0.05f, Offset(w * 0.38f, h * 0.46f))
                 drawCircle(tint, w * 0.05f, Offset(w * 0.62f, h * 0.46f))
+            }
+            PcIcon.POWER_BTN -> {
+                val pad = w * 0.16f
+                drawArc(
+                    color = tint,
+                    startAngle = -54f,
+                    sweepAngle = 288f,
+                    useCenter = false,
+                    topLeft = Offset(pad, pad),
+                    size = Size(w - pad * 2f, h - pad * 2f),
+                    style = Stroke(width = sw * 1.12f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(w * 0.50f, h * 0.11f),
+                    end = Offset(w * 0.50f, h * 0.48f),
+                    strokeWidth = sw * 1.15f,
+                    cap = StrokeCap.Round
+                )
             }
         }
     }

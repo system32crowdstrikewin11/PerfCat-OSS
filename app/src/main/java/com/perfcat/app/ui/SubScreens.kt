@@ -66,7 +66,9 @@ import com.perfcat.app.data.ProcessStat
 import com.perfcat.app.data.RecordedSession
 import com.perfcat.app.data.SubsystemClockInfo
 import com.perfcat.app.adb.PerfCatAdbPorts
+import com.perfcat.app.data.AppUpdateInfo
 import com.perfcat.app.data.ChipDatabase
+import com.perfcat.app.data.UpdateChecker
 import com.perfcat.app.root.MtkHardware
 import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.PrivilegeMode
@@ -329,7 +331,7 @@ fun SessionsScreen(onBack: () -> Unit, onOpenMonitors: () -> Unit, onOpenDetail:
 }
 
 @Composable
-private fun SessionAppIcon(packageName: String, contentDesc: String, boxSize: Dp = 38.dp) {
+internal fun SessionAppIcon(packageName: String, contentDesc: String, boxSize: Dp = 38.dp) {
     val context = LocalContext.current
     val bmp by produceState<ImageBitmap?>(initialValue = AppIconLru.icons.get(packageName), key1 = packageName) {
         if (packageName.isBlank() || packageName == "unknown.app" || packageName == "manual.session") return@produceState
@@ -1003,7 +1005,7 @@ fun ThreadStatsScreen(path: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ChartCard(
+internal fun ChartCard(
     title: String,
     legend: String,
     series: List<ChartSeries>,
@@ -1440,6 +1442,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     var uiRendererAuto by remember { mutableStateOf(prefs.uiRendererAutoApply) }
     var uiRendererStatus by remember { mutableStateOf(UiRendererController.cachedStatus ?: UiRendererStatus()) }
     var uiRendererBusy by remember { mutableStateOf(false) }
+    var autoUpdateOn by remember { mutableStateOf(prefs.autoCheckUpdates) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var manualUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var probeText by remember { mutableStateOf(SettingsProbeCache.lastText ?: "Running live hardware probe...") }
 
     LaunchedEffect(prefMode, shizuku.serviceBound) {
@@ -1458,6 +1463,13 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             SettingsProbeCache.lastMode = cacheKey
             probeText = res
         }
+    }
+
+    manualUpdateInfo?.let { upd ->
+        UpdatePromptDialog(
+            info = upd,
+            onDismiss = { manualUpdateInfo = null }
+        )
     }
 
     if (showModeDialog) {
@@ -1827,7 +1839,36 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.3.1", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.4.0", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow(
+                        title = "Check for Updates",
+                        value = if (checkingUpdate) "Checking..." else "GitHub",
+                        summary = "Directly download & install latest ${UpdateChecker.devicePrimaryAbi()} release APK",
+                        valueColor = Color(0xFF22C55E),
+                        onClick = {
+                            if (checkingUpdate) return@MiuixValueRow
+                            checkingUpdate = true
+                            scope.launch(Dispatchers.IO) {
+                                val (info, err) = UpdateChecker.checkLatest(context, respectSkipped = false)
+                                withContext(Dispatchers.Main) {
+                                    checkingUpdate = false
+                                    if (info != null) {
+                                        manualUpdateInfo = info
+                                    } else {
+                                        Toast.makeText(context, err ?: "Could not reach GitHub Releases", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        }
+                    )
+                    MiuixSwitchRow(
+                        title = "Auto-check updates on launch",
+                        summary = "Prompts when a newer GitHub release is published",
+                        checked = autoUpdateOn
+                    ) {
+                        autoUpdateOn = it
+                        prefs.autoCheckUpdates = it
+                    }
                     MiuixValueRow(
                         title = "Web CSV Analyzer",
                         value = "Open",
@@ -1868,7 +1909,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     }
 }
 
-private fun openExternalUrl(context: android.content.Context, url: String) {
+internal fun openExternalUrl(context: android.content.Context, url: String) {
     try {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (_: Throwable) {

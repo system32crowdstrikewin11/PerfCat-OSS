@@ -303,8 +303,50 @@ class PrefsStore(context: Context) {
         set(v) = prefs.edit().putBoolean("univ_charge_limit_enabled", v).apply()
 
     var universalChargeLimitPct: Int
-        get() = prefs.getInt("univ_charge_limit_pct", 80).coerceIn(60, 98)
-        set(v) = prefs.edit().putInt("univ_charge_limit_pct", v.coerceIn(60, 98)).apply()
+        get() = prefs.getInt("univ_charge_limit_pct", 80).coerceIn(50, 99)
+        set(v) = prefs.edit().putInt("univ_charge_limit_pct", v.coerceIn(50, 99)).apply()
+
+    var universalChargeResumePct: Int
+        get() = prefs.getInt("univ_charge_resume_pct", 60).coerceIn(20, 95)
+        set(v) = prefs.edit().putInt("univ_charge_resume_pct", v.coerceIn(20, 95)).apply()
+
+    var universalFakeBypassEnabled: Boolean
+        get() = prefs.getBoolean("univ_fake_bypass_enabled", false)
+        set(v) = prefs.edit().putBoolean("univ_fake_bypass_enabled", v).apply()
+
+    var universalFakeBypassTargetPct: Int
+        get() = prefs.getInt("univ_fake_bypass_target_pct", 70).coerceIn(20, 98)
+        set(v) = prefs.edit().putInt("univ_fake_bypass_target_pct", v.coerceIn(20, 98)).apply()
+
+    var universalChargeSpeedEnabled: Boolean
+        get() = prefs.getBoolean("univ_charge_speed_enabled", false)
+        set(v) = prefs.edit().putBoolean("univ_charge_speed_enabled", v).apply()
+
+    var universalChargeSpeedMa: Int
+        get() = prefs.getInt("univ_charge_speed_ma", 3000).coerceIn(500, 12000)
+        set(v) = prefs.edit().putInt("univ_charge_speed_ma", v.coerceIn(500, 12000)).apply()
+
+    /** Battery current calibration: 0 = Auto, 1 = Force uA (/1000), 2 = Force mA (raw) */
+    var batCurrentScaleMode: Int
+        get() = prefs.getInt("bat_cur_scale_mode", 0).coerceIn(0, 2)
+        set(v) = prefs.edit().putInt("bat_cur_scale_mode", v.coerceIn(0, 2)).apply()
+
+    var batCurrentInvertSign: Boolean
+        get() = prefs.getBoolean("bat_cur_invert_sign", false)
+        set(v) = prefs.edit().putBoolean("bat_cur_invert_sign", v).apply()
+
+    /** GitHub Update Checker preferences */
+    var autoCheckUpdates: Boolean
+        get() = prefs.getBoolean("auto_check_updates", true)
+        set(v) = prefs.edit().putBoolean("auto_check_updates", v).apply()
+
+    var lastUpdateCheckMs: Long
+        get() = prefs.getLong("last_update_check_ms", 0L)
+        set(v) = prefs.edit().putLong("last_update_check_ms", v).apply()
+
+    var skippedUpdateTag: String
+        get() = prefs.getString("skipped_update_tag", "") ?: ""
+        set(v) = prefs.edit().putString("skipped_update_tag", v).apply()
 
     var savedGpuProfile: String
         get() = prefs.getString("saved_gpu_profile", "stock") ?: "stock"

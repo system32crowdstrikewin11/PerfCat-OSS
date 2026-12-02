@@ -54,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.perfcat.app.PerfCatApp
 import com.perfcat.app.R
+import com.perfcat.app.data.AppUpdateInfo
+import com.perfcat.app.data.UpdateChecker
 import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.PrivilegeMode
 import com.perfcat.app.root.RootShell
@@ -90,6 +92,9 @@ sealed class SubScreen {
     data object Terminal : SubScreen()
     data object AdbSetup : SubScreen()
     data object Settings : SubScreen()
+    data object ChargingStats : SubScreen()
+    data object PowerStats : SubScreen()
+    data object ThermalEditor : SubScreen()
 }
 
 class MainActivity : ComponentActivity() {
@@ -216,6 +221,20 @@ private fun PerfCatRootShell(
         ShizukuBridge.state.map { it.serviceBound }.distinctUntilChanged()
     }.collectAsState(initial = ShizukuBridge.state.value.serviceBound)
 
+    var showPowerMenu by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+    LaunchedEffect(Unit) {
+        if (UpdateChecker.shouldAutoCheck(prefs)) {
+            val (info, _) = withContext(Dispatchers.IO) {
+                UpdateChecker.checkLatest(context, respectSkipped = true)
+            }
+            if (info != null && info.updateAvailable) {
+                availableUpdate = info
+            }
+        }
+    }
+
     // Trigger immediate telemetry refresh as soon as Shizuku service connects
     LaunchedEffect(shizukuBound) {
         if (shizukuBound) {
@@ -239,6 +258,21 @@ private fun PerfCatRootShell(
     }
 
     BackHandler(enabled = subStack.isNotEmpty()) { subStack.removeAt(subStack.lastIndex) }
+
+    if (showPowerMenu) {
+        PowerMenuDialog(
+            privilegeMode = liveSnap.privilegeMode,
+            onDismiss = { showPowerMenu = false }
+        )
+    }
+
+    availableUpdate?.let { upd ->
+        UpdatePromptDialog(
+            info = upd,
+            onDismiss = { availableUpdate = null },
+            onSkipVersion = { prefs.skippedUpdateTag = upd.latestTag }
+        )
+    }
 
     if (showBatOptDialog) {
         Dialog(onDismissRequest = {
@@ -401,6 +435,17 @@ private fun PerfCatRootShell(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .size(34.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF8CCCE0))
+                            .clickable { showPowerMenu = true }
+                    ) {
+                        PerfCatIcon(PcIcon.POWER_BTN, Color(0xFF0A3240), size = 18.dp)
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
                             .clip(RoundedCornerShape(11.dp))
                             .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                             .clickable { subStack.add(SubScreen.Settings) }
@@ -422,7 +467,7 @@ private fun PerfCatRootShell(
                         )
                         1 -> OverviewScreen(isVisible = vis)
                         2 -> TunerScreen(isVisible = vis)
-                        else -> PowerScreen(isVisible = vis)
+                        else -> PowerScreen(isVisible = vis, onOpenSub = onOpenSub)
                     }
                 }
 
@@ -463,6 +508,17 @@ private fun PerfCatRootShell(
                             SubScreen.Terminal -> TerminalScreen(onBack = onPopSub, onOpenAdbSetup = { onOpenSub(SubScreen.AdbSetup) })
                             SubScreen.AdbSetup -> AdbSetupScreen(onBack = onPopSub)
                             SubScreen.Settings -> SettingsScreen(onBack = onPopSub, onOpenAdbSetup = { onOpenSub(SubScreen.AdbSetup) })
+                            SubScreen.ChargingStats -> ChargingStatsScreen(
+                                onBack = onPopSub,
+                                onOpenPowerStats = { onOpenSub(SubScreen.PowerStats) },
+                                onOpenChargeControl = { subStack.clear(); onSwitchTab(3) }
+                            )
+                            SubScreen.PowerStats -> PowerStatsScreen(
+                                onBack = onPopSub,
+                                onOpenChargingStats = { onOpenSub(SubScreen.ChargingStats) },
+                                onOpenChargeControl = { subStack.clear(); onSwitchTab(3) }
+                            )
+                            SubScreen.ThermalEditor -> ThermalEditorScreen(onBack = onPopSub)
                         }
                     }
                 }

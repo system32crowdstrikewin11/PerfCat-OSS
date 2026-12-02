@@ -993,6 +993,16 @@ static void handle_telem(void) {
     emit_kv_file("ui", "/sys/class/power_supply/usb/input_current_now");
     emit_kv_file("uv", "/sys/class/power_supply/usb/voltage_now");
     emit_kv_file("cc", "/sys/class/power_supply/battery/charge_counter");
+    if (file_readable("/sys/class/power_supply/bms/charge_now")) emit_kv_file("cc_bms", "/sys/class/power_supply/bms/charge_now");
+    else emit_kv_file("cc_bms", "/sys/class/power_supply/battery/charge_now");
+    if (file_readable("/sys/class/power_supply/bms/charge_full")) emit_kv_file("cf", "/sys/class/power_supply/bms/charge_full");
+    else emit_kv_file("cf", "/sys/class/power_supply/battery/charge_full");
+    if (file_readable("/sys/class/power_supply/bms/charge_full_design")) emit_kv_file("cfd", "/sys/class/power_supply/bms/charge_full_design");
+    else emit_kv_file("cfd", "/sys/class/power_supply/battery/charge_full_design");
+    if (file_readable("/sys/class/power_supply/bms/capacity_raw")) emit_kv_file("cap_raw", "/sys/class/power_supply/bms/capacity_raw");
+    else emit_kv_file("cap_raw", "/sys/class/power_supply/battery/capacity_raw");
+    if (file_readable("/sys/class/power_supply/bms/soc_decimal")) emit_kv_file("soc_dec", "/sys/class/power_supply/bms/soc_decimal");
+    else emit_kv_file("soc_dec", "/sys/class/power_supply/battery/soc_decimal");
     printf("isw=%d\n", file_writable("/sys/class/power_supply/battery/input_suspend") ? 1 : 0);
     emit_kv_file("isv", "/sys/class/power_supply/battery/input_suspend");
     emit_kv_file("save", "/data/local/tmp/bypass_normal");

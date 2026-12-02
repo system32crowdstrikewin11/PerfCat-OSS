@@ -126,7 +126,8 @@ class TelemetryRepository(
         val curMa: Int,
         val tempC: Float,
         val plugged: Boolean,
-        val statusText: String
+        val statusText: String,
+        val chargeCounterUah: Long = 0L
     )
 
     /** Standard non-root Android BatteryManager telemetry (works in Basic Mode & as Shizuku fallback). */
@@ -149,9 +150,13 @@ class TelemetryRepository(
             if (rawCur == Int.MIN_VALUE || rawCur == 0) {
                 rawCur = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) ?: 0
             }
-            val curMa = if (rawCur == Int.MIN_VALUE) 0
-            else if (abs(rawCur) >= 10_000) rawCur / 1000
-            else rawCur
+            var curMa = when (prefs.batCurrentScaleMode) {
+                1 -> if (rawCur == Int.MIN_VALUE) 0 else rawCur / 1000
+                2 -> if (rawCur == Int.MIN_VALUE) 0 else rawCur
+                else -> if (rawCur == Int.MIN_VALUE) 0 else if (abs(rawCur) >= 10_000) rawCur / 1000 else rawCur
+            }
+            if (prefs.batCurrentInvertSign) curMa = -curMa
+            val ccUah = bm?.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)?.takeIf { it > 0L } ?: 0L
             val plugged = (intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
             val stCode = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN) ?: BatteryManager.BATTERY_STATUS_UNKNOWN
             val stTxt = when (stCode) {
@@ -161,7 +166,7 @@ class TelemetryRepository(
                 BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "Not charging"
                 else -> "Unknown"
             }
-            AndroidBatFallback(pct, voltV, curMa, tempC, plugged, stTxt)
+            AndroidBatFallback(pct, voltV, curMa, tempC, plugged, stTxt, ccUah)
         } catch (_: Exception) {
             AndroidBatFallback(0, 0f, 0, 0f, false, "Unknown")
         }
@@ -364,7 +369,9 @@ class TelemetryRepository(
                 )
             } else {
                 val pluggedNow = androidBat?.plugged ?: false
-                if (mode == PrivilegeMode.ROOT && !DeviceCaps.isDuchamp && prefs.universalChargeLimitEnabled) {
+                if (mode == PrivilegeMode.ROOT && !DeviceCaps.isDuchamp &&
+                    (prefs.universalChargeLimitEnabled || prefs.universalFakeBypassEnabled || prefs.universalChargeSpeedEnabled)
+                ) {
                     com.perfcat.app.root.UniversalChargeController.enforceLimitTick(prefs, batPct, pluggedNow)
                 }
                 BypassStatus(
@@ -401,6 +408,11 @@ class TelemetryRepository(
                 }
             }
 
+            val trueBat = BatteryStatsEngine.computeTrueKernelPercent(
+                androidPct = batPct,
+                batMap = raw.bypassMap,
+                androidChargeCounterUah = androidBat?.chargeCounterUah ?: 0L
+            )
             val fpsSample = latestFpsSample
             val latencyMs = (System.nanoTime() - startNs) / 1_000_000L
             val snap = LiveTelemetry(
@@ -435,6 +447,10 @@ class TelemetryRepository(
                 ddrFreqMhz = raw.ddrMhz,
                 ufsFreqMhz = raw.ufsMhz,
                 batteryPercent = batPct,
+                batteryTruePercent = trueBat.truePercent,
+                batteryFullMah = trueBat.fullMah,
+                batteryDesignMah = trueBat.designMah,
+                batteryChargeCounterMah = trueBat.chargeCounterMah,
                 batteryVoltageV = batVolt,
                 batteryCurrentMa = batCurMa,
                 powerWatts = powerW,
@@ -454,6 +470,7 @@ class TelemetryRepository(
             )
             val displaySnap = applyBoomerPcOverlay(snap)
             _telemetry.value = displaySnap
+            BatteryStatsEngine.recordTick(context, snap)
             if (recorder.isRecording.value) recorder.recordSample(snap)
         } catch (_: Exception) {}
     }

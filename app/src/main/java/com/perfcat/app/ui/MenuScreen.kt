@@ -143,28 +143,54 @@ fun MenuScreen(
                 right = MenuTile(
                     PcIcon.THERMO,
                     Color(0xFFEF4444),
-                    "Thermal & Log",
-                    if (isRoot) "All sensors, sleep & dmesg" else "Sensors & deep sleep",
-                    enabled = true
-                ) { onOpenSub(SubScreen.KernelInspector) }
+                    "Thermal Editor",
+                    if (isRoot) "Configs, bind-mount & KSU mod" else "Requires Root (su)",
+                    enabled = isRoot
+                ) { onOpenSub(SubScreen.ThermalEditor) }
             )
         }
         item {
-            SmallTitle(text = if (duchampUnlocked) "Duchamp Exclusive & Diagnostics" else "Power & Diagnostics")
+            SmallTitle(text = if (duchampUnlocked) "Battery, Power & Diagnostics" else "Battery, Power & Diagnostics")
+            MenuTileRow(
+                left = MenuTile(
+                    PcIcon.BATTERY,
+                    Color(0xFF0A84FF),
+                    "Charging Stats",
+                    "Kernel %, Wh, Power & Temp",
+                    enabled = true
+                ) { onOpenSub(SubScreen.ChargingStats) },
+                right = MenuTile(
+                    PcIcon.CHART,
+                    Color(0xFF38BDF8),
+                    "Power Monitor",
+                    "Discharge curve & App scenes",
+                    enabled = true
+                ) { onOpenSub(SubScreen.PowerStats) }
+            )
             MenuTileRow(
                 left = MenuTile(
                     PcIcon.POWER,
                     Color(0xFF22C55E),
-                    "Bypass Power",
+                    if (duchampUnlocked) "Bypass Power" else "Charge Control",
                     when {
                         duchampUnlocked -> "Duchamp bypass & daemon"
+                        isRoot -> "Fake bypass, speed & limits"
                         isBasic -> "Live battery (Basic)"
-                        !isRoot -> "Disabled in Shizuku"
-                        else -> "Universal charge control"
+                        else -> "Live battery (Root for ctrl)"
                     },
                     enabled = true
                 ) { onSwitchTab(3) },
-                right = MenuTile(PcIcon.WRENCH, Color(0xFF64748B), "Settings", "Mode, Shizuku & probe", enabled = true) { onOpenSub(SubScreen.Settings) }
+                right = MenuTile(
+                    PcIcon.THERMO,
+                    Color(0xFFF97316),
+                    "Sensors & Log",
+                    if (isRoot) "All zones, sleep & dmesg" else "Sensors & deep sleep",
+                    enabled = true
+                ) { onOpenSub(SubScreen.KernelInspector) }
+            )
+            MenuTileRow(
+                left = MenuTile(PcIcon.WRENCH, Color(0xFF64748B), "Settings", "Updates, renderer & probe", enabled = true) { onOpenSub(SubScreen.Settings) },
+                right = MenuTile(PcIcon.POWER_BTN, Color(0xFFEF4444), "Thermal Editor", if (isRoot) "Live bind & Magisk/KSU mod" else "Root only", enabled = isRoot) { onOpenSub(SubScreen.ThermalEditor) }
             )
         }
     }

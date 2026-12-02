@@ -746,6 +746,13 @@ object MtkHardware {
             appendLine("_r /sys/class/power_supply/battery/temp temp")
             appendLine("_r /sys/class/power_supply/battery/cycle_count cyc")
             appendLine("_r /sys/class/power_supply/bms/cycle_count cyc2")
+            appendLine("_r /sys/class/power_supply/battery/charge_counter cc")
+            appendLine("_r /sys/class/power_supply/bms/charge_full cf")
+            appendLine("_r /sys/class/power_supply/battery/charge_full cf")
+            appendLine("_r /sys/class/power_supply/bms/charge_full_design cfd")
+            appendLine("_r /sys/class/power_supply/battery/charge_full_design cfd")
+            appendLine("_r /sys/class/power_supply/bms/capacity_raw cap_raw")
+            appendLine("_r /sys/class/power_supply/bms/soc_decimal soc_dec")
             appendLine("_r /proc/uptime up")
             if (DeviceCaps.canUseDuchampFeatures()) {
                 appendLine("[ -w /sys/class/power_supply/battery/constant_charge_current ] && echo 'w=1' || echo 'w=0'")
@@ -992,7 +999,14 @@ object MtkHardware {
             batVoltUv > 1_000L -> batVoltUv / 1_000f
             else -> batVoltUv.toFloat()
         }
-        val curMa = if (kotlin.math.abs(batCurUa) > 20_000L) (batCurUa / 1000L).toInt() else batCurUa.toInt()
+        val calPrefs = try { com.perfcat.app.PerfCatApp.instance.prefs } catch (_: Throwable) { null }
+        val scaleMode = calPrefs?.batCurrentScaleMode ?: 0
+        var curMa = when (scaleMode) {
+            1 -> (batCurUa / 1000L).toInt()
+            2 -> batCurUa.toInt()
+            else -> if (kotlin.math.abs(batCurUa) > 20_000L) (batCurUa / 1000L).toInt() else batCurUa.toInt()
+        }
+        if (calPrefs?.batCurrentInvertSign == true) curMa = -curMa
         val powerW = voltV * (curMa / 1000f)
 
         val batC = if (batTempRaw != 0) batTempRaw / 10f else 0f
