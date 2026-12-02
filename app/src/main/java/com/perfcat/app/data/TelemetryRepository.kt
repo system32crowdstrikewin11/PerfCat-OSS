@@ -278,8 +278,7 @@ class TelemetryRepository(
                         val maxHz = readLiveDisplayRefreshRateHz()
                         val sample = FpsTracker.sampleFps(
                             forceTimeStats = prefs.forceFpsTimeStats,
-                            maxDisplayHz = maxHz,
-                            uncappedMode = prefs.uncappedFpsMode
+                            maxDisplayHz = maxHz
                         )
                         publishFpsImmediately(sample)
                         FpsTracker.refreshMetadataAfterSample()

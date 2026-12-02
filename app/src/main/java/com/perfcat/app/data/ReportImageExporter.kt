@@ -300,7 +300,7 @@ class ReportImageExporter(private val context: Context) {
             Triple("MIN", fmt1(s.minFps), "FPS"),
             Triple("AVG", fmt1(s.avgFps), "FPS"),
             Triple("5% LOW", fmt1(s.fivePercentLowFps), "FPS"),
-            Triple("0.1% LOW", fmt1(s.pointOnePercentLowFps), "FPS"),
+            Triple("0.1% LOWS", fmt1(s.pointOnePercentLowFps), "FPS"),
             Triple("≥45FPS", fmt1(s.smoothnessGe45Pct) + "%", "Smoothness"),
             Triple("VARIANCE", fmt1(s.varianceFps), "FPS"),
             Triple("MAX", fmt1(s.maxTempC), "Temp °C"),

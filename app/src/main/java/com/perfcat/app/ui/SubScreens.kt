@@ -1309,7 +1309,6 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     var keepOn by remember { mutableStateOf(prefs.keepMonitorOn) }
     var frametimePill by remember { mutableStateOf(prefs.showFrametimeOnRecord) }
     var forceTimeStats by remember { mutableStateOf(prefs.forceFpsTimeStats) }
-    var uncappedFps by remember { mutableStateOf(prefs.uncappedFpsMode) }
     var bootApply by remember { mutableStateOf(prefs.applyOnBoot) }
     var probeText by remember { mutableStateOf("Running live hardware probe...") }
 
@@ -1578,7 +1577,6 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                 SmallTitle(text = "Monitor & FPS Engine")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     MiuixSwitchRow("Force SurfaceFlinger TimeStats", "Use compositor TimeStats directly instead of Layer Latency (with auto-fallback)", forceTimeStats) { forceTimeStats = it; prefs.forceFpsTimeStats = it }
-                    MiuixSwitchRow("Uncapped FPS mode (> Refresh Rate)", "Measures raw submitted framerate above display Hz (for unlocked games like Minecraft Java)", uncappedFps) { uncappedFps = it; prefs.uncappedFpsMode = it }
                     MiuixSwitchRow("Precision monitor (500ms / 2Hz)", "Doubles synchronized telemetry & FPS refresh from 1.0s to 500ms", precision) { precision = it; prefs.precisionMonitor = it }
                     MiuixSwitchRow("Keep monitor on", "Keep floating overlays active across standby", keepOn) { keepOn = it; prefs.keepMonitorOn = it }
                     MiuixSwitchRow("Frametime on FPS pill", "Show live peak frametime (ms) alongside FPS while recording", frametimePill) { frametimePill = it; prefs.showFrametimeOnRecord = it }
@@ -1605,7 +1603,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.2.1", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.2.2", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Web CSV Analyzer",
                         value = "Open",

@@ -369,7 +369,7 @@ class AfterburnerOverlayView(context: Context) : View(context) {
 
             if (showLow01) {
                 val yLow = nextBaseline()
-                drawOsdText(canvas, "0.1% Lows", xLabel, yLow, colLow, mainTextPx, Paint.Align.LEFT)
+                drawOsdText(canvas, "0.1%", xLabel, yLow, colLow, mainTextPx, Paint.Align.LEFT)
                 if (s.fpsPointOneLow >= 0.1f) {
                     drawValueWithUnit(canvas, String.format("%.1f", s.fpsPointOneLow), "FPS", xC1, yLow)
                     drawOsdText(canvas, "0.1% LOWS", xC2, yLow, colNa, unitTextPx, Paint.Align.RIGHT)
@@ -378,7 +378,7 @@ class AfterburnerOverlayView(context: Context) : View(context) {
                     }
                 } else {
                     drawNa(canvas, xC1, yLow)
-                    drawOsdText(canvas, "LOW", xC2, yLow, colNa, unitTextPx, Paint.Align.RIGHT)
+                    drawOsdText(canvas, "0.1% LOWS", xC2, yLow, colNa, unitTextPx, Paint.Align.RIGHT)
                 }
             }
         }
