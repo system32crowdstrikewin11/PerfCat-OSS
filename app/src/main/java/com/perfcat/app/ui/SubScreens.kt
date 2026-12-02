@@ -812,7 +812,7 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
                 items(prep.charts, key = { it.key }) { ch ->
                     ChartCard(
                         title = ch.title,
-                        subtitle = ch.subtitle,
+                        legend = ch.subtitle,
                         series = ch.series,
                         leftRange = ch.leftRange,
                         rightRange = ch.rightRange,
