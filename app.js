@@ -888,7 +888,7 @@
       const rows = [
         { label: "AVG FPS", diff: metrics.avgFps - cm.avgFps, unit: " FPS", higherGood: true, base: cm.avgFps.toFixed(1) },
         { label: "5% Low", diff: metrics.fivePercentLowFps - cm.fivePercentLowFps, unit: " FPS", higherGood: true, base: cm.fivePercentLowFps.toFixed(1) },
-        { label: "0.1% Low", diff: metrics.pointOnePercentLowFps - cm.pointOnePercentLowFps, unit: " FPS", higherGood: true, base: cm.pointOnePercentLowFps.toFixed(1) },
+        { label: "0.1% Lows", diff: metrics.pointOnePercentLowFps - cm.pointOnePercentLowFps, unit: " FPS", higherGood: true, base: cm.pointOnePercentLowFps.toFixed(1) },
         { label: "Max Bat Temp", diff: metrics.maxTempC - cm.maxTempC, unit: "°C", higherGood: false, base: `${cm.maxTempC.toFixed(1)}°C` },
         { label: "AVG Power", diff: metrics.avgPowerW - cm.avgPowerW, unit: "W", higherGood: false, base: `${cm.avgPowerW.toFixed(2)}W` }
       ];
@@ -1301,7 +1301,7 @@
       ["MIN", metrics.minFps.toFixed(1), "FPS"],
       ["AVG", metrics.avgFps.toFixed(1), "FPS"],
       ["5% LOW", metrics.fivePercentLowFps.toFixed(1), "FPS"],
-      ["0.1% LOW", metrics.pointOnePercentLowFps.toFixed(1), "FPS"],
+      ["0.1% LOWS", metrics.pointOnePercentLowFps.toFixed(1), "FPS"],
       ["≥45FPS", `${metrics.smoothnessGe45Pct.toFixed(1)}%`, "Smoothness"],
       ["VARIANCE", metrics.varianceFps.toFixed(1), "FPS"],
       ["MAX", metrics.maxTempC.toFixed(1), "Temp °C"],
