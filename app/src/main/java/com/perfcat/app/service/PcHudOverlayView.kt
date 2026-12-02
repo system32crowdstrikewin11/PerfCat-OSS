@@ -380,7 +380,7 @@ class PcHudOverlayView(context: Context) : View(context) {
 
             if (showLow01) {
                 val yLow = stepY(rowH)
-                drawTxt(canvas, "0.1% Low", xL, yLow, colGreen, rowTextPx * 0.92f, Paint.Align.LEFT)
+                drawTxt(canvas, "0.1% Lows", xL, yLow, colGreen, rowTextPx * 0.92f, Paint.Align.LEFT)
                 if (s.fpsPointOneLow >= 0.1f) drawRowVal(canvas, String.format("%.1f", s.fpsPointOneLow), "FPS", xR, yLow, colVal)
                 else drawTxt(canvas, "N/A", xR, yLow, colMuted, rowTextPx, Paint.Align.RIGHT)
             }

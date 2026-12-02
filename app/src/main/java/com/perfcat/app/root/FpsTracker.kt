@@ -405,25 +405,46 @@ object FpsTracker {
         if (pkg.isBlank()) return ""
         val escPkg = pkg.replace("'", "'\\''")
         val dump = RootShell.execFps(
-            "dumpsys SurfaceFlinger 2>/dev/null | grep -F -A 22 '$escPkg' | head -n 260"
+            "dumpsys SurfaceFlinger 2>/dev/null | grep -F -A 18 '$escPkg' | head -n 360"
         )
         if (dump.isBlank()) return ""
 
-        val svBuffers = mutableListOf<Pair<Int, Int>>()
-        val anyBuffers = mutableListOf<Pair<Int, Int>>()
-        var bestSvCrop: String? = null
-        var bestAnyCrop: String? = null
+        val svCustom = mutableListOf<Pair<Int, Int>>()
+        val svAny = mutableListOf<Pair<Int, Int>>()
+        val anyCustom = mutableListOf<Pair<Int, Int>>()
+        val anyAny = mutableListOf<Pair<Int, Int>>()
 
         var inTargetLayer = false
         var isSurfaceView = false
+        var inOutputLayerSection = false
+        var activeOutLayerIsSv = false
         val altBufRe = Regex("(?:buffer|Buffer|activeBuffer)\\s*[:=]\\s*\\[?\\s*(\\d+)\\s*[x×]\\s*(\\d+)")
+        val hwcTableRowRe = Regex("\\|\\s*[^|]+\\|\\s*ROT_\\w+\\s*\\|\\s*[0-9. -]+\\|\\s*([0-9.]+)\\s+([0-9.]+)\\s+([0-9.]+)\\s+([0-9.]+)\\s*\\|")
+
+        fun recordDims(w: Int, h: Int, sv: Boolean) {
+            if (w < 240 || h < 240 || w > 4320 || h > 4320) return
+            val pair = w to h
+            val custom = !isGenericScreenDimension(w, h)
+            if (sv) {
+                if (custom) svCustom.add(pair) else svAny.add(pair)
+            } else {
+                if (custom) anyCustom.add(pair) else anyAny.add(pair)
+            }
+        }
 
         for (raw in dump.lines()) {
             val line = raw.trim()
             if (line == "--") {
                 inTargetLayer = false
                 isSurfaceView = false
+                inOutputLayerSection = false
+                activeOutLayerIsSv = false
                 continue
+            }
+            if (line.startsWith("- Output Layer ")) {
+                inOutputLayerSection = true
+                activeOutLayerIsSv = line.contains("SurfaceView", ignoreCase = true) ||
+                    (line.contains(pkg) && !line.contains("Background for") && !line.contains("Bounds for"))
             }
             if (line.contains(pkg)) {
                 val skip = line.contains("Background for") ||
@@ -443,42 +464,51 @@ object FpsTracker {
                 }
             }
 
-            if (!inTargetLayer) continue
-
-            val bufMatch = ACTIVE_BUF_RE.find(line) ?: altBufRe.find(line)
-            if (bufMatch != null) {
-                val w = bufMatch.groupValues[1].toIntOrNull() ?: 0
-                val h = bufMatch.groupValues[2].toIntOrNull() ?: 0
-                if (w >= 240 && h >= 240 && w <= 4320 && h <= 4320) {
-                    if (isSurfaceView) svBuffers.add(w to h) else anyBuffers.add(w to h)
+            if (line.startsWith("|") && line.endsWith("|")) {
+                hwcTableRowRe.find(line)?.let { m ->
+                    val l = m.groupValues[1].toFloatOrNull() ?: 0f
+                    val t = m.groupValues[2].toFloatOrNull() ?: 0f
+                    val r = m.groupValues[3].toFloatOrNull() ?: 0f
+                    val b = m.groupValues[4].toFloatOrNull() ?: 0f
+                    val w = abs(r - l).roundToInt()
+                    val h = abs(b - t).roundToInt()
+                    val rowSv = line.contains("SurfaceView", ignoreCase = true) || isSurfaceView
+                    recordDims(w, h, rowSv)
                 }
             }
 
-            SOURCE_CROP_BRACKET_RE.find(line)?.let { m ->
-                val l = m.groupValues[1].toFloatOrNull() ?: 0f
-                val t = m.groupValues[2].toFloatOrNull() ?: 0f
-                val r = m.groupValues[3].toFloatOrNull() ?: 0f
-                val b = m.groupValues[4].toFloatOrNull() ?: 0f
-                val w = abs(r - l).roundToInt()
-                val h = abs(b - t).roundToInt()
-                if (w >= 240 && h >= 240) {
-                    val res = "${w}×${h}"
-                    if (isSurfaceView) bestSvCrop = res else if (bestAnyCrop == null) bestAnyCrop = res
+            val allowCrop = inTargetLayer || (inOutputLayerSection && activeOutLayerIsSv)
+            if (!allowCrop && !inTargetLayer) continue
+
+            if (inTargetLayer) {
+                val bufMatch = ACTIVE_BUF_RE.find(line) ?: altBufRe.find(line)
+                if (bufMatch != null) {
+                    val w = bufMatch.groupValues[1].toIntOrNull() ?: 0
+                    val h = bufMatch.groupValues[2].toIntOrNull() ?: 0
+                    recordDims(w, h, isSurfaceView)
+                }
+            }
+
+            if (allowCrop) {
+                SOURCE_CROP_BRACKET_RE.find(line)?.let { m ->
+                    val l = m.groupValues[1].toFloatOrNull() ?: 0f
+                    val t = m.groupValues[2].toFloatOrNull() ?: 0f
+                    val r = m.groupValues[3].toFloatOrNull() ?: 0f
+                    val b = m.groupValues[4].toFloatOrNull() ?: 0f
+                    val w = abs(r - l).roundToInt()
+                    val h = abs(b - t).roundToInt()
+                    recordDims(w, h, isSurfaceView || activeOutLayerIsSv)
                 }
             }
         }
 
-        svBuffers.lastOrNull { (w, h) -> !isGenericScreenDimension(w, h) }?.let {
-            return "${it.first}×${it.second}"
-        }
-        svBuffers.lastOrNull()?.let { return "${it.first}×${it.second}" }
-        anyBuffers.lastOrNull { (w, h) -> !isGenericScreenDimension(w, h) }?.let {
-            return "${it.first}×${it.second}"
-        }
-        anyBuffers.lastOrNull()?.let { return "${it.first}×${it.second}" }
-        return bestSvCrop ?: bestAnyCrop ?: ""
+        val best = svCustom.lastOrNull()
+            ?: anyCustom.lastOrNull()
+            ?: svAny.lastOrNull()
+            ?: anyAny.lastOrNull()
+            ?: return ""
+        return "${best.first}×${best.second}"
     }
-
     private fun isRenderableLayer(layer: String, pkg: String): Boolean {
         if (layer.isEmpty() || !layer.contains(pkg)) return false
         return !(layer.contains("ActivityRecord") ||
@@ -860,7 +890,7 @@ object FpsTracker {
      * - Tracks per-layer `prevTsFramesByLayer` so multi-layer games/emulators seamlessly follow whichever
      *   layer is actually submitting the most frames right now!
      */
-    private val FRAME_NUM_RE = Regex("""(?i)(?:frameNumber|mFrameNumber|currFrame)\s*[:=]\s*(\d+)""")
+    private val FRAME_NUM_RE = Regex("""(?i)(?:\bframe|frameNumber|mFrameNumber|currFrame)\s*[:=]\s*(\d+)""")
 
     /**
      * Uncapped FPS Mode (> Refresh Rate):
@@ -870,10 +900,9 @@ object FpsTracker {
      * to report true 150–500+ FPS.
      */
     private fun measureRawSubmittedQueueFps(pkg: String, preferredLayer: String?): Float {
-        val needle = (preferredLayer?.substringBefore("#")?.takeIf { it.isNotBlank() } ?: pkg)
-            .replace("'", "'\\''")
+        val escPkg = pkg.replace("'", "'\\''")
         val dump = RootShell.execFps(
-            "dumpsys SurfaceFlinger 2>/dev/null | grep -F -A 36 '$needle' | grep -m 8 -iE 'frameNumber|mFrameNumber|currFrame'"
+            "dumpsys SurfaceFlinger 2>/dev/null | grep -F -A 6 '$escPkg' | grep -E 'frame=|frameNumber|mFrameNumber|currFrame' | head -n 16"
         )
         var maxFrameNum = -1L
         for (line in dump.lines()) {
@@ -935,7 +964,6 @@ object FpsTracker {
         lastRawSubmittedFps = fps
         return fps
     }
-
     private fun sampleTimeStats(
         targetPkg: String?,
         maxDisplayHz: Float,
@@ -1007,7 +1035,9 @@ object FpsTracker {
             prevTsFramesByLayer[l.name] = l.frames
         }
 
-        val chosen: TsLayer? = if (bestActive != null && bestDelta > 0L) {
+        val chosen: TsLayer? = if (uncapped) {
+            pool.maxByOrNull { it.avgFps } ?: bestActive ?: pool.maxByOrNull { it.frames }
+        } else if (bestActive != null && bestDelta > 0L) {
             bestActive
         } else {
             pool.firstOrNull { it.name == prevTsLayerName }

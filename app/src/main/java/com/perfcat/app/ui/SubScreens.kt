@@ -571,7 +571,7 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
                             Triple("MIN", String.format("%.1f", s.minFps), "FPS"),
                             Triple("AVG", String.format("%.1f", s.avgFps), "FPS"),
                             Triple("5% Low", String.format("%.1f", s.fivePercentLowFps), "FPS"),
-                            Triple("0.1% Low", String.format("%.1f", s.pointOnePercentLowFps), "FPS"),
+                            Triple("0.1% Lows", String.format("%.1f", s.pointOnePercentLowFps), "FPS"),
                             Triple("≥45FPS", String.format("%.1f%%", s.smoothnessGe45Pct), "Smoothness"),
                             Triple("VARIANCE", String.format("%.1f", s.varianceFps), "FPS"),
                             Triple("MAX", String.format("%.1f", s.maxTempC), "Temp °C"),
@@ -1605,7 +1605,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.2.0", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.2.1", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Web CSV Analyzer",
                         value = "Open",

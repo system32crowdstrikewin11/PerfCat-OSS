@@ -151,7 +151,7 @@ class ReportImageExporter(private val context: Context) {
         val rh = (heroH - gap * 2f) / 3f
         val items = listOf(
             Triple("5% LOW", fmt1(s.fivePercentLowFps) + " FPS", colSky),
-            Triple("0.1% LOW", fmt1(s.pointOnePercentLowFps) + " FPS", colOrange),
+            Triple("0.1% LOWS", fmt1(s.pointOnePercentLowFps) + " FPS", colOrange),
             Triple("SMOOTH ≥45", fmt1(s.smoothnessGe45Pct) + "%", colGreen),
             Triple("VARIANCE", fmt1(s.varianceFps) + " FPS", colText),
             Triple("MAX TEMP", fmt1(s.maxTempC) + " °C", colTempOrange),
