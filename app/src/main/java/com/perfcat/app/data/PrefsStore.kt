@@ -214,6 +214,21 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("fps_force_timestats", false)
         set(v) = prefs.edit().putBoolean("fps_force_timestats", v).apply()
 
+    /** PerfCat UI graphics renderer backend: "gles" (OpenGL ES default) or "vulkan" (SkiaVK) */
+    var uiRendererBackend: String
+        get() = prefs.getString("ui_renderer_backend", "gles") ?: "gles"
+        set(v) = prefs.edit().putString("ui_renderer_backend", if (v == "vulkan") "vulkan" else "gles").apply()
+
+    /** Opt-in: automatically relaunch PerfCat with Vulkan on cold launch if OS booted it in OpenGL ES */
+    var uiRendererAutoApply: Boolean
+        get() = prefs.getBoolean("ui_renderer_auto_apply", false)
+        set(v) = prefs.edit().putBoolean("ui_renderer_auto_apply", v).apply()
+
+    /** Loop-guard timestamp for auto-apply cold launch */
+    var uiRendererLastAutoRelaunchMs: Long
+        get() = prefs.getLong("ui_renderer_last_auto_relaunch_ms", 0L)
+        set(v) = prefs.edit().putLong("ui_renderer_last_auto_relaunch_ms", v).apply()
+
     /** "auto" (Root -> Shizuku -> Basic), "basic" (No Root/Shizuku), "shizuku" (Non-Root), or "root" */
     var preferredMode: String
         get() = prefs.getString("preferred_priv_mode", "auto") ?: "auto"

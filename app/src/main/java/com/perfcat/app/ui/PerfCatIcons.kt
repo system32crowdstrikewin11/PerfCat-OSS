@@ -3,6 +3,7 @@ package com.perfcat.app.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -48,6 +49,7 @@ fun PerfCatIcon(
     size: Dp = 18.dp,
     modifier: Modifier = Modifier
 ) {
+    val iconPath = remember { Path() }
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -85,27 +87,25 @@ fun PerfCatIcon(
                 drawCircle(tint, w * 0.09f, Offset(w * 0.42f, y3))
             }
             PcIcon.POWER -> {
-                val p = Path().apply {
-                    moveTo(w * 0.56f, h * 0.08f)
-                    lineTo(w * 0.22f, h * 0.54f)
-                    lineTo(w * 0.48f, h * 0.54f)
-                    lineTo(w * 0.40f, h * 0.92f)
-                    lineTo(w * 0.78f, h * 0.44f)
-                    lineTo(w * 0.52f, h * 0.44f)
-                    close()
-                }
-                drawPath(p, tint, style = stroke)
+                iconPath.reset()
+                iconPath.moveTo(w * 0.56f, h * 0.08f)
+                iconPath.lineTo(w * 0.22f, h * 0.54f)
+                iconPath.lineTo(w * 0.48f, h * 0.54f)
+                iconPath.lineTo(w * 0.40f, h * 0.92f)
+                iconPath.lineTo(w * 0.78f, h * 0.44f)
+                iconPath.lineTo(w * 0.52f, h * 0.44f)
+                iconPath.close()
+                drawPath(iconPath, tint, style = stroke)
             }
             PcIcon.BROOM -> {
                 drawLine(tint, Offset(w * 0.78f, h * 0.14f), Offset(w * 0.46f, h * 0.46f), sw, StrokeCap.Round)
-                val p = Path().apply {
-                    moveTo(w * 0.34f, h * 0.42f)
-                    lineTo(w * 0.58f, h * 0.66f)
-                    lineTo(w * 0.30f, h * 0.88f)
-                    lineTo(w * 0.12f, h * 0.70f)
-                    close()
-                }
-                drawPath(p, tint, style = stroke)
+                iconPath.reset()
+                iconPath.moveTo(w * 0.34f, h * 0.42f)
+                iconPath.lineTo(w * 0.58f, h * 0.66f)
+                iconPath.lineTo(w * 0.30f, h * 0.88f)
+                iconPath.lineTo(w * 0.12f, h * 0.70f)
+                iconPath.close()
+                drawPath(iconPath, tint, style = stroke)
                 drawLine(tint, Offset(w * 0.28f, h * 0.66f), Offset(w * 0.18f, h * 0.76f), sw * 0.8f, StrokeCap.Round)
             }
             PcIcon.BATTERY -> {
@@ -144,13 +144,12 @@ fun PerfCatIcon(
                 drawLine(tint, Offset(w * 0.66f, h * 0.36f), Offset(w * 0.66f, h * 0.64f), sw, StrokeCap.Round)
             }
             PcIcon.CHART -> {
-                val p = Path().apply {
-                    moveTo(w * 0.12f, h * 0.78f)
-                    lineTo(w * 0.34f, h * 0.52f)
-                    lineTo(w * 0.54f, h * 0.64f)
-                    lineTo(w * 0.86f, h * 0.24f)
-                }
-                drawPath(p, tint, style = stroke)
+                iconPath.reset()
+                iconPath.moveTo(w * 0.12f, h * 0.78f)
+                iconPath.lineTo(w * 0.34f, h * 0.52f)
+                iconPath.lineTo(w * 0.54f, h * 0.64f)
+                iconPath.lineTo(w * 0.86f, h * 0.24f)
+                drawPath(iconPath, tint, style = stroke)
                 drawLine(tint, Offset(w * 0.12f, h * 0.84f), Offset(w * 0.88f, h * 0.84f), sw * 0.85f, StrokeCap.Round)
             }
             PcIcon.PROCESS -> {

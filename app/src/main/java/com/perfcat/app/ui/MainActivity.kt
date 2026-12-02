@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +60,7 @@ import com.perfcat.app.root.RootShell
 import com.perfcat.app.root.AdbBridge
 import com.perfcat.app.root.PcSimulator
 import com.perfcat.app.root.ShizukuBridge
+import com.perfcat.app.root.UiRendererController
 import com.perfcat.app.service.OverlayService
 import com.perfcat.app.service.PerfCatDaemonService
 import com.perfcat.app.util.BatteryOptHelper
@@ -102,9 +104,13 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == "android.service.quicksettings.action.QS_TILE_PREFERENCES") {
             initialTab = 3
         }
-        batteryOptIgnored = BatteryOptHelper.isIgnoringBatteryOptimizations(this)
         ShizukuBridge.init(this)
-        CoroutineScope(Dispatchers.IO).launch { AdbBridge.prepareStartScript(this@MainActivity); AdbBridge.probeNow() }
+        CoroutineScope(Dispatchers.IO).launch {
+            val ignored = BatteryOptHelper.isIgnoringBatteryOptimizations(this@MainActivity)
+            withContext(Dispatchers.Main) { batteryOptIgnored = ignored }
+            AdbBridge.prepareStartScript(this@MainActivity)
+            AdbBridge.probeNow()
+        }
 
         setContent {
             val isDark = isSystemInDarkTheme()
@@ -127,6 +133,8 @@ class MainActivity : ComponentActivity() {
                         PerfCatDaemonService.sync(this@MainActivity)
                     }
                 }
+                kotlinx.coroutines.delay(900L)
+                UiRendererController.maybeAutoApplyOnColdLaunch(packageName)
             } else {
                 ShizukuBridge.refreshState()
                 withContext(Dispatchers.Main) {
@@ -156,7 +164,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        batteryOptIgnored = BatteryOptHelper.isIgnoringBatteryOptimizations(this)
+        CoroutineScope(Dispatchers.IO).launch {
+            val ignored = BatteryOptHelper.isIgnoringBatteryOptimizations(this@MainActivity)
+            withContext(Dispatchers.Main) { batteryOptIgnored = ignored }
+        }
         ShizukuBridge.refreshState()
         if (ShizukuBridge.isBinderAlive() && ShizukuBridge.isPermissionGranted()) {
             ShizukuBridge.bindIfNeeded()
@@ -287,34 +298,25 @@ private fun PerfCatRootShell(
         }
     }
 
+    val onPopSub = remember(subStack) {
+        { if (subStack.isNotEmpty()) subStack.removeAt(subStack.lastIndex); Unit }
+    }
+    val onSwitchTab = remember(pagerState, scope) {
+        { idx: Int -> scope.launch { pagerState.animateScrollToPage(idx) }; Unit }
+    }
+    val onOpenSub = remember(subStack) {
+        { screen: SubScreen -> subStack.add(screen); Unit }
+    }
+    val activeTelemetryPage by remember(pagerState) {
+        derivedStateOf {
+            if (subStack.isNotEmpty() || pagerState.isScrollInProgress) -1 else pagerState.settledPage
+        }
+    }
+
     Scaffold { _ ->
-        if (activeSub != null) {
-            when (activeSub) {
-                SubScreen.Monitors -> MonitorsScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
-                SubScreen.MemoryStorage -> MemoryStorageScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
-                SubScreen.Sessions -> SessionsScreen(
-                    onBack = { subStack.removeAt(subStack.lastIndex) },
-                    onOpenMonitors = { subStack.add(SubScreen.Monitors) },
-                    onOpenDetail = { path -> subStack.add(SubScreen.SessionDetail(path)) }
-                )
-                is SubScreen.SessionDetail -> SessionDetailScreen(
-                    path = activeSub.path,
-                    onBack = { subStack.removeAt(subStack.lastIndex) },
-                    onOpenThreadStats = { subStack.add(SubScreen.ThreadStats(activeSub.path)) }
-                )
-                is SubScreen.ThreadStats -> ThreadStatsScreen(path = activeSub.path, onBack = { subStack.removeAt(subStack.lastIndex) })
-                SubScreen.ProcessManager -> ProcessManagerScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
-                SubScreen.AppTools -> AppToolsScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
-                SubScreen.KernelManager -> KernelManagerScreen(
-                    onBack = { subStack.removeAt(subStack.lastIndex) },
-                    onOpenInspector = { subStack.add(SubScreen.KernelInspector) }
-                )
-                SubScreen.KernelInspector -> KernelInspectorScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
-                SubScreen.Terminal -> TerminalScreen(onBack = { subStack.removeAt(subStack.lastIndex) }, onOpenAdbSetup = { subStack.add(SubScreen.AdbSetup) })
-                SubScreen.AdbSetup -> AdbSetupScreen(onBack = { subStack.removeAt(subStack.lastIndex) })
-                SubScreen.Settings -> SettingsScreen(onBack = { subStack.removeAt(subStack.lastIndex) }, onOpenAdbSetup = { subStack.add(SubScreen.AdbSetup) })
-            }
-        } else {
+        // Keep the main 4-tab pager permanently mounted so pushing/popping SubScreens
+        // NEVER tears down or cold-recomposes Overview/Menu/Tuner/Power!
+        Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -407,15 +409,6 @@ private fun PerfCatRootShell(
                     }
                 }
 
-                val activeTelemetryPage by remember(pagerState) {
-                    derivedStateOf { if (pagerState.isScrollInProgress) -1 else pagerState.settledPage }
-                }
-                val onSwitchTab = remember(pagerState, scope) {
-                    { idx: Int -> scope.launch { pagerState.animateScrollToPage(idx) }; Unit }
-                }
-                val onOpenSub = remember(subStack) {
-                    { screen: SubScreen -> subStack.add(screen); Unit }
-                }
                 HorizontalPager(
                     state = pagerState,
                     beyondViewportPageCount = 3,
@@ -435,8 +428,43 @@ private fun PerfCatRootShell(
 
                 PerfCatBottomBar(
                     selectedIndex = pagerState.currentPage,
-                    onSelect = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } }
+                    onSelect = onSwitchTab
                 )
+            }
+
+            if (activeSub != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MiuixTheme.colorScheme.surface)
+                        .pointerInput(Unit) {}
+                ) {
+                    when (activeSub) {
+                        SubScreen.Monitors -> MonitorsScreen(onBack = onPopSub)
+                        SubScreen.MemoryStorage -> MemoryStorageScreen(onBack = onPopSub)
+                        SubScreen.Sessions -> SessionsScreen(
+                            onBack = onPopSub,
+                            onOpenMonitors = { onOpenSub(SubScreen.Monitors) },
+                            onOpenDetail = { path -> onOpenSub(SubScreen.SessionDetail(path)) }
+                        )
+                        is SubScreen.SessionDetail -> SessionDetailScreen(
+                            path = activeSub.path,
+                            onBack = onPopSub,
+                            onOpenThreadStats = { onOpenSub(SubScreen.ThreadStats(activeSub.path)) }
+                        )
+                        is SubScreen.ThreadStats -> ThreadStatsScreen(path = activeSub.path, onBack = onPopSub)
+                        SubScreen.ProcessManager -> ProcessManagerScreen(onBack = onPopSub)
+                        SubScreen.AppTools -> AppToolsScreen(onBack = onPopSub)
+                        SubScreen.KernelManager -> KernelManagerScreen(
+                            onBack = onPopSub,
+                            onOpenInspector = { onOpenSub(SubScreen.KernelInspector) }
+                        )
+                        SubScreen.KernelInspector -> KernelInspectorScreen(onBack = onPopSub)
+                        SubScreen.Terminal -> TerminalScreen(onBack = onPopSub, onOpenAdbSetup = { onOpenSub(SubScreen.AdbSetup) })
+                        SubScreen.AdbSetup -> AdbSetupScreen(onBack = onPopSub)
+                        SubScreen.Settings -> SettingsScreen(onBack = onPopSub, onOpenAdbSetup = { onOpenSub(SubScreen.AdbSetup) })
+                    }
+                }
             }
         }
     }

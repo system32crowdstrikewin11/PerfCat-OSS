@@ -44,6 +44,8 @@ import com.perfcat.app.root.PrivilegeMode
 import com.perfcat.app.root.RootShell
 import com.perfcat.app.service.OverlayService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
@@ -59,8 +61,11 @@ fun MonitorsScreen(onBack: () -> Unit) {
     val prefs = PerfCatApp.instance.prefs
     val scope = rememberCoroutineScope()
     val isRecording by PerfCatApp.instance.recorder.isRecording.collectAsState()
-    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
-    val isBasic = live.privilegeMode == PrivilegeMode.BASIC
+    val repo = PerfCatApp.instance.repository
+    val privMode by remember {
+        repo.telemetry.map { it.privilegeMode }.distinctUntilChanged()
+    }.collectAsState(initial = repo.telemetry.value.privilegeMode)
+    val isBasic = privMode == PrivilegeMode.BASIC
 
     var canOverlay by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
     var classical by remember { mutableStateOf(prefs.overlayClassical) }

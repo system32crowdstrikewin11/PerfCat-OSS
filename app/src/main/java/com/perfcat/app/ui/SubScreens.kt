@@ -72,9 +72,13 @@ import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.PrivilegeMode
 import com.perfcat.app.root.RootShell
 import com.perfcat.app.root.ShizukuBridge
+import com.perfcat.app.root.UiRendererController
+import com.perfcat.app.root.UiRendererStatus
 import com.perfcat.app.service.PerfCatDaemonService
 import com.perfcat.app.util.BatteryOptHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
@@ -98,11 +102,17 @@ private data class MemStorageSnapshot(
 
 private data class SubChoice(val title: String, val options: List<String>, val selected: Int, val onPick: (Int) -> Unit)
 
+private data class MemLiveSlice(val privilegeMode: PrivilegeMode, val ddrFreqMhz: Int, val ufsFreqMhz: Int)
+
 @Composable
 fun MemoryStorageScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
+    val repo = PerfCatApp.instance.repository
+    val initT = remember { repo.telemetry.value }
+    val live by remember {
+        repo.telemetry.map { MemLiveSlice(it.privilegeMode, it.ddrFreqMhz, it.ufsFreqMhz) }.distinctUntilChanged()
+    }.collectAsState(initial = MemLiveSlice(initT.privilegeMode, initT.ddrFreqMhz, initT.ufsFreqMhz))
     var reloadKey by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf(MemStorageSnapshot()) }
     var prompt by remember { mutableStateOf<SubChoice?>(null) }
@@ -1003,19 +1013,23 @@ private object AppIconLru {
     fun clear() { icons.evictAll() }
 }
 
+private data class ProcLiveSlice(val privilegeMode: PrivilegeMode, val topProcesses: List<ProcessStat>)
+
 @Composable
 fun ProcessManagerScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val repo = PerfCatApp.instance.repository
     val scope = rememberCoroutineScope()
-    val snap by repo.telemetry.collectAsState()
+    val initT = remember { repo.telemetry.value }
+    val snap by remember {
+        repo.telemetry.map { ProcLiveSlice(it.privilegeMode, it.topProcesses) }.distinctUntilChanged()
+    }.collectAsState(initial = ProcLiveSlice(initT.privilegeMode, initT.topProcesses))
 
     DisposableEffect(Unit) {
         val prev = repo.includeProcesses
         repo.includeProcesses = true
         onDispose {
             repo.includeProcesses = prev
-            AppIconLru.clear()
         }
     }
 
@@ -1204,7 +1218,10 @@ private data class UserAppRow(val label: String, val pkg: String, val enabled: B
 fun AppToolsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
+    val repo = PerfCatApp.instance.repository
+    val privMode by remember {
+        repo.telemetry.map { it.privilegeMode }.distinctUntilChanged()
+    }.collectAsState(initial = repo.telemetry.value.privilegeMode)
     var reloadKey by remember { mutableIntStateOf(0) }
     var apps by remember { mutableStateOf<List<UserAppRow>>(emptyList()) }
 
@@ -1220,7 +1237,7 @@ fun AppToolsScreen(onBack: () -> Unit) {
 
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
         SubScreenHeader(title = "Refresh & App Freezer", onBack = onBack)
-        if (live.privilegeMode == PrivilegeMode.BASIC) {
+        if (privMode == PrivilegeMode.BASIC) {
             Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1279,13 +1296,24 @@ fun AppToolsScreen(onBack: () -> Unit) {
     }
 }
 
+private object SettingsProbeCache {
+    @Volatile var lastText: String? = null
+    @Volatile var lastMode: String = ""
+}
+
+private data class SettingsLiveSlice(val privilegeMode: PrivilegeMode, val socName: String)
+
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     val context = LocalContext.current
     val prefs = PerfCatApp.instance.prefs
+    val repo = PerfCatApp.instance.repository
     val scope = rememberCoroutineScope()
     val daemon by PerfCatDaemonService.status.collectAsState()
-    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
+    val initT = remember { repo.telemetry.value }
+    val live by remember {
+        repo.telemetry.map { SettingsLiveSlice(it.privilegeMode, it.socName) }.distinctUntilChanged()
+    }.collectAsState(initial = SettingsLiveSlice(initT.privilegeMode, initT.socName))
     val shizuku by ShizukuBridge.state.collectAsState()
     val chipProfile by ChipDatabase.profile.collectAsState()
     var onlineChipDb by remember { mutableStateOf(prefs.onlineChipDbEnabled) }
@@ -1304,17 +1332,34 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     var prefMode by remember { mutableStateOf(prefs.preferredMode) }
     var showModeDialog by remember { mutableStateOf(false) }
     var daemonOn by remember(daemon.running) { mutableStateOf(prefs.daemonEnabled) }
-    var batOptIgnored by remember { mutableStateOf(BatteryOptHelper.isIgnoringBatteryOptimizations(context)) }
+    var batOptIgnored by remember { mutableStateOf(true) }
     var precision by remember { mutableStateOf(prefs.precisionMonitor) }
     var keepOn by remember { mutableStateOf(prefs.keepMonitorOn) }
     var frametimePill by remember { mutableStateOf(prefs.showFrametimeOnRecord) }
     var forceTimeStats by remember { mutableStateOf(prefs.forceFpsTimeStats) }
     var bootApply by remember { mutableStateOf(prefs.applyOnBoot) }
-    var probeText by remember { mutableStateOf("Running live hardware probe...") }
+    var uiRendererPref by remember { mutableStateOf(prefs.uiRendererBackend) }
+    var uiRendererAuto by remember { mutableStateOf(prefs.uiRendererAutoApply) }
+    var uiRendererStatus by remember { mutableStateOf(UiRendererController.cachedStatus ?: UiRendererStatus()) }
+    var uiRendererBusy by remember { mutableStateOf(false) }
+    var probeText by remember { mutableStateOf(SettingsProbeCache.lastText ?: "Running live hardware probe...") }
 
     LaunchedEffect(prefMode, shizuku.serviceBound) {
-        batOptIgnored = BatteryOptHelper.isIgnoringBatteryOptimizations(context)
-        probeText = withContext(Dispatchers.IO) { MtkHardware.runDiagnosticProbe().ifBlank { "No Root or Shizuku connection active." } }
+        batOptIgnored = withContext(Dispatchers.IO) {
+            BatteryOptHelper.isIgnoringBatteryOptimizations(context)
+        }
+        uiRendererStatus = withContext(Dispatchers.IO) {
+            UiRendererController.detectActivePipeline(context.packageName)
+        }
+        val cacheKey = "$prefMode:${shizuku.serviceBound}:${live.privilegeMode}"
+        if (SettingsProbeCache.lastText == null || SettingsProbeCache.lastMode != cacheKey) {
+            val res = withContext(Dispatchers.IO) {
+                MtkHardware.runDiagnosticProbe().ifBlank { "No Root or Shizuku connection active." }
+            }
+            SettingsProbeCache.lastText = res
+            SettingsProbeCache.lastMode = cacheKey
+            probeText = res
+        }
     }
 
     if (showModeDialog) {
@@ -1573,6 +1618,86 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                     }
                 }
             }
+            item(key = "ui_renderer_card") {
+                SmallTitle(text = "App UI Graphics Renderer")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    val hasPriv = live.privilegeMode != PrivilegeMode.BASIC
+                    val pipeColor = if (uiRendererStatus.isVulkanActive) Color(0xFFFF6D40) else Color(0xFF38BDF8)
+                    MiuixValueRow(
+                        title = "Active Pipeline",
+                        value = uiRendererStatus.activePipeline,
+                        summary = if (hasPriv) {
+                            "Scoped to PerfCat only (restores system debug.hwui.renderer after restart)"
+                        } else {
+                            "Default OpenGL ES — connect Shizuku, Wireless/USB ADB, or Root to switch to Vulkan"
+                        },
+                        valueColor = pipeColor
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        PillButton(
+                            text = if (uiRendererBusy && uiRendererPref == UiRendererController.BACKEND_GLES) "Switching..." else "OpenGL ES (Default)",
+                            active = uiRendererPref != UiRendererController.BACKEND_VULKAN,
+                            accentColor = Color(0xFF38BDF8),
+                            enabled = !uiRendererBusy,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            uiRendererPref = UiRendererController.BACKEND_GLES
+                            prefs.uiRendererBackend = UiRendererController.BACKEND_GLES
+                            if (!hasPriv) {
+                                Toast.makeText(context, "Saved default OpenGL ES (no privileged restart needed)", Toast.LENGTH_SHORT).show()
+                            } else {
+                                uiRendererBusy = true
+                                scope.launch(Dispatchers.IO) {
+                                    val (_, msg) = UiRendererController.applyForPerfCatAndRestart(
+                                        UiRendererController.BACKEND_GLES,
+                                        context.packageName
+                                    )
+                                    withContext(Dispatchers.Main) {
+                                        uiRendererBusy = false
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+                        PillButton(
+                            text = if (uiRendererBusy && uiRendererPref == UiRendererController.BACKEND_VULKAN) "Switching..." else "Vulkan (SkiaVK)",
+                            active = uiRendererPref == UiRendererController.BACKEND_VULKAN,
+                            accentColor = Color(0xFFFF6D40),
+                            enabled = !uiRendererBusy && hasPriv,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            uiRendererPref = UiRendererController.BACKEND_VULKAN
+                            prefs.uiRendererBackend = UiRendererController.BACKEND_VULKAN
+                            uiRendererBusy = true
+                            scope.launch(Dispatchers.IO) {
+                                val (_, msg) = UiRendererController.applyForPerfCatAndRestart(
+                                    UiRendererController.BACKEND_VULKAN,
+                                    context.packageName
+                                )
+                                withContext(Dispatchers.Main) {
+                                    uiRendererBusy = false
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                    MiuixSwitchRow(
+                        title = "Auto-apply Vulkan on cold launch",
+                        summary = "If Vulkan is selected and Android starts PerfCat in OpenGL ES, relaunch once into SkiaVK",
+                        checked = uiRendererAuto && hasPriv
+                    ) { on ->
+                        if (!hasPriv && on) {
+                            Toast.makeText(context, "Connect Shizuku, ADB, or Root first", Toast.LENGTH_SHORT).show()
+                        } else {
+                            uiRendererAuto = on
+                            prefs.uiRendererAutoApply = on
+                        }
+                    }
+                }
+            }
             item(key = "settings_card") {
                 SmallTitle(text = "Monitor & FPS Engine")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -1589,8 +1714,9 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         PillButton(text = "Re-run Hardware Probe", active = true, modifier = Modifier.fillMaxWidth()) {
                             scope.launch(Dispatchers.IO) {
-                                val res = MtkHardware.runDiagnosticProbe()
-                                withContext(Dispatchers.Main) { probeText = res.ifBlank { "Root access unavailable." } }
+                                val res = MtkHardware.runDiagnosticProbe().ifBlank { "Root access unavailable." }
+                                SettingsProbeCache.lastText = res
+                                withContext(Dispatchers.Main) { probeText = res }
                             }
                         }
                         Spacer(modifier = Modifier.height(10.dp))
@@ -1603,7 +1729,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.2.6", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.3.0", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Web CSV Analyzer",
                         value = "Open",

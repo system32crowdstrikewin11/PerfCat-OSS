@@ -263,6 +263,8 @@ fun TelemetryChart(
     val dimLabelColorInt = baseLabelColor.copy(alpha = 0.28f).toArgb()
     val activeIdx = highlightedIndex?.takeIf { it in series.indices }
     val activeSeries = activeIdx?.let { series[it] }
+    val textPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val reusablePath = remember { Path() }
 
     Canvas(modifier = modifier) {
         val density = this.density
@@ -279,10 +281,8 @@ fun TelemetryChart(
         val rMax = rightRange?.second?.coerceAtLeast(rMin + 1f) ?: 100f
 
         val dash = PathEffect.dashPathEffect(floatArrayOf(4f * density, 4f * density))
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = labelColorInt
-            textSize = 9.5f * density
-        }
+        textPaint.color = labelColorInt
+        textPaint.textSize = 9.5f * density
 
         val leftAxisColor = when {
             activeSeries == null -> labelColorInt
@@ -359,15 +359,15 @@ fun TelemetryChart(
                     drawRect(drawColor, Offset(x, top), Size(barW, padT + chartH - top))
                 }
             } else {
-                val path = Path()
+                reusablePath.reset()
                 val denom = (vals.size - 1).coerceAtLeast(1)
                 for (i in vals.indices) {
                     val norm = ((vals[i] - minV) / span).coerceIn(0f, 1f)
                     val x = padL + (i / denom.toFloat()) * chartW
                     val y = padT + chartH * (1f - norm)
-                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    if (i == 0) reusablePath.moveTo(x, y) else reusablePath.lineTo(x, y)
                 }
-                drawPath(path, drawColor, style = Stroke(strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                drawPath(reusablePath, drawColor, style = Stroke(strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
 
             // When a series is explicitly highlighted, show a subtle dashed average guide line
@@ -399,6 +399,8 @@ fun ThreadSparklineChart(
 ) {
     val gridColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.14f)
     val labelColorInt = MiuixTheme.colorScheme.onSurfaceVariantSummary.toArgb()
+    val axisPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val sparkPath = remember { Path() }
     Canvas(modifier = modifier) {
         val density = this.density
         val padL = 4f * density
@@ -416,15 +418,13 @@ fun ThreadSparklineChart(
         }
 
         drawIntoCanvas { canvas ->
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = labelColorInt
-                textSize = 8.5f * density
-            }
+            axisPaint.color = labelColorInt
+            axisPaint.textSize = 8.5f * density
             val durSec = (totalDurationMs / 1000f).coerceAtLeast(1f)
             for (i in 0..5) {
                 val frac = i / 5f
                 val x = padL + chartW * frac
-                p.textAlign = when (i) {
+                axisPaint.textAlign = when (i) {
                     0 -> Paint.Align.LEFT
                     5 -> Paint.Align.RIGHT
                     else -> Paint.Align.CENTER
@@ -435,20 +435,20 @@ fun ThreadSparklineChart(
                     sec >= 60 -> "${sec / 60}m${sec % 60}s"
                     else -> "${sec}s"
                 }
-                canvas.nativeCanvas.drawText(lbl, x, size.height - 2f * density, p)
+                canvas.nativeCanvas.drawText(lbl, x, size.height - 2f * density, axisPaint)
             }
         }
 
         if (values.isNotEmpty()) {
-            val path = Path()
+            sparkPath.reset()
             val denom = (values.size - 1).coerceAtLeast(1)
             for (i in values.indices) {
                 val norm = (values[i] / topMax).coerceIn(0f, 1f)
                 val x = padL + (i / denom.toFloat()) * chartW
                 val y = padT + chartH * (1f - norm)
-                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                if (i == 0) sparkPath.moveTo(x, y) else sparkPath.lineTo(x, y)
             }
-            drawPath(path, lineColor, style = Stroke(width = 1.65f * density, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(sparkPath, lineColor, style = Stroke(width = 1.65f * density, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }

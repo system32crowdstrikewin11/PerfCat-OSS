@@ -46,6 +46,8 @@ import com.perfcat.app.root.KernelSystemInfo
 import com.perfcat.app.root.PrivilegeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
@@ -68,8 +70,11 @@ fun KernelManagerScreen(
     val context = LocalContext.current
     val prefs = PerfCatApp.instance.prefs
     val scope = rememberCoroutineScope()
-    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
-    val isRoot = live.privilegeMode == PrivilegeMode.ROOT
+    val repo = PerfCatApp.instance.repository
+    val privMode by remember {
+        repo.telemetry.map { it.privilegeMode }.distinctUntilChanged()
+    }.collectAsState(initial = repo.telemetry.value.privilegeMode)
+    val isRoot = privMode == PrivilegeMode.ROOT
 
     var reloadKey by remember { mutableIntStateOf(0) }
     var snap by remember { mutableStateOf(KernelSnapshot()) }
@@ -106,7 +111,7 @@ fun KernelManagerScreen(
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = when (live.privilegeMode) { PrivilegeMode.BASIC -> "Root Required (Basic Mode)"; PrivilegeMode.ADB -> "Root Required (ADB Mode)"; else -> "Root Required (Shizuku Mode)" },
+                            text = when (privMode) { PrivilegeMode.BASIC -> "Root Required (Basic Mode)"; PrivilegeMode.ADB -> "Root Required (ADB Mode)"; else -> "Root Required (Shizuku Mode)" },
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color(0xFFEAB308)
@@ -360,8 +365,11 @@ private fun formatDurationCompact(ms: Long): String {
 @Composable
 fun KernelInspectorScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val live by PerfCatApp.instance.repository.telemetry.collectAsState()
-    val isRoot = live.privilegeMode == PrivilegeMode.ROOT
+    val repo = PerfCatApp.instance.repository
+    val privMode by remember {
+        repo.telemetry.map { it.privilegeMode }.distinctUntilChanged()
+    }.collectAsState(initial = repo.telemetry.value.privilegeMode)
+    val isRoot = privMode == PrivilegeMode.ROOT
 
     var info by remember { mutableStateOf<KernelSystemInfo?>(null) }
     var zoneQuery by remember { mutableStateOf("") }
