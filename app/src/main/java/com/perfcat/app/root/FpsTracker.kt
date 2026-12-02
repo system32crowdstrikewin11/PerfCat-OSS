@@ -362,8 +362,7 @@ object FpsTracker {
                 val probeOnlyOemVk = hasOemHwVkIcd &&
                     gpuLines.isNotEmpty() &&
                     !gpuCreatedVkDevice &&
-                    !gpuCreatedVkSwap &&
-                    !gpuHasVkLoadTime
+                    !gpuCreatedVkSwap
                 if (probeOnlyOemVk) return "GL"
                 if (!hwuiVulkan) return "VK"
                 if (gpuCreatedGles && !gpuCreatedVkSwap) return "GL"
