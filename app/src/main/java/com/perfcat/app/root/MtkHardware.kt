@@ -38,7 +38,8 @@ object MtkHardware {
     )
     private val DDR_DEVFREQ_CANDIDATES = listOf(
         "/sys/devices/platform/soc/1c00f000.dvfsrc/mtk-dvfsrc-devfreq/devfreq/mtk-dvfsrc-devfreq",
-        "/sys/class/devfreq/mtk-dvfsrc-devfreq"
+        "/sys/class/devfreq/mtk-dvfsrc-devfreq",
+        "/sys/devices/system/cpu/bus_dcvs/DDR"
     )
     private val UFS_DEVFREQ_CANDIDATES = listOf(
         "/sys/devices/platform/soc/112b0000.ufshci/devfreq/112b0000.ufshci",

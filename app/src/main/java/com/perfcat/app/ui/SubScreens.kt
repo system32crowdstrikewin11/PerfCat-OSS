@@ -75,6 +75,8 @@ import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.PrivilegeMode
 import com.perfcat.app.root.RootShell
 import com.perfcat.app.root.ShizukuBridge
+import com.perfcat.app.root.SwapControlController
+import com.perfcat.app.root.SwapControlSnapshot
 import com.perfcat.app.root.UiRendererController
 import com.perfcat.app.root.UiRendererStatus
 import com.perfcat.app.service.PerfCatDaemonService
@@ -96,7 +98,7 @@ import kotlin.math.abs
 private const val PERFCAT_WEB_ANALYZER_URL = "https://system32crowdstrikewin11.github.io/PerfCat-releases/"
 
 private data class MemStorageSnapshot(
-    val zram: MtkHardware.ZramInfo = MtkHardware.ZramInfo(0L, 60, "lz4", emptyList()),
+    val swap: SwapControlSnapshot = SwapControlSnapshot(),
     val ddr: SubsystemClockInfo = SubsystemClockInfo("LPDDR5X DVFS", "", false, 0, 0, 0, emptyList(), 1_000_000.0),
     val ufs: SubsystemClockInfo = SubsystemClockInfo("UFS 4.0 DVFS", "", false, 0, 0, 0, emptyList(), 1_000_000.0),
     val ufsSched: String = "—",
@@ -122,11 +124,11 @@ fun MemoryStorageScreen(onBack: () -> Unit) {
 
     LaunchedEffect(reloadKey) {
         state = withContext(Dispatchers.IO) {
-            val z = MtkHardware.readZramInfo()
+            val sw = SwapControlController.readSnapshot()
             val d = MtkHardware.readDdrClockInfo()
             val u = MtkHardware.readUfsClockInfo()
             val (s, a) = MtkHardware.readUfsScheduler()
-            MemStorageSnapshot(z, d, u, s, a)
+            MemStorageSnapshot(sw, d, u, s, a)
         }
     }
 
@@ -136,7 +138,11 @@ fun MemoryStorageScreen(onBack: () -> Unit) {
 
     val isRoot = live.privilegeMode == PrivilegeMode.ROOT
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
-        SubScreenHeader(title = "SWAP, DDR & UFS", onBack = onBack)
+        SubScreenHeader(
+            title = "SWAP Control & DVFS",
+            onBack = onBack,
+            trailing = { if (isRoot) PillButton(text = "Refresh") { reloadKey++ } }
+        )
         if (!isRoot) {
             Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                 Card(modifier = Modifier.fillMaxWidth()) {
@@ -149,49 +155,9 @@ fun MemoryStorageScreen(onBack: () -> Unit) {
             return@Column
         }
         LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 28.dp)) {
-            item(key = "zram") {
-                SmallTitle(text = "ZRAM & Swap")
-                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("ZRAM Disk Size", "${state.zram.diskSizeMb} MB") {
-                        val presets = listOf(2048L, 4096L, 6144L, 8192L, 12288L)
-                        val labels = presets.map { "${it / 1024} GB ($it MB)" }
-                        prompt = SubChoice("Resize ZRAM (resets swap)", labels, presets.indexOf(state.zram.diskSizeMb)) { i ->
-                            scope.launch(Dispatchers.IO) {
-                                val ok = MtkHardware.reconfigureZram(presets[i], state.zram.activeAlgo)
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(context, if (ok) "ZRAM resized" else "Resize failed", Toast.LENGTH_SHORT).show()
-                                    reloadKey++
-                                }
-                            }
-                        }
-                    }
-                    MiuixValueRow("Compression Algorithm", state.zram.activeAlgo) {
-                        if (state.zram.availableAlgos.isEmpty()) return@MiuixValueRow
-                        prompt = SubChoice("ZRAM Algorithm", state.zram.availableAlgos, state.zram.availableAlgos.indexOf(state.zram.activeAlgo)) { i ->
-                            scope.launch(Dispatchers.IO) {
-                                val ok = MtkHardware.reconfigureZram(state.zram.diskSizeMb.coerceAtLeast(2048L), state.zram.availableAlgos[i])
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(context, if (ok) "Algorithm updated" else "Failed", Toast.LENGTH_SHORT).show()
-                                    reloadKey++
-                                }
-                            }
-                        }
-                    }
-                    MiuixValueRow("vm.swappiness", "${state.zram.swappiness}") {
-                        val opts = listOf(10, 30, 60, 100, 130, 160)
-                        prompt = SubChoice("Set vm.swappiness", opts.map { "$it" }, opts.indexOf(state.zram.swappiness)) { i ->
-                            scope.launch(Dispatchers.IO) { MtkHardware.setSwappiness(opts[i]); withContext(Dispatchers.Main) { reloadKey++ } }
-                        }
-                    }
-                    Box(modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp, top = 4.dp)) {
-                        PillButton(text = "Drop Page Caches & Compact RAM", modifier = Modifier.fillMaxWidth()) {
-                            scope.launch(Dispatchers.IO) {
-                                MtkHardware.dropCachesAndCompact()
-                                withContext(Dispatchers.Main) { Toast.makeText(context, "Caches dropped & memory compacted", Toast.LENGTH_SHORT).show() }
-                            }
-                        }
-                    }
-                }
+            item(key = "zram_swap_full") {
+                Spacer(modifier = Modifier.height(6.dp))
+                SwapControlHeroAndStatsCards(swap = state.swap, onReload = { reloadKey++ })
             }
             item(key = "ddr") { DevfreqSection("ddr", state.ddr, live.ddrFreqMhz, { prompt = it }, { reloadKey++ }) }
             item(key = "ufs") { DevfreqSection("ufs", state.ufs, live.ufsFreqMhz, { prompt = it }, { reloadKey++ }) }
@@ -1187,28 +1153,12 @@ fun ProcessManagerScreen(onBack: () -> Unit) {
     val isRootForProc = snap.privilegeMode == PrivilegeMode.ROOT
     selectedProc?.let { p ->
         val label = AppIconLru.labels[p.cmdline] ?: p.name
-        val opts = when {
-            p.isApp && isRootForProc -> listOf("Force Stop App (am force-stop)", "Kill Process (SIGKILL -9)", "Open Android App Info")
-            p.isApp -> listOf("Force Stop App (am force-stop)", "Open Android App Info")
-            isRootForProc -> listOf("Kill Process (SIGKILL -9)")
-            else -> listOf("System process (requires Root to kill)")
-        }
-        MiuixChoiceDialog(title = "$label (PID ${p.pid})", options = opts, onDismiss = { selectedProc = null }) { idx ->
-            val picked = opts.getOrNull(idx) ?: return@MiuixChoiceDialog
-            when {
-                picked.startsWith("Force Stop") -> scope.launch(Dispatchers.IO) {
-                    RootShell.exec("am force-stop '${p.cmdline}' 2>/dev/null")
-                    withContext(Dispatchers.Main) { Toast.makeText(context, "Force stopped ${p.cmdline}", Toast.LENGTH_SHORT).show() }
-                }
-                picked.startsWith("Kill Process") -> scope.launch(Dispatchers.IO) {
-                    RootShell.exec("kill -9 ${p.pid} 2>/dev/null")
-                    withContext(Dispatchers.Main) { Toast.makeText(context, "Killed PID ${p.pid}", Toast.LENGTH_SHORT).show() }
-                }
-                picked.startsWith("Open Android") -> {
-                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${p.cmdline}")))
-                }
-            }
-        }
+        ProcessInspectorDialog(
+            proc = p,
+            appLabel = label,
+            isRoot = isRootForProc,
+            onDismiss = { selectedProc = null }
+        )
     }
 
     val rawProcs = snap.topProcesses
@@ -1902,7 +1852,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.4.2", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.5.0", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Check for Updates",
                         value = if (checkingUpdate) "Checking..." else "GitHub",

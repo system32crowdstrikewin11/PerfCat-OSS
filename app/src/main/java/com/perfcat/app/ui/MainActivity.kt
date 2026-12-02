@@ -97,6 +97,8 @@ sealed class SubScreen {
     data object ThermalEditor : SubScreen()
     data object KernelPanicLogs : SubScreen()
     data class SystemToolbox(val initial: ToolboxSection = ToolboxSection.HOME) : SubScreen()
+    data object MtkExclusive : SubScreen()
+    data object ActivityLauncher : SubScreen()
 }
 
 class MainActivity : ComponentActivity() {
@@ -468,7 +470,7 @@ private fun PerfCatRootShell(
                             onOpenSub = onOpenSub
                         )
                         1 -> OverviewScreen(isVisible = vis)
-                        2 -> TunerScreen(isVisible = vis)
+                        2 -> TunerScreen(isVisible = vis, onOpenMtkExclusive = { onOpenSub(SubScreen.MtkExclusive) })
                         else -> PowerScreen(isVisible = vis, onOpenSub = onOpenSub)
                     }
                 }
@@ -527,6 +529,8 @@ private fun PerfCatRootShell(
                             SubScreen.ThermalEditor -> ThermalEditorScreen(onBack = onPopSub)
                             SubScreen.KernelPanicLogs -> KernelPanicScreen(onBack = onPopSub)
                             is SubScreen.SystemToolbox -> SystemToolboxScreen(initialSection = activeSub.initial, onBack = onPopSub)
+                            SubScreen.MtkExclusive -> MtkExclusiveScreen(onBack = onPopSub)
+                            SubScreen.ActivityLauncher -> ActivityLauncherScreen(onBack = onPopSub)
                         }
                     }
                 }

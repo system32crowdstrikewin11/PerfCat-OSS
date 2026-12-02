@@ -20,13 +20,22 @@ data class ThermalTripPoint(
     val writable: Boolean
 )
 
+data class LoadedThermalConfig(
+    val entry: ThermalConfigEntry,
+    val decodedText: String = "",
+    val isEncrypted: Boolean = false,
+    val unsupportedReason: String? = null
+) {
+    val isSupported: Boolean get() = unsupportedReason == null
+}
+
 /**
  * MI Thermal Editor Backend (Xiaomi / Redmi / POCO Exclusive):
- * - Auto-discovers Xiaomi/HyperOS/MIUI thermal configs across `/vendor/etc`, `/odm/etc`, `/system/etc`, `/product/etc`.
- * - Creates automatic backups in `/data/local/tmp/perfcat_thermal_backups/` before modifying anything.
- * - Supports BOTH instant Live Bind-Mount overrides (`su -mm` + `mount --bind`) AND persistent
- *   Magisk / KernelSU module export (`/data/adb/modules/perfcat_mi_thermal/`).
- * - Exposes Xiaomi `thermal_message/sconfig` profiles and live kernel thermal zone trip points.
+ * - Auto-discovers Xiaomi/HyperOS/MIUI thermal configs across `/odm/etc`, `/vendor/etc`, `/system/etc`, `/product/etc`.
+ * - Reads raw bytes via root `base64` and decrypts AES-128-CBC (PKCS#7, key & IV = `thermalopenssl.h`) via `ThermalCrypto`.
+ * - Refuses to overwrite unsupported/incompatible encrypted blobs (like `chg-only`).
+ * - Validates `SS-*` parallel `trig`/`clr`/`target` arrays before saving.
+ * - Re-encrypts modified text back to ciphertext bytes before `chcon` + `mount --bind` (`su -mm`) or Magisk/KSU module export.
  */
 object ThermalEditorController {
     private const val BACKUP_DIR = "/data/local/tmp/perfcat_thermal_backups"
@@ -41,7 +50,7 @@ object ThermalEditorController {
         if (!DeviceCaps.canUseMiThermal()) return emptyList()
         val cmd = """
             MNT_INFO=$(cat /proc/1/mountinfo 2>/dev/null)
-            for D in /vendor/etc /odm/etc /system/etc /product/etc /system_ext/etc; do
+            for D in /odm/etc /vendor/etc /system/etc /product/etc /system_ext/etc; do
               [ -d "${'$'}D" ] || continue
               for F in "${'$'}D"/thermal*.conf "${'$'}D"/*thermal*.conf "${'$'}D"/*thermal*.json "${'$'}D"/*thermal*.xml "${'$'}D"/*thermal*.map "${'$'}D"/mi_thermal*; do
                 [ -f "${'$'}F" ] || continue
@@ -79,14 +88,30 @@ object ThermalEditorController {
         }.sortedBy { it.name.lowercase() }
     }
 
-    fun readConfigText(path: String): String {
-        if (!DeviceCaps.canUseMiThermal() || path.isBlank()) return ""
-        val esc = path.replace("'", "'\\''")
-        return RootShell.exec("head -c 131072 '$esc' 2>/dev/null")
+    /** Reads raw bytes cleanly via root base64 (up to 256 KB) and decodes plain text or AES-128-CBC ciphertext. */
+    fun readConfigDecoded(entry: ThermalConfigEntry): LoadedThermalConfig {
+        if (!DeviceCaps.canUseMiThermal() || entry.path.isBlank()) {
+            return LoadedThermalConfig(entry, unsupportedReason = "Xiaomi device + Root required")
+        }
+        val esc = entry.path.replace("'", "'\\''")
+        val b64 = RootShell.exec("head -c 262144 '$esc' 2>/dev/null | base64 2>/dev/null | tr -d '\\n\\r '").trim()
+        if (b64.isEmpty()) {
+            return LoadedThermalConfig(entry, unsupportedReason = "File is empty or unreadable")
+        }
+        val rawBytes = try {
+            android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+        } catch (e: Throwable) {
+            return LoadedThermalConfig(entry, unsupportedReason = "Failed reading raw bytes (${e.message})")
+        }
+        return when (val dec = ThermalCrypto.decodeConfigBytes(rawBytes)) {
+            is ThermalDecodeResult.PlainText -> LoadedThermalConfig(entry, decodedText = dec.text, isEncrypted = false)
+            is ThermalDecodeResult.Decrypted -> LoadedThermalConfig(entry, decodedText = dec.text, isEncrypted = true)
+            is ThermalDecodeResult.Unsupported -> LoadedThermalConfig(entry, unsupportedReason = dec.reason)
+        }
     }
 
-    private fun writeTextToRootFile(destPath: String, content: String): Boolean {
-        val b64 = android.util.Base64.encodeToString(content.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+    private fun writeBytesToRootFile(destPath: String, data: ByteArray): Boolean {
+        val b64 = android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP)
         val escDest = destPath.replace("'", "'\\''")
         val parent = destPath.substringBeforeLast('/', "/data/local/tmp").replace("'", "'\\''")
         val (rc, _) = RootShell.execWithExitCode(
@@ -103,11 +128,25 @@ object ThermalEditorController {
         )
     }
 
-    fun applyLiveBindMount(origPath: String, newContent: String): Pair<Boolean, String> {
+    private fun encodePayloadOrError(newText: String, wasEncrypted: Boolean): Pair<ByteArray?, String?> {
+        val valErr = ThermalCrypto.validateConfig(newText)
+        if (valErr != null) return null to "Validation error: $valErr"
+        return try {
+            val bytes = if (wasEncrypted) ThermalCrypto.encrypt(newText) else newText.toByteArray(Charsets.UTF_8)
+            bytes to null
+        } catch (e: Throwable) {
+            null to "AES encryption failed: ${e.message}"
+        }
+    }
+
+    fun applyLiveBindMount(origPath: String, newContent: String, wasEncrypted: Boolean): Pair<Boolean, String> {
         if (!DeviceCaps.canUseMiThermal()) return false to "Xiaomi device + Root required"
+        val (payload, err) = encodePayloadOrError(newContent, wasEncrypted)
+        if (payload == null) return false to (err ?: "Invalid config")
+
         ensureBackup(origPath)
         val ovPath = "$OVERRIDE_DIR/${safeName(origPath)}"
-        if (!writeTextToRootFile(ovPath, newContent)) {
+        if (!writeBytesToRootFile(ovPath, payload)) {
             return false to "Failed writing override file"
         }
         val escOrig = origPath.replace("'", "'\\''")
@@ -119,14 +158,18 @@ object ThermalEditorController {
         """.trimIndent()
         val (rc, out) = RootShell.execMasterMount(script)
         return if (rc == 0 && out.contains("MOUNT_OK")) {
-            true to "Live bind-mount applied! Tap 'Restart' to reload mi_thermald."
+            val encTag = if (wasEncrypted) " (AES re-encrypted)" else ""
+            true to "Live bind-mount applied$encTag! Tap 'Restart' to reload mi_thermald."
         } else {
             false to "Bind-mount failed — use 'Magisk/KSU Mod' for persistent edit."
         }
     }
 
-    fun exportToRootModule(origPath: String, newContent: String): Pair<Boolean, String> {
+    fun exportToRootModule(origPath: String, newContent: String, wasEncrypted: Boolean): Pair<Boolean, String> {
         if (!DeviceCaps.canUseMiThermal()) return false to "Xiaomi device + Root required"
+        val (payload, err) = encodePayloadOrError(newContent, wasEncrypted)
+        if (payload == null) return false to (err ?: "Invalid config")
+
         ensureBackup(origPath)
         val relSub = if (origPath.startsWith("/system/")) origPath.removePrefix("/") else "system/${origPath.trimStart('/')}"
         val modFile = "$MODULE_DIR/$relSub"
@@ -139,13 +182,14 @@ object ThermalEditorController {
             description=Systemless Xiaomi MI Thermal config edits exported by PerfCat.
         """.trimIndent() + "\n"
 
-        if (!writeTextToRootFile("$MODULE_DIR/module.prop", propText)) {
+        if (!writeBytesToRootFile("$MODULE_DIR/module.prop", propText.toByteArray(Charsets.UTF_8))) {
             return false to "Could not create $MODULE_DIR (is Magisk/KernelSU installed?)"
         }
-        if (!writeTextToRootFile(modFile, newContent)) {
+        if (!writeBytesToRootFile(modFile, payload)) {
             return false to "Failed writing module file $modFile"
         }
-        return true to "Exported to Magisk/KernelSU module ($MODULE_DIR). Reboot to persist!"
+        val encTag = if (wasEncrypted) " (AES re-encrypted)" else ""
+        return true to "Exported to Magisk/KernelSU module$encTag. Reboot to persist!"
     }
 
     fun restoreBackup(origPath: String): Pair<Boolean, String> {

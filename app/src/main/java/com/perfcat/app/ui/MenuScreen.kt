@@ -109,10 +109,10 @@ fun MenuScreen(
                     enabled = hasPriv
                 ) { onOpenSub(SubScreen.SystemToolbox(ToolboxSection.HOME)) },
                 right = MenuTile(
-                    PcIcon.OVERLAY, Color(0xFF0EA5E9), "Display & DPI",
-                    if (hasPriv) "HD / FHD / 2K / 4K & DPI" else "Needs Shizuku or Root",
-                    enabled = hasPriv
-                ) { onOpenSub(SubScreen.SystemToolbox(ToolboxSection.DISPLAY)) }
+                    PcIcon.MENU, Color(0xFF0EA5E9), "Activities",
+                    "Activities & Services launcher",
+                    enabled = true
+                ) { onOpenSub(SubScreen.ActivityLauncher) }
             )
         }
         item {
@@ -158,12 +158,28 @@ fun MenuScreen(
                     Color(0xFFEF4444),
                     "MI Thermal",
                     when {
-                        miThermalUnlocked -> "Xiaomi configs, bind & KSU"
+                        miThermalUnlocked -> "AES decode, bind & KSU mod"
                         !DeviceCaps.isXiaomi -> "Xiaomi / HyperOS exclusive"
                         else -> "Requires Root (su)"
                     },
                     enabled = miThermalUnlocked
                 ) { onOpenSub(SubScreen.ThermalEditor) }
+            )
+            MenuTileRow(
+                left = MenuTile(
+                    PcIcon.POWER,
+                    Color(0xFFFF4D57),
+                    "MTK Exclusive",
+                    if (isRoot) "FPSGO, FBT & Outstanding Perf" else "Requires Root (su)",
+                    enabled = isRoot
+                ) { onOpenSub(SubScreen.MtkExclusive) },
+                right = MenuTile(
+                    PcIcon.OVERLAY,
+                    Color(0xFF38BDF8),
+                    "Display & DPI",
+                    if (hasPriv) "HD / FHD / 2K / 4K & 30s guard" else "Needs Shizuku or Root",
+                    enabled = hasPriv
+                ) { onOpenSub(SubScreen.SystemToolbox(ToolboxSection.DISPLAY)) }
             )
         }
         item {

@@ -374,21 +374,46 @@ private fun DpiResolutionDialog(onDismiss: () -> Unit) {
         Dialog(onDismissRequest = {}) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Keep new DPI / Resolution?", fontSize = 16.5.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface)
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "Auto-reverting to physical defaults in ${confirmCountdown}s if not confirmed.",
-                            fontSize = 12.5.sp,
-                            color = Color(0xFFEAB308)
+                            text = "Please check the functionality of your device",
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MiuixTheme.colorScheme.onSurface
                         )
+                        Text(
+                            text = "Now, please check [Display contents] and [touch screen] and [screen fingerprint unlock] and [Passcode unlock] whether everything is working properly",
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                        Text(
+                            text = "If you don't click [SAVE] before the countdown ends, PerfCat will automatically restore the native resolution and DPI!",
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                            Text(
+                                text = "$confirmCountdown",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DIALOG_BLUE
+                            )
+                        }
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    DialogPillButton("REVERT", primary = false, modifier = Modifier.weight(1f)) {
+                    DialogPillButton("CANCEL", primary = false, modifier = Modifier.weight(1f)) {
                         confirmCountdown = 0
-                        scope.launch(Dispatchers.IO) { SystemToolboxController.resetDisplayOverride() }
+                        scope.launch(Dispatchers.IO) {
+                            SystemToolboxController.resetDisplayOverride()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, "Restored native resolution & DPI", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     }
-                    DialogPillButton("KEEP", primary = true, modifier = Modifier.weight(1f)) {
+                    DialogPillButton("SAVE", primary = true, modifier = Modifier.weight(1f)) {
                         confirmCountdown = 0
                         Toast.makeText(context, "Saved display override", Toast.LENGTH_SHORT).show()
                         onDismiss()
@@ -500,7 +525,7 @@ private fun DpiResolutionDialog(onDismiss: () -> Unit) {
                         )
                         withContext(Dispatchers.Main) {
                             if (ok) {
-                                confirmCountdown = 15
+                                confirmCountdown = 30
                             } else {
                                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             }

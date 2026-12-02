@@ -62,7 +62,7 @@ private data class ChoicePrompt(
 )
 
 @Composable
-fun TunerScreen(isVisible: Boolean = true) {
+fun TunerScreen(isVisible: Boolean = true, onOpenMtkExclusive: () -> Unit = {}) {
     val context = LocalContext.current
     val prefs = PerfCatApp.instance.prefs
     val scope = rememberCoroutineScope()
@@ -502,6 +502,22 @@ fun TunerScreen(isVisible: Boolean = true) {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // 5b. MTK / DIMENSITY EXCLUSIVE (FPSGO, FBT Ceiling, Outstanding performance)
+        if (DeviceCaps.isDuchamp || live.socName.startsWith("MT", ignoreCase = true) || live.gpuVendor.contains("mtk", ignoreCase = true)) {
+            item(key = "mtk_exclusive_entry") {
+                SmallTitle(text = "MTK / Dimensity Exclusive")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    MiuixValueRow(
+                        title = "MTK Thermal, FPSGO & FBT Ceiling",
+                        value = "Open",
+                        summary = "Outstanding performance (TTJ), FPSGO & FBT ceiling toggles",
+                        valueColor = Color(0xFFFF4D57),
+                        onClick = onOpenMtkExclusive
+                    )
                 }
             }
         }

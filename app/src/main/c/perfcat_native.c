@@ -507,14 +507,17 @@ static void probe_hardware(void) {
     probe_cpu_count();
     probe_gpu();
 
-    /* DDR devfreq (MTK dvfsrc, Qualcomm llcc/ddr, Exynos mif) */
+    /* DDR devfreq (MTK dvfsrc, Qualcomm bus_dcvs/DDR & llcc/ddr, Exynos mif) */
     static const char *ddr_cands[] = {
         "/sys/devices/platform/soc/1c00f000.dvfsrc/mtk-dvfsrc-devfreq/devfreq/mtk-dvfsrc-devfreq",
         "/sys/class/devfreq/mtk-dvfsrc-devfreq",
+        "/sys/devices/system/cpu/bus_dcvs/DDR",
         NULL
     };
     for (int i = 0; ddr_cands[i]; i++) {
-        if (dir_exists(ddr_cands[i])) {
+        char cf_cand[384];
+        snprintf(cf_cand, sizeof(cf_cand), "%.320s/cur_freq", ddr_cands[i]);
+        if (file_readable(cf_cand) || dir_exists(ddr_cands[i])) {
             snprintf(g_ddr_dir, sizeof(g_ddr_dir), "%s", ddr_cands[i]);
             break;
         }
