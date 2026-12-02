@@ -21,29 +21,29 @@ data class ThermalTripPoint(
 )
 
 /**
- * Advanced Root Thermal Config Editor Backend:
- * - Auto-discovers thermal configs across `/vendor/etc`, `/system/etc`, `/odm/etc`, `/product/etc`, `/system_ext/etc`.
+ * MI Thermal Editor Backend (Xiaomi / Redmi / POCO Exclusive):
+ * - Auto-discovers Xiaomi/HyperOS/MIUI thermal configs across `/vendor/etc`, `/odm/etc`, `/system/etc`, `/product/etc`.
  * - Creates automatic backups in `/data/local/tmp/perfcat_thermal_backups/` before modifying anything.
  * - Supports BOTH instant Live Bind-Mount overrides (`su -mm` + `mount --bind`) AND persistent
- *   Magisk / KernelSU module export (`/data/adb/modules/perfcat_thermal_mod/`).
- * - Exposes live kernel thermal zone trip points and Xiaomi `thermal_message/sconfig` profiles.
+ *   Magisk / KernelSU module export (`/data/adb/modules/perfcat_mi_thermal/`).
+ * - Exposes Xiaomi `thermal_message/sconfig` profiles and live kernel thermal zone trip points.
  */
 object ThermalEditorController {
     private const val BACKUP_DIR = "/data/local/tmp/perfcat_thermal_backups"
     private const val OVERRIDE_DIR = "/data/local/tmp/perfcat_thermal_overrides"
-    private const val MODULE_DIR = "/data/adb/modules/perfcat_thermal_mod"
+    private const val MODULE_DIR = "/data/adb/modules/perfcat_mi_thermal"
     private const val SCONFIG_NODE = "/sys/class/thermal/thermal_message/sconfig"
 
     private fun safeName(path: String): String =
         path.trimStart('/').replace('/', '_')
 
     fun discoverThermalConfigs(): List<ThermalConfigEntry> {
-        if (!DeviceCaps.canUseRootTuning()) return emptyList()
+        if (!DeviceCaps.canUseMiThermal()) return emptyList()
         val cmd = """
             MNT_INFO=$(cat /proc/1/mountinfo 2>/dev/null)
-            for D in /vendor/etc /system/etc /odm/etc /product/etc /system_ext/etc; do
+            for D in /vendor/etc /odm/etc /system/etc /product/etc /system_ext/etc; do
               [ -d "${'$'}D" ] || continue
-              for F in "${'$'}D"/*thermal*.conf "${'$'}D"/*thermal*.json "${'$'}D"/*thermal*.xml "${'$'}D"/*thermal*.map "${'$'}D"/*thermal*.cfg "${'$'}D"/mi_thermal* "${'$'}D"/thermal*; do
+              for F in "${'$'}D"/thermal*.conf "${'$'}D"/*thermal*.conf "${'$'}D"/*thermal*.json "${'$'}D"/*thermal*.xml "${'$'}D"/*thermal*.map "${'$'}D"/mi_thermal*; do
                 [ -f "${'$'}F" ] || continue
                 SZ=$(wc -c < "${'$'}F" 2>/dev/null || echo 0)
                 case "${'$'}F" in
@@ -80,9 +80,8 @@ object ThermalEditorController {
     }
 
     fun readConfigText(path: String): String {
-        if (!DeviceCaps.canUseRootTuning() || path.isBlank()) return ""
+        if (!DeviceCaps.canUseMiThermal() || path.isBlank()) return ""
         val esc = path.replace("'", "'\\''")
-        // Cap to 128 KB so Compose TextField stays responsive
         return RootShell.exec("head -c 131072 '$esc' 2>/dev/null")
     }
 
@@ -104,9 +103,8 @@ object ThermalEditorController {
         )
     }
 
-    /** Instant non-destructive test: copies edited file to override dir and bind-mounts over read-only target. */
     fun applyLiveBindMount(origPath: String, newContent: String): Pair<Boolean, String> {
-        if (!DeviceCaps.canUseRootTuning()) return false to "Root required"
+        if (!DeviceCaps.canUseMiThermal()) return false to "Xiaomi device + Root required"
         ensureBackup(origPath)
         val ovPath = "$OVERRIDE_DIR/${safeName(origPath)}"
         if (!writeTextToRootFile(ovPath, newContent)) {
@@ -121,25 +119,24 @@ object ThermalEditorController {
         """.trimIndent()
         val (rc, out) = RootShell.execMasterMount(script)
         return if (rc == 0 && out.contains("MOUNT_OK")) {
-            true to "Live bind-mount applied! Tap 'Restart Thermal' to reload daemons."
+            true to "Live bind-mount applied! Tap 'Restart' to reload mi_thermald."
         } else {
-            false to "Bind-mount failed — use 'Export Magisk/KSU Module' for persistent edit."
+            false to "Bind-mount failed — use 'Magisk/KSU Mod' for persistent edit."
         }
     }
 
-    /** Exports edited thermal config as a clean Magisk / KernelSU systemless overlay module. */
     fun exportToRootModule(origPath: String, newContent: String): Pair<Boolean, String> {
-        if (!DeviceCaps.canUseRootTuning()) return false to "Root required"
+        if (!DeviceCaps.canUseMiThermal()) return false to "Xiaomi device + Root required"
         ensureBackup(origPath)
         val relSub = if (origPath.startsWith("/system/")) origPath.removePrefix("/") else "system/${origPath.trimStart('/')}"
         val modFile = "$MODULE_DIR/$relSub"
         val propText = """
-            id=perfcat_thermal_mod
-            name=PerfCat Thermal Config Overrides
+            id=perfcat_mi_thermal
+            name=PerfCat MI Thermal Overrides
             version=v1.0
             versionCode=1
             author=PerfCat
-            description=Systemless thermal config edits exported by PerfCat Thermal Config Editor.
+            description=Systemless Xiaomi MI Thermal config edits exported by PerfCat.
         """.trimIndent() + "\n"
 
         if (!writeTextToRootFile("$MODULE_DIR/module.prop", propText)) {
@@ -152,7 +149,7 @@ object ThermalEditorController {
     }
 
     fun restoreBackup(origPath: String): Pair<Boolean, String> {
-        if (!DeviceCaps.canUseRootTuning()) return false to "Root required"
+        if (!DeviceCaps.canUseMiThermal()) return false to "Xiaomi device + Root required"
         val escOrig = origPath.replace("'", "'\\''")
         val relSub = if (origPath.startsWith("/system/")) origPath.removePrefix("/") else "system/${origPath.trimStart('/')}"
         val escMod = "$MODULE_DIR/$relSub".replace("'", "'\\''")
@@ -162,13 +159,13 @@ object ThermalEditorController {
     }
 
     fun removeRootModule(): Pair<Boolean, String> {
-        if (!DeviceCaps.canUseRootTuning()) return false to "Root required"
-        RootShell.exec("rm -rf '$MODULE_DIR' 2>/dev/null")
-        return true to "Removed PerfCat thermal Magisk/KernelSU module"
+        if (!DeviceCaps.canUseMiThermal()) return false to "Xiaomi device + Root required"
+        RootShell.exec("rm -rf '$MODULE_DIR' /data/adb/modules/perfcat_thermal_mod 2>/dev/null")
+        return true to "Removed PerfCat MI Thermal Magisk/KernelSU module"
     }
 
     fun restartThermalDaemons(): Pair<Boolean, String> {
-        if (!DeviceCaps.canUseRootTuning()) return false to "Root required"
+        if (!DeviceCaps.canUseMiThermal()) return false to "Xiaomi device + Root required"
         val out = RootShell.exec(
             """
             FOUND=""
@@ -185,22 +182,22 @@ object ThermalEditorController {
         return if (restarted.isNotBlank()) {
             true to "Restarted: $restarted"
         } else {
-            true to "No standard thermal daemon service name matched (reboot to apply module edits)"
+            true to "No active mi_thermald/thermal-engine service matched (reboot to apply module edits)"
         }
     }
 
     fun readXiaomiSconfig(): Int? {
-        if (!DeviceCaps.canUseRootTuning()) return null
+        if (!DeviceCaps.canUseMiThermal()) return null
         return RootShell.readFile(SCONFIG_NODE).trim().toIntOrNull()
     }
 
     fun writeXiaomiSconfig(profileId: Int): Boolean {
-        if (!DeviceCaps.canUseRootTuning()) return false
+        if (!DeviceCaps.canUseMiThermal()) return false
         return RootShell.writeFile(SCONFIG_NODE, profileId.toString())
     }
 
     fun readKernelTripPoints(): List<ThermalTripPoint> {
-        if (!DeviceCaps.canUseRootTuning()) return emptyList()
+        if (!DeviceCaps.canUseMiThermal()) return emptyList()
         val raw = RootShell.exec(
             """
             for Z in /sys/class/thermal/thermal_zone*; do
@@ -209,7 +206,7 @@ object ThermalEditorController {
               ZT=$(cat "${'$'}Z/type" 2>/dev/null | head -n 1)
               for TP in "${'$'}Z"/trip_point_*_temp; do
                 [ -r "${'$'}TP" ] || continue
-                IDX=$(basename "${'$'}TP" | sed -E 's/trip_point_([0-9]+)_temp//')
+                IDX=$(basename "${'$'}TP" | sed -E 's/trip_point_([0-9]+)_temp/\1/')
                 TV=$(cat "${'$'}TP" 2>/dev/null | head -n 1)
                 TY=$(cat "${'$'}Z/trip_point_${'$'}{IDX}_type" 2>/dev/null | head -n 1)
                 WR=0; [ -w "${'$'}TP" ] && WR=1

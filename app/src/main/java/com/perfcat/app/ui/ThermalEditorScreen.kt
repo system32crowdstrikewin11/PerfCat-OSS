@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.perfcat.app.PerfCatApp
+import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.PrivilegeMode
 import com.perfcat.app.root.ThermalConfigEntry
 import com.perfcat.app.root.ThermalEditorController
@@ -72,6 +73,7 @@ fun ThermalEditorScreen(onBack: () -> Unit) {
         repo.telemetry.map { it.privilegeMode }.distinctUntilChanged()
     }.collectAsState(initial = repo.telemetry.value.privilegeMode)
     val isRoot = privMode == PrivilegeMode.ROOT
+    val miAllowed = isRoot && DeviceCaps.isXiaomi
 
     var activeTab by remember { mutableIntStateOf(0) } // 0 = Config Files, 1 = Kernel Trips
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -87,8 +89,8 @@ fun ThermalEditorScreen(onBack: () -> Unit) {
     var showCustomPathDialog by remember { mutableStateOf(false) }
     var editingTrip by remember { mutableStateOf<ThermalTripPoint?>(null) }
 
-    LaunchedEffect(reloadKey, isRoot) {
-        if (!isRoot) { loading = false; return@LaunchedEffect }
+    LaunchedEffect(reloadKey, miAllowed) {
+        if (!miAllowed) { loading = false; return@LaunchedEffect }
         loading = true
         val (cfgs, tps, sc) = withContext(Dispatchers.IO) {
             Triple(
@@ -151,12 +153,12 @@ fun ThermalEditorScreen(onBack: () -> Unit) {
     val curEdit = editingFile
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
         SubScreenHeader(
-            title = if (curEdit != null) curEdit.name else "Thermal Config Editor",
+            title = if (curEdit != null) curEdit.name else "MI Thermal Editor",
             onBack = {
                 if (curEdit != null) editingFile = null else onBack()
             },
             trailing = {
-                if (curEdit == null && isRoot) {
+                if (curEdit == null && miAllowed) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PillButton(text = "Path") { showCustomPathDialog = true }
                         PillButton(text = "Reload") { reloadKey++ }
@@ -179,13 +181,22 @@ fun ThermalEditorScreen(onBack: () -> Unit) {
             }
         )
 
-        if (!isRoot) {
+        if (!miAllowed) {
             Box(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(text = "Root Required", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFEAB308))
                         Text(
-                            text = "Reading, live bind-mounting, and exporting Magisk/KernelSU thermal config overrides requires Root (su) access.",
+                            text = if (!DeviceCaps.isXiaomi) "MI Thermal Editor — Xiaomi Exclusive" else "Root Required (MI Thermal Editor)",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFEAB308)
+                        )
+                        Text(
+                            text = if (!DeviceCaps.isXiaomi) {
+                                "MI Thermal Editor is designed exclusively for Xiaomi, Redmi, and POCO devices (mi_thermald / thermal-*.conf / sconfig). Your device (${DeviceCaps.deviceCodename}) is not a Xiaomi model."
+                            } else {
+                                "Reading, live bind-mounting, and exporting Magisk/KernelSU MI Thermal overrides requires Root (su) access."
+                            },
                             fontSize = 13.sp,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                         )
@@ -362,7 +373,7 @@ fun ThermalEditorScreen(onBack: () -> Unit) {
                 item(key = "th_info") {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(text = "Systemless & Live Thermal Editor", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
+                            Text(text = "MI Thermal Editor (Xiaomi / HyperOS / MIUI)", fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = MiuixTheme.colorScheme.onSurface)
                             Text(
                                 text = "Edits are automatically backed up. Use 'Apply Live (Bind)' for instant testing without rebooting, or 'Magisk/KSU Mod' to persist cleanly on read-only /vendor partitions.",
                                 fontSize = 12.sp,

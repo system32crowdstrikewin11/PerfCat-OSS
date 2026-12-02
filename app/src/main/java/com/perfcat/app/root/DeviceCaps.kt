@@ -25,6 +25,18 @@ object DeviceCaps {
             model.startsWith("2311DRK48")
     }
 
+    /** True on Xiaomi / Redmi / POCO hardware (including AOSP custom ROMs on Xiaomi devices). */
+    val isXiaomi: Boolean by lazy {
+        val mfr = Build.MANUFACTURER.lowercase()
+        val brand = Build.BRAND.lowercase()
+        isDuchamp ||
+            mfr.contains("xiaomi") || mfr.contains("redmi") || mfr.contains("poco") ||
+            brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") ||
+            java.io.File("/sys/class/thermal/thermal_message/sconfig").exists()
+    }
+
+    fun canUseMiThermal(): Boolean = isRootMode() && isXiaomi
+
     val deviceCodename: String
         get() = Build.DEVICE.ifBlank { Build.MODEL }
 

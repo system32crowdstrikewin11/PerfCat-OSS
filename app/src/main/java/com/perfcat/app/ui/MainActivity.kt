@@ -95,6 +95,7 @@ sealed class SubScreen {
     data object ChargingStats : SubScreen()
     data object PowerStats : SubScreen()
     data object ThermalEditor : SubScreen()
+    data object KernelPanicLogs : SubScreen()
 }
 
 class MainActivity : ComponentActivity() {
@@ -504,7 +505,7 @@ private fun PerfCatRootShell(
                                 onBack = onPopSub,
                                 onOpenInspector = { onOpenSub(SubScreen.KernelInspector) }
                             )
-                            SubScreen.KernelInspector -> KernelInspectorScreen(onBack = onPopSub)
+                            SubScreen.KernelInspector -> KernelInspectorScreen(onBack = onPopSub, onOpenPanicLogs = { onOpenSub(SubScreen.KernelPanicLogs) })
                             SubScreen.Terminal -> TerminalScreen(onBack = onPopSub, onOpenAdbSetup = { onOpenSub(SubScreen.AdbSetup) })
                             SubScreen.AdbSetup -> AdbSetupScreen(onBack = onPopSub)
                             SubScreen.Settings -> SettingsScreen(onBack = onPopSub, onOpenAdbSetup = { onOpenSub(SubScreen.AdbSetup) })
@@ -519,6 +520,7 @@ private fun PerfCatRootShell(
                                 onOpenChargeControl = { subStack.clear(); onSwitchTab(3) }
                             )
                             SubScreen.ThermalEditor -> ThermalEditorScreen(onBack = onPopSub)
+                            SubScreen.KernelPanicLogs -> KernelPanicScreen(onBack = onPopSub)
                         }
                     }
                 }

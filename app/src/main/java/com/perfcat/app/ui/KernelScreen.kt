@@ -363,7 +363,7 @@ private fun formatDurationCompact(ms: Long): String {
 }
 
 @Composable
-fun KernelInspectorScreen(onBack: () -> Unit) {
+fun KernelInspectorScreen(onBack: () -> Unit, onOpenPanicLogs: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val repo = PerfCatApp.instance.repository
     val privMode by remember {
@@ -405,7 +405,12 @@ fun KernelInspectorScreen(onBack: () -> Unit) {
             title = "Thermal & Kernel Inspector",
             onBack = onBack,
             trailing = {
-                PillButton(text = "Refresh") { reloadKey++ }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isRoot) {
+                        PillButton(text = "Panic Logs", active = true, accentColor = Color(0xFFEF4444)) { onOpenPanicLogs() }
+                    }
+                    PillButton(text = "Refresh") { reloadKey++ }
+                }
             }
         )
 

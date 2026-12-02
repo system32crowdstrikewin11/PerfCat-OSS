@@ -54,6 +54,7 @@ fun MenuScreen(
     val isBasic = privMode == PrivilegeMode.BASIC
     val hasPriv = !isBasic
     val duchampUnlocked = isRoot && DeviceCaps.isDuchamp
+    val miThermalUnlocked = isRoot && DeviceCaps.isXiaomi
 
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
         item(key = "menu_overlays") {
@@ -143,9 +144,13 @@ fun MenuScreen(
                 right = MenuTile(
                     PcIcon.THERMO,
                     Color(0xFFEF4444),
-                    "Thermal Editor",
-                    if (isRoot) "Configs, bind-mount & KSU mod" else "Requires Root (su)",
-                    enabled = isRoot
+                    "MI Thermal",
+                    when {
+                        miThermalUnlocked -> "Xiaomi configs, bind & KSU"
+                        !DeviceCaps.isXiaomi -> "Xiaomi / HyperOS exclusive"
+                        else -> "Requires Root (su)"
+                    },
+                    enabled = miThermalUnlocked
                 ) { onOpenSub(SubScreen.ThermalEditor) }
             )
         }
@@ -190,7 +195,13 @@ fun MenuScreen(
             )
             MenuTileRow(
                 left = MenuTile(PcIcon.WRENCH, Color(0xFF64748B), "Settings", "Updates, renderer & probe", enabled = true) { onOpenSub(SubScreen.Settings) },
-                right = MenuTile(PcIcon.POWER_BTN, Color(0xFFEF4444), "Thermal Editor", if (isRoot) "Live bind & Magisk/KSU mod" else "Root only", enabled = isRoot) { onOpenSub(SubScreen.ThermalEditor) }
+                right = MenuTile(
+                    PcIcon.SEARCH,
+                    Color(0xFFEF4444),
+                    "Panic Logs",
+                    if (isRoot) "pstore, ramoops & last_kmsg" else "Requires Root (su)",
+                    enabled = isRoot
+                ) { onOpenSub(SubScreen.KernelPanicLogs) }
             )
         }
     }
