@@ -222,9 +222,10 @@ object UniversalChargeController {
         return ok to if (ok) "Charging speed capped at ${clampedMa}mA" else "Kernel rejected ${clampedMa}mA write"
     }
 
-    /** Called periodically on non-Duchamp rooted phones to enforce Fake Bypass Smart Hold, Speed Cap & Charge Protection. */
+    /** Called periodically on rooted phones (or Duchamp when 5-tap Universal Charge mode is unlocked & hw bypass is off). */
     fun enforceLimitTick(prefs: PrefsStore, batteryPct: Int, chargerPlugged: Boolean) {
-        if (!DeviceCaps.canUseRootTuning() || DeviceCaps.isDuchamp) return
+        if (!DeviceCaps.canUseRootTuning()) return
+        if (DeviceCaps.isDuchamp && (!prefs.duchampShowUniversalCharge || prefs.bypassDesired)) return
         val wantFakeBypass = prefs.universalFakeBypassEnabled
         val wantLimit = prefs.universalChargeLimitEnabled
         val wantSpeed = prefs.universalChargeSpeedEnabled

@@ -95,7 +95,33 @@ fun PowerScreen(isVisible: Boolean = true, onOpenSub: (SubScreen) -> Unit = {}) 
     val danger = Color(0xFFEF4444)
 
     val duchampUnlocked = s.privilegeMode == PrivilegeMode.ROOT && DeviceCaps.isDuchamp
+    var showUniversalOnDuchamp by remember { mutableStateOf(prefs.duchampShowUniversalCharge) }
+    var powerTapCount by remember { mutableIntStateOf(0) }
+    var powerLastTapMs by remember { mutableStateOf(0L) }
     var fuelGauge by remember { mutableStateOf(FuelGaugeUevent()) }
+
+    fun onDuchampPowerSecretTap() {
+        val now = System.currentTimeMillis()
+        val nextCount = if (now - powerLastTapMs <= 1500L) powerTapCount + 1 else 1
+        powerLastTapMs = now
+        if (nextCount >= 5) {
+            powerTapCount = 0
+            val nextShow = !showUniversalOnDuchamp
+            showUniversalOnDuchamp = nextShow
+            prefs.duchampShowUniversalCharge = nextShow
+            Toast.makeText(
+                context,
+                if (nextShow) "Unlocked Software Bypass & Universal Charge Controls!" else "Hidden Software Bypass & Universal Charge Controls",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            powerTapCount = nextCount
+            if (nextCount >= 3) {
+                val rem = 5 - nextCount
+                Toast.makeText(context, "$rem more tap${if (rem > 1) "s" else ""} to toggle Software Bypass & Charge Controls", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
     LaunchedEffect(isVisible, s.batteryPercent) {
         if (isVisible) {
             fuelGauge = withContext(Dispatchers.IO) { BatteryStatsEngine.readFuelGaugeUevent() }
@@ -364,12 +390,17 @@ fun PowerScreen(isVisible: Boolean = true, onOpenSub: (SubScreen) -> Unit = {}) 
             return@LazyColumn
         }
 
-        // 1. BYPASS CHARGING TOOLBOX
+        // 1. BYPASS CHARGING TOOLBOX (Rapidly tap 5x to reveal Software Bypass & Universal Charge Controls)
         item(key = "bypass_hero") {
-            SmallTitle(text = "Bypass Charging Toolbox (Duchamp)")
+            Box(modifier = Modifier.fillMaxWidth().clickable { onDuchampPowerSecretTap() }) {
+                SmallTitle(text = "Bypass Charging Toolbox (Duchamp)")
+            }
             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { onDuchampPowerSecretTap() }
+                    ) {
                         Box(
                             modifier = Modifier.size(10.dp).clip(CircleShape)
                                 .background(
@@ -639,6 +670,209 @@ fun PowerScreen(isVisible: Boolean = true, onOpenSub: (SubScreen) -> Unit = {}) 
                                         Toast.makeText(context, if (ok) "Applied ${w}W FCC ceiling" else "Disable Bypass first", Toast.LENGTH_SHORT).show()
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5b. UNLOCKED SOFTWARE BYPASS & UNIVERSAL CHARGE CONTROLS ON DUCHAMP (via rapid 5-tap)
+        if (showUniversalOnDuchamp) {
+            item(key = "duchamp_univ_charge_ctrl") {
+                var uReload by remember { mutableIntStateOf(0) }
+                var uState by remember { mutableStateOf(UniversalChargeState()) }
+                var uBusy by remember { mutableStateOf(false) }
+                var uFakeBypass by remember { mutableStateOf(prefs.universalFakeBypassEnabled) }
+                var uFakeTarget by remember { mutableIntStateOf(prefs.universalFakeBypassTargetPct) }
+                var uSpeedOn by remember { mutableStateOf(prefs.universalChargeSpeedEnabled) }
+                var uSpeedMa by remember { mutableIntStateOf(prefs.universalChargeSpeedMa) }
+                var uLimitOn by remember { mutableStateOf(prefs.universalChargeLimitEnabled) }
+                var uLimitPct by remember { mutableIntStateOf(prefs.universalChargeLimitPct) }
+                var uResumePct by remember { mutableIntStateOf(prefs.universalChargeResumePct) }
+
+                LaunchedEffect(uReload, isVisible, s.batteryPercent, b.chargerPlugged) {
+                    uState = withContext(Dispatchers.IO) { UniversalChargeController.readState(prefs) }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth().padding(end = 12.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        SmallTitle(text = "Software Bypass & Universal Charge (Unlocked)")
+                    }
+                    PillButton(text = "Hide", accentColor = Color(0xFF64748B)) {
+                        showUniversalOnDuchamp = false
+                        prefs.duchampShowUniversalCharge = false
+                    }
+                }
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            RingGauge(
+                                progress = truePct,
+                                ringColor = if (uState.chargingPaused || uFakeBypass) green else Color(0xFF0A84FF),
+                                centerText = String.format("%.1f%%", truePct),
+                                size = 74.dp,
+                                strokeWidth = 8.dp
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = when {
+                                        uState.chargingPaused -> "SOFTWARE BYPASS / PAUSED"
+                                        uFakeBypass -> "FAKE BYPASS ARMED ($uFakeTarget%)"
+                                        else -> "NORMAL CHARGING"
+                                    },
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (uState.chargingPaused || uFakeBypass) green else MiuixTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = uState.nodeLabel,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF38BDF8)
+                                )
+                                if (b.bypassActive) {
+                                    Text(
+                                        text = "Disable Hardware Bypass above before using Software Fake Bypass",
+                                        fontSize = 11.sp,
+                                        color = amber
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            PillButton(
+                                text = if (uBusy) "..." else "STOP CHARGING",
+                                active = uState.chargingPaused,
+                                accentColor = Color(0xFF0A84FF),
+                                enabled = !uBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                uBusy = true
+                                scope.launch(Dispatchers.IO) {
+                                    val (_, msg) = UniversalChargeController.setChargingPaused(true)
+                                    withContext(Dispatchers.Main) {
+                                        uBusy = false; uReload++; repo.triggerImmediateRefresh()
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                            PillButton(
+                                text = if (uBusy) "..." else "RESUME CHARGE",
+                                active = !uState.chargingPaused,
+                                accentColor = green,
+                                enabled = !uBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                uBusy = true
+                                scope.launch(Dispatchers.IO) {
+                                    val (_, msg) = UniversalChargeController.setChargingPaused(false)
+                                    withContext(Dispatchers.Main) {
+                                        uBusy = false; uReload++; repo.triggerImmediateRefresh()
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    MiuixSwitchRow(
+                        title = "Fake Bypass Charging (Hold at $uFakeTarget%)",
+                        summary = "Holds battery flat around $uFakeTarget% using stop/resume or trickle-current throttling",
+                        checked = uFakeBypass
+                    ) { on ->
+                        uFakeBypass = on
+                        prefs.universalFakeBypassEnabled = on
+                        if (on) {
+                            val lockPct = s.batteryPercent.coerceIn(25, 95)
+                            uFakeTarget = lockPct
+                            prefs.universalFakeBypassTargetPct = lockPct
+                        }
+                        scope.launch(Dispatchers.IO) {
+                            UniversalChargeController.setChargingPaused(on)
+                            withContext(Dispatchers.Main) { uReload++; repo.triggerImmediateRefresh() }
+                        }
+                    }
+                    if (uFakeBypass) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
+                        ) {
+                            listOf(50, 60, 70, 80, 90).forEach { pct ->
+                                PillButton(text = "$pct%", active = uFakeTarget == pct, accentColor = green, modifier = Modifier.weight(1f)) {
+                                    uFakeTarget = pct
+                                    prefs.universalFakeBypassTargetPct = pct
+                                }
+                            }
+                        }
+                    }
+
+                    MiuixSwitchRow(
+                        title = "Charging Speed Cap (${uSpeedMa}mA)",
+                        summary = if (uState.speedNodePath.isNotBlank()) "Limits charging current via ${uState.speedNodeLabel}" else "Throttle charging current where supported by kernel",
+                        checked = uSpeedOn
+                    ) { on ->
+                        uSpeedOn = on
+                        prefs.universalChargeSpeedEnabled = on
+                        scope.launch(Dispatchers.IO) {
+                            val (_, msg) = UniversalChargeController.applyChargingSpeedLimit(on, uSpeedMa)
+                            withContext(Dispatchers.Main) { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+                        }
+                    }
+                    if (uSpeedOn) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
+                        ) {
+                            listOf(1000, 2000, 3000, 4500, 6000).forEach { ma ->
+                                PillButton(text = "${ma / 1000.0}A".replace(".0A", "A"), active = uSpeedMa == ma, modifier = Modifier.weight(1f)) {
+                                    uSpeedMa = ma
+                                    prefs.universalChargeSpeedMa = ma
+                                    scope.launch(Dispatchers.IO) { UniversalChargeController.applyChargingSpeedLimit(true, ma) }
+                                }
+                            }
+                        }
+                    }
+
+                    MiuixSwitchRow(
+                        title = "Charging Protection ($uLimitPct% / $uResumePct%)",
+                        summary = "Stop charging at $uLimitPct%, resume below $uResumePct%",
+                        checked = uLimitOn
+                    ) { v ->
+                        uLimitOn = v
+                        prefs.universalChargeLimitEnabled = v
+                        if (!v) {
+                            scope.launch(Dispatchers.IO) {
+                                UniversalChargeController.setChargingPaused(false)
+                                withContext(Dispatchers.Main) { uReload++ }
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
+                    ) {
+                        listOf(75, 80, 85, 90, 95).forEach { pct ->
+                            PillButton(text = "$pct%", active = uLimitPct == pct, modifier = Modifier.weight(1f)) {
+                                uLimitPct = pct
+                                uResumePct = (pct - 15).coerceAtLeast(40)
+                                prefs.universalChargeLimitPct = pct
+                                prefs.universalChargeResumePct = uResumePct
+                            }
+                        }
+                    }
+                }
+            }
+            if (fuelGauge.rawLines.isNotEmpty()) {
+                item(key = "duchamp_bms_uevent_card") {
+                    SmallTitle(text = "$ ${fuelGauge.sourcePath.ifBlank { "bms/uevent" }}")
+                    Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            fuelGauge.rawLines.take(14).forEach { ln ->
+                                Text(text = ln, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                             }
                         }
                     }

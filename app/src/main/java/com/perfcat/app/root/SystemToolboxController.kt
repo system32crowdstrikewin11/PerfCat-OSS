@@ -2,6 +2,9 @@ package com.perfcat.app.root
 
 import android.os.Build
 import com.perfcat.app.data.PrefsStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 import kotlin.random.Random
 
@@ -53,6 +56,11 @@ data class WifiMacInfo(
 object SystemToolboxController {
     private const val ORIG_MAC_FILE = "/data/local/tmp/perfcat_orig_mac"
     private const val SPOOF_MOD_DIR = "/data/adb/modules/perfcat_device_spoof"
+    private const val DPI_PENDING_FLAG = "/data/local/tmp/perfcat_dpi_pending"
+    private const val DPI_OLD_PL_FILE = "/data/local/tmp/perfcat_dpi_old_pl"
+
+    private val _pendingDpiDeadlineMs = MutableStateFlow(0L)
+    val pendingDpiDeadlineMs: StateFlow<Long> = _pendingDpiDeadlineMs.asStateFlow()
 
     // ---------------------------------------------------------------------
     // 1. Saved Wi-Fi Passwords
@@ -223,11 +231,101 @@ object SystemToolboxController {
         return (rc == 0) to if (rc == 0) "Applied display override" else "Failed: ${out.take(80)}"
     }
 
-    fun resetDisplayOverride(): Pair<Boolean, String> {
+    /**
+     * Bulletproof DPI/Resolution override:
+     * 1. Saves previous `pointer_location` and enables the live touch-alignment overlay (like Scene).
+     * 2. Arms `pendingDpiDeadlineMs` BEFORE changing wm size/density so the 30s safety overlay
+     *    cannot be lost even if Android recreates the Activity.
+     * 3. Spawns a detached OS-level shell watchdog that automatically runs `wm size reset; wm density reset`
+     *    after 31s if the user doesn't tap SAVE — even if the app crashes or touch stops working!
+     */
+    fun applyDisplayOverrideWithSafety(
+        dimA: Int?,
+        dimB: Int?,
+        density: Int?,
+        physW: Int = 1080,
+        physH: Int = 2400,
+        timeoutSec: Int = 30
+    ): Pair<Boolean, String> {
         if (!RootShell.hasPrivilegedAccess()) return false to "Requires Shizuku, ADB, or Root"
-        val (rc, _) = RootShell.execWithExitCode("wm size reset; wm density reset")
-        return (rc == 0) to if (rc == 0) "Restored physical resolution & DPI" else "Reset command failed"
+        val cmds = ArrayList<String>(2)
+        if (dimA != null && dimB != null) {
+            val shortSide = minOf(dimA, dimB)
+            val longSide = maxOf(dimA, dimB)
+            if (shortSide !in 480..2560 || longSide !in 800..4800) {
+                return false to "Unsafe resolution bounds (480..2560 x 800..4800)"
+            }
+            val (w, h) = if (physW > physH && physH > 0) longSide to shortSide else shortSide to longSide
+            cmds.add("wm size ${w}x${h}")
+        }
+        if (density != null) {
+            if (density !in 160..800) {
+                return false to "Unsafe DPI bounds (160..800)"
+            }
+            cmds.add("wm density $density")
+        }
+        if (cmds.isEmpty()) return false to "Nothing to apply"
+
+        val deadline = System.currentTimeMillis() + (timeoutSec * 1000L)
+        _pendingDpiDeadlineMs.value = deadline
+
+        val applyCmd = cmds.joinToString(" && ")
+        val watchdogWait = timeoutSec + 1
+        val script = """
+            OLD_PL=$(settings get system pointer_location 2>/dev/null | tr -dc '0-9')
+            printf '%s
+' "${'$'}{OLD_PL:-0}" > '$DPI_OLD_PL_FILE' 2>/dev/null
+            printf '%s
+' "$deadline" > '$DPI_PENDING_FLAG' 2>/dev/null
+            settings put system pointer_location 1 2>/dev/null
+            $applyCmd
+            RC=${'$'}?
+            if [ "${'$'}RC" -eq 0 ]; then
+              (sleep $watchdogWait; if [ -f '$DPI_PENDING_FLAG' ]; then rm -f '$DPI_PENDING_FLAG'; wm size reset 2>/dev/null; wm density reset 2>/dev/null; O=$(cat '$DPI_OLD_PL_FILE' 2>/dev/null); [ "${'$'}O" = "1" ] || settings put system pointer_location 0 2>/dev/null; fi) </dev/null >/dev/null 2>&1 &
+              echo APPLY_OK
+            else
+              rm -f '$DPI_PENDING_FLAG' 2>/dev/null
+              [ "${'$'}{OLD_PL:-0}" = "1" ] || settings put system pointer_location 0 2>/dev/null
+              echo APPLY_FAIL
+            fi
+        """.trimIndent()
+        val out = RootShell.exec(script)
+        return if (out.contains("APPLY_OK")) {
+            true to "Verify display & touch within ${timeoutSec}s"
+        } else {
+            _pendingDpiDeadlineMs.value = 0L
+            false to "Failed applying override: ${out.take(80)}"
+        }
     }
+
+    fun confirmDpiOverride(): Pair<Boolean, String> {
+        _pendingDpiDeadlineMs.value = 0L
+        RootShell.exec(
+            """
+            rm -f '$DPI_PENDING_FLAG' 2>/dev/null
+            O=$(cat '$DPI_OLD_PL_FILE' 2>/dev/null)
+            [ "${'$'}O" = "1" ] || settings put system pointer_location 0 2>/dev/null
+            """.trimIndent()
+        )
+        return true to "Saved display override"
+    }
+
+    fun revertDpiOverride(): Pair<Boolean, String> {
+        _pendingDpiDeadlineMs.value = 0L
+        if (!RootShell.hasPrivilegedAccess()) return false to "Requires Shizuku, ADB, or Root"
+        val (rc, _) = RootShell.execWithExitCode(
+            """
+            rm -f '$DPI_PENDING_FLAG' 2>/dev/null
+            wm size reset 2>/dev/null
+            wm density reset 2>/dev/null
+            O=$(cat '$DPI_OLD_PL_FILE' 2>/dev/null)
+            [ "${'$'}O" = "1" ] || settings put system pointer_location 0 2>/dev/null
+            """.trimIndent()
+        )
+        return (rc == 0) to if (rc == 0) "Restored native resolution & DPI" else "Reset command failed"
+    }
+
+    fun resetDisplayOverride(): Pair<Boolean, String> = revertDpiOverride()
 
     // ---------------------------------------------------------------------
     // 3. Device Model Modifier (5 ro.product.* props: resetprop + Magisk/KSU Module)

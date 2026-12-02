@@ -361,6 +361,11 @@ class PrefsStore(context: Context) {
         get() = prefs.getInt("custom_mac_solution", 1).coerceIn(1, 2)
         set(v) = prefs.edit().putInt("custom_mac_solution", v.coerceIn(1, 2)).apply()
 
+    /** Rapid 5-tap unlock in Power tab: show Software Fake Bypass & Universal Charge Controls on Duchamp */
+    var duchampShowUniversalCharge: Boolean
+        get() = prefs.getBoolean("duchamp_show_universal_charge", false)
+        set(v) = prefs.edit().putBoolean("duchamp_show_universal_charge", v).apply()
+
     var savedGpuProfile: String
         get() = prefs.getString("saved_gpu_profile", "stock") ?: "stock"
         set(v) = prefs.edit().putString("saved_gpu_profile", v).apply()

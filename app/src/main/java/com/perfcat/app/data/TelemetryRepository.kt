@@ -360,13 +360,19 @@ class TelemetryRepository(
 
             // Only process Duchamp Bypass Charging controls on duchamp + Root mode!
             val bypass = if (DeviceCaps.canUseDuchampFeatures()) {
-                BypassController.processFromBatched(
+                val res = BypassController.processFromBatched(
                     prefs = prefs,
                     batteryCapacityPct = batPct,
                     map = raw.bypassMap,
                     statusSpoof = raw.statusSpoofMounted,
                     curSpoof = raw.currentSpoofMounted
                 )
+                if (prefs.duchampShowUniversalCharge && !res.bypassActive && !prefs.bypassDesired &&
+                    (prefs.universalChargeLimitEnabled || prefs.universalFakeBypassEnabled || prefs.universalChargeSpeedEnabled)
+                ) {
+                    com.perfcat.app.root.UniversalChargeController.enforceLimitTick(prefs, batPct, res.chargerPlugged)
+                }
+                res
             } else {
                 val pluggedNow = androidBat?.plugged ?: false
                 if (mode == PrivilegeMode.ROOT && !DeviceCaps.isDuchamp &&

@@ -535,6 +535,9 @@ private fun PerfCatRootShell(
                     }
                 }
             }
+
+            // Global bulletproof 30s DPI / Resolution safety confirmation overlay
+            DpiSafetyConfirmOverlay()
         }
     }
 }

@@ -334,7 +334,7 @@ private fun DpiResolutionDialog(onDismiss: () -> Unit) {
     var resLongStr by remember { mutableStateOf("") }
     var resShortStr by remember { mutableStateOf("") }
     var quickly by remember { mutableStateOf(true) }
-    var confirmCountdown by remember { mutableIntStateOf(0) }
+    var applying by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val m = withContext(Dispatchers.IO) { SystemToolboxController.readDisplayMetrics() }
@@ -343,19 +343,6 @@ private fun DpiResolutionDialog(onDismiss: () -> Unit) {
         if (m.activeWidth > 0 && m.activeHeight > 0) {
             resLongStr = maxOf(m.activeWidth, m.activeHeight).toString()
             resShortStr = minOf(m.activeWidth, m.activeHeight).toString()
-        }
-    }
-
-    LaunchedEffect(confirmCountdown) {
-        if (confirmCountdown > 0) {
-            delay(1000L)
-            if (confirmCountdown == 1) {
-                confirmCountdown = 0
-                withContext(Dispatchers.IO) { SystemToolboxController.resetDisplayOverride() }
-                Toast.makeText(context, "Auto-reverted display to physical defaults", Toast.LENGTH_LONG).show()
-            } else {
-                confirmCountdown--
-            }
         }
     }
 
@@ -368,60 +355,6 @@ private fun DpiResolutionDialog(onDismiss: () -> Unit) {
         resLongStr = scaledLong.toString()
         resShortStr = targetShort.toString()
         dpiStr = scaledDpi.toString()
-    }
-
-    if (confirmCountdown > 0) {
-        Dialog(onDismissRequest = {}) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Please check the functionality of your device",
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MiuixTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Now, please check [Display contents] and [touch screen] and [screen fingerprint unlock] and [Passcode unlock] whether everything is working properly",
-                            fontSize = 12.5.sp,
-                            lineHeight = 17.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                        Text(
-                            text = "If you don't click [SAVE] before the countdown ends, PerfCat will automatically restore the native resolution and DPI!",
-                            fontSize = 12.5.sp,
-                            lineHeight = 17.sp,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        )
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                            Text(
-                                text = "$confirmCountdown",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = DIALOG_BLUE
-                            )
-                        }
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    DialogPillButton("CANCEL", primary = false, modifier = Modifier.weight(1f)) {
-                        confirmCountdown = 0
-                        scope.launch(Dispatchers.IO) {
-                            SystemToolboxController.resetDisplayOverride()
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(context, "Restored native resolution & DPI", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                    DialogPillButton("SAVE", primary = true, modifier = Modifier.weight(1f)) {
-                        confirmCountdown = 0
-                        Toast.makeText(context, "Saved display override", Toast.LENGTH_SHORT).show()
-                        onDismiss()
-                    }
-                }
-            }
-        }
-        return
     }
 
     Dialog(onDismissRequest = onDismiss) {
@@ -513,19 +446,22 @@ private fun DpiResolutionDialog(onDismiss: () -> Unit) {
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                DialogPillButton("CANCEL", primary = false, modifier = Modifier.weight(1f), onClick = onDismiss)
-                DialogPillButton("OK", primary = true, modifier = Modifier.weight(1f)) {
+                DialogPillButton("CANCEL", primary = false, enabled = !applying, modifier = Modifier.weight(1f), onClick = onDismiss)
+                DialogPillButton(if (applying) "APPLYING..." else "OK", primary = true, enabled = !applying, modifier = Modifier.weight(1f)) {
+                    applying = true
                     scope.launch(Dispatchers.IO) {
-                        val (ok, msg) = SystemToolboxController.applyDisplayOverride(
+                        val (ok, msg) = SystemToolboxController.applyDisplayOverrideWithSafety(
                             dimA = resLongStr.toIntOrNull(),
                             dimB = resShortStr.toIntOrNull(),
                             density = dpiStr.toIntOrNull(),
                             physW = info.physicalWidth,
-                            physH = info.physicalHeight
+                            physH = info.physicalHeight,
+                            timeoutSec = 30
                         )
                         withContext(Dispatchers.Main) {
+                            applying = false
                             if (ok) {
-                                confirmCountdown = 30
+                                onDismiss()
                             } else {
                                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             }
@@ -1118,6 +1054,103 @@ private fun TemplateChip(text: String, onClick: () -> Unit) {
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Text(text = text, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = DIALOG_BLUE)
+    }
+}
+
+/**
+ * Global top-level 30s DPI / Resolution safety confirmation overlay (matching 60002.png).
+ * Mounted directly inside `MainActivity` root shell and backed by `SystemToolboxController.pendingDpiDeadlineMs`
+ * plus a detached OS-level shell watchdog, so it ALWAYS shows after `wm size`/`wm density` changes
+ * and reverts automatically on timeout or CANCEL.
+ */
+@Composable
+fun DpiSafetyConfirmOverlay() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val deadlineMs by SystemToolboxController.pendingDpiDeadlineMs.collectAsState()
+    if (deadlineMs <= 0L) return
+
+    var remainingSec by remember(deadlineMs) {
+        mutableIntStateOf(((deadlineMs - System.currentTimeMillis() + 999L) / 1000L).toInt().coerceIn(0, 30))
+    }
+    var actionBusy by remember(deadlineMs) { mutableStateOf(false) }
+
+    LaunchedEffect(deadlineMs) {
+        while (true) {
+            val left = ((deadlineMs - System.currentTimeMillis() + 999L) / 1000L).toInt()
+            if (left <= 0) {
+                remainingSec = 0
+                withContext(Dispatchers.IO) { SystemToolboxController.revertDpiOverride() }
+                Toast.makeText(context, "Countdown expired — restored native resolution & DPI", Toast.LENGTH_LONG).show()
+                break
+            }
+            remainingSec = left
+            delay(250L)
+        }
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.88f))
+            .clickable(enabled = true, onClick = {})
+            .padding(horizontal = 20.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.fillMaxWidth()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Please check the functionality of your device",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MiuixTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Now, please check [Display contents] and [touch screen] and [screen fingerprint unlock] and [Passcode unlock] Whether everything is working properly",
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                    Text(
+                        text = "If you don't click [SAVE] before the countdown ends, PerfCat will automatically restore the resolution and DPI!",
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        Text(
+                            text = "$remainingSec",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = DIALOG_BLUE
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                DialogPillButton("CANCEL", primary = false, enabled = !actionBusy, modifier = Modifier.weight(1f)) {
+                    actionBusy = true
+                    scope.launch(Dispatchers.IO) {
+                        val (_, msg) = SystemToolboxController.revertDpiOverride()
+                        withContext(Dispatchers.Main) {
+                            actionBusy = false
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                DialogPillButton("SAVE", primary = true, enabled = !actionBusy, modifier = Modifier.weight(1f)) {
+                    actionBusy = true
+                    scope.launch(Dispatchers.IO) {
+                        val (_, msg) = SystemToolboxController.confirmDpiOverride()
+                        withContext(Dispatchers.Main) {
+                            actionBusy = false
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
