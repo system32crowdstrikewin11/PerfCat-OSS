@@ -921,7 +921,7 @@
       ["MIN", metrics.minFps.toFixed(1), "FPS"],
       ["AVG", metrics.avgFps.toFixed(1), "FPS"],
       ["5% Low", metrics.fivePercentLowFps.toFixed(1), "FPS"],
-      ["0.1% Low", metrics.pointOnePercentLowFps.toFixed(1), "FPS"],
+      ["0.1% Lows", metrics.pointOnePercentLowFps.toFixed(1), "FPS"],
       ["≥45FPS", `${metrics.smoothnessGe45Pct.toFixed(1)}%`, "Smoothness"],
       ["VARIANCE", metrics.varianceFps.toFixed(1), "FPS"],
       ["MAX", metrics.maxTempC.toFixed(1), "Temp °C"],
