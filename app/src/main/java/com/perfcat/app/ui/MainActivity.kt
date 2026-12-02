@@ -436,33 +436,34 @@ private fun PerfCatRootShell(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MiuixTheme.colorScheme.surface)
                         .pointerInput(Unit) {}
                 ) {
-                    when (activeSub) {
-                        SubScreen.Monitors -> MonitorsScreen(onBack = onPopSub)
-                        SubScreen.MemoryStorage -> MemoryStorageScreen(onBack = onPopSub)
-                        SubScreen.Sessions -> SessionsScreen(
-                            onBack = onPopSub,
-                            onOpenMonitors = { onOpenSub(SubScreen.Monitors) },
-                            onOpenDetail = { path -> onOpenSub(SubScreen.SessionDetail(path)) }
-                        )
-                        is SubScreen.SessionDetail -> SessionDetailScreen(
-                            path = activeSub.path,
-                            onBack = onPopSub,
-                            onOpenThreadStats = { onOpenSub(SubScreen.ThreadStats(activeSub.path)) }
-                        )
-                        is SubScreen.ThreadStats -> ThreadStatsScreen(path = activeSub.path, onBack = onPopSub)
-                        SubScreen.ProcessManager -> ProcessManagerScreen(onBack = onPopSub)
-                        SubScreen.AppTools -> AppToolsScreen(onBack = onPopSub)
-                        SubScreen.KernelManager -> KernelManagerScreen(
-                            onBack = onPopSub,
-                            onOpenInspector = { onOpenSub(SubScreen.KernelInspector) }
-                        )
-                        SubScreen.KernelInspector -> KernelInspectorScreen(onBack = onPopSub)
-                        SubScreen.Terminal -> TerminalScreen(onBack = onPopSub, onOpenAdbSetup = { onOpenSub(SubScreen.AdbSetup) })
-                        SubScreen.AdbSetup -> AdbSetupScreen(onBack = onPopSub)
-                        SubScreen.Settings -> SettingsScreen(onBack = onPopSub, onOpenAdbSetup = { onOpenSub(SubScreen.AdbSetup) })
+                    Scaffold { _ ->
+                        when (activeSub) {
+                            SubScreen.Monitors -> MonitorsScreen(onBack = onPopSub)
+                            SubScreen.MemoryStorage -> MemoryStorageScreen(onBack = onPopSub)
+                            SubScreen.Sessions -> SessionsScreen(
+                                onBack = onPopSub,
+                                onOpenMonitors = { onOpenSub(SubScreen.Monitors) },
+                                onOpenDetail = { path -> onOpenSub(SubScreen.SessionDetail(path)) }
+                            )
+                            is SubScreen.SessionDetail -> SessionDetailScreen(
+                                path = activeSub.path,
+                                onBack = onPopSub,
+                                onOpenThreadStats = { onOpenSub(SubScreen.ThreadStats(activeSub.path)) }
+                            )
+                            is SubScreen.ThreadStats -> ThreadStatsScreen(path = activeSub.path, onBack = onPopSub)
+                            SubScreen.ProcessManager -> ProcessManagerScreen(onBack = onPopSub)
+                            SubScreen.AppTools -> AppToolsScreen(onBack = onPopSub)
+                            SubScreen.KernelManager -> KernelManagerScreen(
+                                onBack = onPopSub,
+                                onOpenInspector = { onOpenSub(SubScreen.KernelInspector) }
+                            )
+                            SubScreen.KernelInspector -> KernelInspectorScreen(onBack = onPopSub)
+                            SubScreen.Terminal -> TerminalScreen(onBack = onPopSub, onOpenAdbSetup = { onOpenSub(SubScreen.AdbSetup) })
+                            SubScreen.AdbSetup -> AdbSetupScreen(onBack = onPopSub)
+                            SubScreen.Settings -> SettingsScreen(onBack = onPopSub, onOpenAdbSetup = { onOpenSub(SubScreen.AdbSetup) })
+                        }
                     }
                 }
             }

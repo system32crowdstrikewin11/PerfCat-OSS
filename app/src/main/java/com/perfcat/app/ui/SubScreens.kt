@@ -401,23 +401,234 @@ private fun SessionListCard(s: RecordedSession, dateFmt: SimpleDateFormat, onCli
     }
 }
 
+private data class SessionChartModel(
+    val key: String,
+    val title: String,
+    val subtitle: String,
+    val series: List<ChartSeries>,
+    val leftRange: Pair<Float, Float>,
+    val rightRange: Pair<Float, Float>?,
+    val heightDp: Int = 185
+)
+
+private data class SessionDetailPrepared(
+    val session: RecordedSession,
+    val kpis: List<Triple<String, String, String>>,
+    val charts: List<SessionChartModel>,
+    val hasThreads: Boolean
+)
+
+private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared {
+    val kpis = listOf(
+        Triple("MAX", String.format("%.1f", s.maxFps), "FPS"),
+        Triple("MIN", String.format("%.1f", s.minFps), "FPS"),
+        Triple("AVG", String.format("%.1f", s.avgFps), "FPS"),
+        Triple("5% Low", String.format("%.1f", s.fivePercentLowFps), "FPS"),
+        Triple("0.1% Lows", String.format("%.1f", s.pointOnePercentLowFps), "FPS"),
+        Triple("≥45FPS", String.format("%.1f%%", s.smoothnessGe45Pct), "Smoothness"),
+        Triple("VARIANCE", String.format("%.1f", s.varianceFps), "FPS"),
+        Triple("MAX", String.format("%.1f", s.maxTempC), "Temp °C"),
+        Triple("AVG", String.format("%.2f", s.avgPowerW), "Power(W)")
+    )
+    val samples = s.samples
+    if (samples.isEmpty()) {
+        return SessionDetailPrepared(s, kpis, emptyList(), false)
+    }
+
+    val charts = ArrayList<SessionChartModel>(8)
+
+    val peakFps = samples.maxOf { it.fps }
+    val fpsCap = maxOf(60f, kotlin.math.ceil(peakFps / 10f) * 10f)
+    val tempMax = maxOf(50f, kotlin.math.ceil((samples.maxOf { it.batTempC } + 2f) / 5f) * 5f)
+    charts.add(
+        SessionChartModel(
+            key = "chart_fps",
+            title = "FPS & Temperature (°C)",
+            subtitle = String.format(Locale.US, "AVG %.1f FPS · MAX %.1f°C", s.avgFps, s.maxTempC),
+            series = listOf(
+                ChartSeries("FPS", samples.map { it.fps }, Color(0xFFE5E7EB)),
+                ChartSeries("Temp °C", samples.map { it.batTempC }, Color(0xFFEA580C), useRightAxis = true)
+            ),
+            leftRange = 0f to fpsCap,
+            rightRange = 20f to tempMax
+        )
+    )
+
+    val spikes = samples.flatMap { it.frameTimeSpikes.ifEmpty { listOf(it.maxFrameTimeMs) } }
+    val maxFt = spikes.maxOrNull() ?: 0f
+    charts.add(
+        SessionChartModel(
+            key = "chart_ft",
+            title = "Frame Time (ms)",
+            subtitle = String.format(Locale.US, "MAX: %.2f ms", maxFt),
+            series = listOf(ChartSeries("Frame Time", spikes.takeLast(180), Color(0xFF60A5FA), asBars = true)),
+            leftRange = 0f to maxOf(50f, maxFt.coerceAtMost(160f)),
+            rightRange = null,
+            heightDp = 160
+        )
+    )
+
+    charts.add(
+        SessionChartModel(
+            key = "chart_cpu_pct",
+            title = "CPU Usage (%)",
+            subtitle = "Tap a cluster chip to isolate",
+            series = listOf(
+                ChartSeries("Cluster 0", samples.map { it.cpuC0Pct.toFloat() }, Color(0xFFA855F7)),
+                ChartSeries("Cluster 1", samples.map { it.cpuC1Pct.toFloat() }, Color(0xFF22D3EE)),
+                ChartSeries("Cluster 2", samples.map { it.cpuC2Pct.toFloat() }, Color(0xFFF97316))
+            ),
+            leftRange = 0f to 100f,
+            rightRange = null
+        )
+    )
+
+    val peakC0 = s.maxC0Mhz
+    val peakC1 = s.maxC1Mhz
+    val peakC2 = s.maxC2Mhz
+    val peakCpu = maxOf(peakC0, peakC1, peakC2)
+    val cpuCap = if (s.maxCpuMhz > 0) {
+        maxOf(s.maxCpuMhz, peakCpu).toFloat()
+    } else {
+        maxOf(1000f, kotlin.math.ceil(peakCpu / 200f) * 200f)
+    }
+    val cpuCapTag = if (s.maxCpuMhz > 0) " · CAP ${s.maxCpuMhz} MHz" else ""
+    val peaksSummary = if (s.hasCluster2 || peakC2 > 0) {
+        "PEAK C0 ${peakC0} · C1 ${peakC1} · C2 ${peakC2} MHz${cpuCapTag}"
+    } else {
+        "PEAK C0 ${peakC0} · C1 ${peakC1} MHz${cpuCapTag}"
+    }
+    val mhzSeries = buildList {
+        add(ChartSeries("C0 (${peakC0}MHz)", samples.map { it.cpuC0Mhz.toFloat() }, Color(0xFFA855F7)))
+        add(ChartSeries("C1 (${peakC1}MHz)", samples.map { it.cpuC1Mhz.toFloat() }, Color(0xFF22D3EE)))
+        if (s.hasCluster2 || peakC2 > 0) {
+            add(ChartSeries("C2 (${peakC2}MHz)", samples.map { it.cpuC2Mhz.toFloat() }, Color(0xFFF97316)))
+        }
+    }
+    charts.add(
+        SessionChartModel(
+            key = "chart_cpu_mhz",
+            title = "CPU Frequency (MHz)",
+            subtitle = peaksSummary,
+            series = mhzSeries,
+            leftRange = 0f to cpuCap,
+            rightRange = null
+        )
+    )
+
+    val gFreqs = samples.map { it.gpuMhz }
+    val gPcts = samples.map { it.gpuPct }
+    val peakGpu = gFreqs.maxOrNull() ?: 0
+    val avgGpu = if (gFreqs.isEmpty()) 0 else gFreqs.average().toInt()
+    val avgLoad = if (gPcts.isEmpty()) 0 else gPcts.average().toInt()
+    val gpuCap = if (s.maxGpuMhz > 0) {
+        maxOf(s.maxGpuMhz, peakGpu).toFloat()
+    } else {
+        maxOf(500f, kotlin.math.ceil(peakGpu / 100f) * 100f)
+    }
+    val gpuCapTag = if (s.maxGpuMhz > 0) " (CAP ${s.maxGpuMhz})" else ""
+    charts.add(
+        SessionChartModel(
+            key = "chart_gpu",
+            title = "GPU Frequency (MHz) & Usage (%)",
+            subtitle = "Freq MAX ${peakGpu} / AVG ${avgGpu} MHz${gpuCapTag} · Load AVG ${avgLoad}%",
+            series = listOf(
+                ChartSeries("GPU Freq", gFreqs.map { it.toFloat() }, Color(0xFF93C5FD)),
+                ChartSeries("GPU Load", gPcts.map { it.toFloat() }, Color(0xFF2563EB), useRightAxis = true)
+            ),
+            leftRange = 0f to gpuCap,
+            rightRange = 0f to 100f
+        )
+    )
+
+    val dFreqs = samples.map { it.ddrMhz }
+    val peakDdr = dFreqs.maxOrNull() ?: 0
+    val avgDdr = if (dFreqs.isEmpty()) 0 else dFreqs.average().toInt()
+    val ddrCap = if (s.maxDdrMhz > 0) {
+        maxOf(s.maxDdrMhz, peakDdr).toFloat()
+    } else {
+        maxOf(1600f, kotlin.math.ceil(peakDdr / 400f) * 400f)
+    }
+    charts.add(
+        SessionChartModel(
+            key = "chart_ddr",
+            title = "DDR (MHz)",
+            subtitle = "MAX ${peakDdr} MHz · AVG ${avgDdr} MHz",
+            series = listOf(ChartSeries("DDR Freq", dFreqs.map { it.toFloat() }, Color(0xFF7DD3FC))),
+            leftRange = 0f to ddrCap,
+            rightRange = null,
+            heightDp = 150
+        )
+    )
+
+    val absP = samples.map { abs(it.powerW) }
+    val maxP = absP.maxOrNull() ?: 0f
+    val minP = absP.minOrNull() ?: 0f
+    val avgP = if (absP.isEmpty()) 0f else absP.average().toFloat()
+    charts.add(
+        SessionChartModel(
+            key = "chart_pwr",
+            title = "Power (W) & Capacity (%)",
+            subtitle = String.format(Locale.US, "MAX %.2fW · MIN %.2fW · AVG %.2fW", maxP, minP, avgP),
+            series = listOf(
+                ChartSeries("Power (W)", absP, Color(0xFF93C5FD)),
+                ChartSeries("Battery %", samples.map { it.batteryPct.toFloat() }, Color(0xFF2563EB), useRightAxis = true)
+            ),
+            leftRange = 0f to maxOf(10f, maxP + 2f),
+            rightRange = 0f to 100f
+        )
+    )
+
+    val ct = samples.map { it.cpuTempC }
+    val maxCt = ct.maxOrNull() ?: 0f
+    val minCt = ct.minOrNull() ?: 0f
+    val avgCt = if (ct.isEmpty()) 0f else ct.average().toFloat()
+    charts.add(
+        SessionChartModel(
+            key = "chart_ctemp",
+            title = "CPU Temperature (°C)",
+            subtitle = String.format(Locale.US, "MAX %.1f°C · MIN %.1f°C · AVG %.1f°C", maxCt, minCt, avgCt),
+            series = listOf(ChartSeries("CPU Temp", ct, Color(0xFF7DD3FC))),
+            leftRange = 0f to maxOf(100f, maxCt + 10f),
+            rightRange = null,
+            heightDp = 155
+        )
+    )
+
+    return SessionDetailPrepared(
+        session = s,
+        kpis = kpis,
+        charts = charts,
+        hasThreads = samples.any { it.threads.isNotEmpty() }
+    )
+}
+
 @Composable
 fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val recorder = PerfCatApp.instance.recorder
     var reloadKey by remember { mutableIntStateOf(0) }
-    var session by remember { mutableStateOf<RecordedSession?>(null) }
+    var prepared by remember { mutableStateOf<SessionDetailPrepared?>(null) }
     var showNoteDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
 
-    LaunchedEffect(path, reloadKey) { session = withContext(Dispatchers.IO) { recorder.loadSession(path) } }
+    LaunchedEffect(path, reloadKey) {
+        val loaded = withContext(Dispatchers.IO) { recorder.loadSession(path) }
+        prepared = if (loaded != null) {
+            withContext(Dispatchers.Default) { prepareSessionDetailData(loaded) }
+        } else null
+    }
 
-    val s = session
+    val prep = prepared
+    val s = prep?.session
     if (showNoteDialog && s != null) {
         MiuixTextInputDialog(title = "Session Note", initialValue = s.note, hint = "Add game graphics / cooler notes...", onDismiss = { showNoteDialog = false }) { nv ->
-            recorder.updateNote(s.filePath, nv); reloadKey++
+            scope.launch(Dispatchers.IO) {
+                recorder.updateNote(s.filePath, nv)
+                withContext(Dispatchers.Main) { reloadKey++ }
+            }
         }
     }
 
@@ -483,20 +694,24 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
                 if (s != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PillButton(text = "Export") { showExportDialog = true }
-                        PillButton(text = "Del", accentColor = Color(0xFFEF4444)) { recorder.deleteSession(s.filePath); onBack() }
+                        PillButton(text = "Del", accentColor = Color(0xFFEF4444)) {
+                            scope.launch(Dispatchers.IO) {
+                                recorder.deleteSession(s.filePath)
+                                withContext(Dispatchers.Main) { onBack() }
+                            }
+                        }
                     }
                 }
             }
         )
 
-        if (s == null) {
+        if (s == null || prep == null) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                 Text("Loading session...", fontSize = 14.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
             }
             return
         }
 
-        val samples = s.samples
         val dur = s.durationMs
 
         LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -576,17 +791,7 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(text = dateFmt.format(Date(s.startedAtMs)), fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                         Spacer(modifier = Modifier.height(10.dp))
-                        val kpis = listOf(
-                            Triple("MAX", String.format("%.1f", s.maxFps), "FPS"),
-                            Triple("MIN", String.format("%.1f", s.minFps), "FPS"),
-                            Triple("AVG", String.format("%.1f", s.avgFps), "FPS"),
-                            Triple("5% Low", String.format("%.1f", s.fivePercentLowFps), "FPS"),
-                            Triple("0.1% Lows", String.format("%.1f", s.pointOnePercentLowFps), "FPS"),
-                            Triple("≥45FPS", String.format("%.1f%%", s.smoothnessGe45Pct), "Smoothness"),
-                            Triple("VARIANCE", String.format("%.1f", s.varianceFps), "FPS"),
-                            Triple("MAX", String.format("%.1f", s.maxTempC), "Temp °C"),
-                            Triple("AVG", String.format("%.2f", s.avgPowerW), "Power(W)")
-                        )
+                        val kpis = prep.kpis
                         for (r in 0..2) {
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 for (k in 0..2) {
@@ -603,136 +808,20 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
                 }
             }
 
-            if (samples.isNotEmpty()) {
-                item(key = "chart_fps") {
-                    val peakFps = samples.maxOf { it.fps }
-                    val fpsCap = maxOf(60f, kotlin.math.ceil(peakFps / 10f) * 10f)
-                    val tempMax = maxOf(50f, kotlin.math.ceil((samples.maxOf { it.batTempC } + 2f) / 5f) * 5f)
+            if (prep.charts.isNotEmpty()) {
+                items(prep.charts, key = { it.key }) { ch ->
                     ChartCard(
-                        "FPS & Temperature (°C)",
-                        String.format(Locale.US, "AVG %.1f FPS · MAX %.1f°C", s.avgFps, s.maxTempC),
-                        listOf(
-                            ChartSeries("FPS", samples.map { it.fps }, Color(0xFFE5E7EB)),
-                            ChartSeries("Temp °C", samples.map { it.batTempC }, Color(0xFFEA580C), useRightAxis = true)
-                        ),
-                        0f to fpsCap, 20f to tempMax, dur
-                    )
-                }
-                item(key = "chart_ft") {
-                    val spikes = samples.flatMap { it.frameTimeSpikes.ifEmpty { listOf(it.maxFrameTimeMs) } }
-                    val maxFt = spikes.maxOrNull() ?: 0f
-                    ChartCard(
-                        "Frame Time (ms)",
-                        String.format(Locale.US, "MAX: %.2f ms", maxFt),
-                        listOf(ChartSeries("Frame Time", spikes.takeLast(180), Color(0xFF60A5FA), asBars = true)),
-                        0f to maxOf(50f, maxFt.coerceAtMost(160f)), null, dur, 160.dp
-                    )
-                }
-                item(key = "chart_cpu_pct") {
-                    ChartCard(
-                        "CPU Usage (%)",
-                        "Tap a cluster chip to isolate",
-                        listOf(
-                            ChartSeries("Cluster 0", samples.map { it.cpuC0Pct.toFloat() }, Color(0xFFA855F7)),
-                            ChartSeries("Cluster 1", samples.map { it.cpuC1Pct.toFloat() }, Color(0xFF22D3EE)),
-                            ChartSeries("Cluster 2", samples.map { it.cpuC2Pct.toFloat() }, Color(0xFFF97316))
-                        ),
-                        0f to 100f, null, dur
-                    )
-                }
-                item(key = "chart_cpu_mhz") {
-                    val peakC0 = s.maxC0Mhz
-                    val peakC1 = s.maxC1Mhz
-                    val peakC2 = s.maxC2Mhz
-                    val peakCpu = maxOf(peakC0, peakC1, peakC2)
-                    val cpuCap = if (s.maxCpuMhz > 0) {
-                        maxOf(s.maxCpuMhz, peakCpu).toFloat()
-                    } else {
-                        maxOf(1000f, kotlin.math.ceil(peakCpu / 200f) * 200f)
-                    }
-                    val cpuCapTag = if (s.maxCpuMhz > 0) " · CAP ${s.maxCpuMhz} MHz" else ""
-                    val peaksSummary = if (s.hasCluster2 || peakC2 > 0) {
-                        "PEAK C0 ${peakC0} · C1 ${peakC1} · C2 ${peakC2} MHz${cpuCapTag}"
-                    } else {
-                        "PEAK C0 ${peakC0} · C1 ${peakC1} MHz${cpuCapTag}"
-                    }
-                    val mhzSeries = buildList {
-                        add(ChartSeries("C0 (${peakC0}MHz)", samples.map { it.cpuC0Mhz.toFloat() }, Color(0xFFA855F7)))
-                        add(ChartSeries("C1 (${peakC1}MHz)", samples.map { it.cpuC1Mhz.toFloat() }, Color(0xFF22D3EE)))
-                        if (s.hasCluster2 || peakC2 > 0) {
-                            add(ChartSeries("C2 (${peakC2}MHz)", samples.map { it.cpuC2Mhz.toFloat() }, Color(0xFFF97316)))
-                        }
-                    }
-                    ChartCard(
-                        "CPU Frequency (MHz)",
-                        peaksSummary,
-                        mhzSeries,
-                        0f to cpuCap, null, dur
-                    )
-                }
-                item(key = "chart_gpu") {
-                    val gFreqs = samples.map { it.gpuMhz }
-                    val gPcts = samples.map { it.gpuPct }
-                    val peakGpu = gFreqs.maxOrNull() ?: 0
-                    val avgGpu = if (gFreqs.isEmpty()) 0 else gFreqs.average().toInt()
-                    val avgLoad = if (gPcts.isEmpty()) 0 else gPcts.average().toInt()
-                    val gpuCap = if (s.maxGpuMhz > 0) {
-                        maxOf(s.maxGpuMhz, peakGpu).toFloat()
-                    } else {
-                        maxOf(500f, kotlin.math.ceil(peakGpu / 100f) * 100f)
-                    }
-                    val gpuCapTag = if (s.maxGpuMhz > 0) " (CAP ${s.maxGpuMhz})" else ""
-                    ChartCard(
-                        "GPU Frequency (MHz) & Usage (%)",
-                        "Freq MAX ${peakGpu} / AVG ${avgGpu} MHz${gpuCapTag} · Load AVG ${avgLoad}%",
-                        listOf(
-                            ChartSeries("GPU Freq", gFreqs.map { it.toFloat() }, Color(0xFF93C5FD)),
-                            ChartSeries("GPU Load", gPcts.map { it.toFloat() }, Color(0xFF2563EB), useRightAxis = true)
-                        ),
-                        0f to gpuCap, 0f to 100f, dur
-                    )
-                }
-                item(key = "chart_ddr") {
-                    val dFreqs = samples.map { it.ddrMhz }
-                    val peakDdr = dFreqs.maxOrNull() ?: 0
-                    val avgDdr = if (dFreqs.isEmpty()) 0 else dFreqs.average().toInt()
-                    val ddrCap = if (s.maxDdrMhz > 0) {
-                        maxOf(s.maxDdrMhz, peakDdr).toFloat()
-                    } else {
-                        maxOf(1600f, kotlin.math.ceil(peakDdr / 400f) * 400f)
-                    }
-                    ChartCard(
-                        "DDR (MHz)",
-                        "MAX ${peakDdr} MHz · AVG ${avgDdr} MHz",
-                        listOf(ChartSeries("DDR Freq", dFreqs.map { it.toFloat() }, Color(0xFF7DD3FC))),
-                        0f to ddrCap, null, dur, 150.dp
-                    )
-                }
-                item(key = "chart_pwr") {
-                    val absP = samples.map { abs(it.powerW) }
-                    val maxP = absP.maxOrNull() ?: 0f; val minP = absP.minOrNull() ?: 0f; val avgP = if (absP.isEmpty()) 0f else absP.average().toFloat()
-                    ChartCard(
-                        "Power (W) & Capacity (%)",
-                        String.format(Locale.US, "MAX %.2fW · MIN %.2fW · AVG %.2fW", maxP, minP, avgP),
-                        listOf(
-                            ChartSeries("Power (W)", absP, Color(0xFF93C5FD)),
-                            ChartSeries("Battery %", samples.map { it.batteryPct.toFloat() }, Color(0xFF2563EB), useRightAxis = true)
-                        ),
-                        0f to maxOf(10f, maxP + 2f), 0f to 100f, dur
-                    )
-                }
-                item(key = "chart_ctemp") {
-                    val ct = samples.map { it.cpuTempC }
-                    val maxCt = ct.maxOrNull() ?: 0f; val minCt = ct.minOrNull() ?: 0f; val avgCt = if (ct.isEmpty()) 0f else ct.average().toFloat()
-                    ChartCard(
-                        "CPU Temperature (°C)",
-                        String.format(Locale.US, "MAX %.1f°C · MIN %.1f°C · AVG %.1f°C", maxCt, minCt, avgCt),
-                        listOf(ChartSeries("CPU Temp", ct, Color(0xFF7DD3FC))),
-                        0f to maxOf(100f, maxCt + 10f), null, dur, 155.dp
+                        title = ch.title,
+                        subtitle = ch.subtitle,
+                        series = ch.series,
+                        leftRange = ch.leftRange,
+                        rightRange = ch.rightRange,
+                        durationMs = dur,
+                        height = ch.heightDp.dp
                     )
                 }
                 item(key = "thread_stats_entry") {
-                    val hasThreads = samples.any { it.threads.isNotEmpty() }
+                    val hasThreads = prep.hasThreads
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -791,43 +880,49 @@ private data class ThreadSeriesAggregate(
 fun ThreadStatsScreen(path: String, onBack: () -> Unit) {
     val recorder = PerfCatApp.instance.recorder
     var session by remember { mutableStateOf<RecordedSession?>(null) }
+    var threadAggregates by remember { mutableStateOf<List<ThreadSeriesAggregate>>(emptyList()) }
 
     LaunchedEffect(path) {
-        session = withContext(Dispatchers.IO) { recorder.loadSession(path) }
+        val loaded = withContext(Dispatchers.IO) { recorder.loadSession(path) }
+        val aggs = if (loaded != null && loaded.samples.isNotEmpty()) {
+            withContext(Dispatchers.Default) {
+                val samples = loaded.samples
+                val n = samples.size
+                val map = LinkedHashMap<Int, Pair<String, FloatArray>>(32)
+                samples.forEachIndexed { idx, sample ->
+                    for (th in sample.threads) {
+                        val existing = map[th.tid]
+                        if (existing == null) {
+                            val arr = FloatArray(n)
+                            arr[idx] = th.cpuPercent.coerceIn(0f, 100f)
+                            map[th.tid] = th.name to arr
+                        } else {
+                            val label = if (th.name.isNotBlank()) th.name else existing.first
+                            existing.second[idx] = th.cpuPercent.coerceIn(0f, 100f)
+                            if (label != existing.first) map[th.tid] = label to existing.second
+                        }
+                    }
+                }
+                map.entries.map { (tid, pair) ->
+                    val (name, arr) = pair
+                    var sum = 0f
+                    var mx = 0f
+                    for (v in arr) {
+                        sum += v
+                        if (v > mx) mx = v
+                    }
+                    val avg = if (n > 0) sum / n else 0f
+                    ThreadSeriesAggregate(tid, name, avg, mx, arr.toList())
+                }.sortedWith(compareByDescending<ThreadSeriesAggregate> { it.avgPct }.thenByDescending { it.maxPct })
+            }
+        } else {
+            emptyList()
+        }
+        threadAggregates = aggs
+        session = loaded
     }
 
     val s = session
-    val threadAggregates = remember(s) {
-        val samples = s?.samples.orEmpty()
-        if (samples.isEmpty()) return@remember emptyList()
-        val n = samples.size
-        val map = LinkedHashMap<Int, Pair<String, FloatArray>>(32)
-        samples.forEachIndexed { idx, sample ->
-            for (th in sample.threads) {
-                val existing = map[th.tid]
-                if (existing == null) {
-                    val arr = FloatArray(n)
-                    arr[idx] = th.cpuPercent.coerceIn(0f, 100f)
-                    map[th.tid] = th.name to arr
-                } else {
-                    val label = if (th.name.isNotBlank()) th.name else existing.first
-                    existing.second[idx] = th.cpuPercent.coerceIn(0f, 100f)
-                    if (label != existing.first) map[th.tid] = label to existing.second
-                }
-            }
-        }
-        map.entries.map { (tid, pair) ->
-            val (name, arr) = pair
-            var sum = 0f
-            var mx = 0f
-            for (v in arr) {
-                sum += v
-                if (v > mx) mx = v
-            }
-            val avg = if (n > 0) sum / n else 0f
-            ThreadSeriesAggregate(tid, name, avg, mx, arr.toList())
-        }.sortedWith(compareByDescending<ThreadSeriesAggregate> { it.avgPct }.thenByDescending { it.maxPct })
-    }
 
     Column(modifier = Modifier.fillMaxSize().navigationBarsPadding()) {
         SubScreenHeader(title = s?.appLabel ?: "Thread Statistics", onBack = onBack)
@@ -1074,20 +1169,23 @@ fun ProcessManagerScreen(onBack: () -> Unit) {
     }
 
     val rawProcs = snap.topProcesses
-    val displayed = remember(rawProcs, searchQuery, sortMode, filterMode) {
-        val q = searchQuery.trim().lowercase()
-        val filtered = rawProcs.filter { p ->
-            val catOk = when (filterMode) { 0 -> p.isApp; 1 -> !p.isApp; else -> true }
-            if (!catOk) return@filter false
-            if (q.isEmpty()) return@filter true
-            val lbl = AppIconLru.labels[p.cmdline].orEmpty().lowercase()
-            lbl.contains(q) || p.name.lowercase().contains(q) || p.cmdline.lowercase().contains(q) || p.pid.toString().contains(q)
-        }
-        when (sortMode) {
-            0 -> filtered.sortedWith(compareByDescending<ProcessStat> { it.cpuPercent }.thenByDescending { it.rssMb })
-            1 -> filtered.sortedByDescending { it.rssMb }
-            2 -> filtered.sortedBy { it.pid }
-            else -> filtered
+    var displayed by remember { mutableStateOf<List<ProcessStat>>(emptyList()) }
+    LaunchedEffect(rawProcs, searchQuery, sortMode, filterMode) {
+        displayed = withContext(Dispatchers.Default) {
+            val q = searchQuery.trim().lowercase()
+            val filtered = rawProcs.filter { p ->
+                val catOk = when (filterMode) { 0 -> p.isApp; 1 -> !p.isApp; else -> true }
+                if (!catOk) return@filter false
+                if (q.isEmpty()) return@filter true
+                val lbl = AppIconLru.labels[p.cmdline].orEmpty().lowercase()
+                lbl.contains(q) || p.name.lowercase().contains(q) || p.cmdline.lowercase().contains(q) || p.pid.toString().contains(q)
+            }
+            when (sortMode) {
+                0 -> filtered.sortedWith(compareByDescending<ProcessStat> { it.cpuPercent }.thenByDescending { it.rssMb })
+                1 -> filtered.sortedByDescending { it.rssMb }
+                2 -> filtered.sortedBy { it.pid }
+                else -> filtered
+            }
         }
     }
 
@@ -1729,7 +1827,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.3.0", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.3.1", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Web CSV Analyzer",
                         value = "Open",
