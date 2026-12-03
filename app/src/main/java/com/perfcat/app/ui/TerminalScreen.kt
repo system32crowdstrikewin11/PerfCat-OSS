@@ -99,6 +99,7 @@ fun TerminalScreen(
     var altSticky by remember { mutableStateOf(false) }
     var fontSizePx by remember { mutableIntStateOf(34) }
     var termViewRef by remember { mutableStateOf<TerminalView?>(null) }
+    var showBinsDialog by remember { mutableStateOf(false) }
 
     var initializedOnce by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -141,6 +142,17 @@ fun TerminalScreen(
         s.write(bytes)
     }
 
+    if (showBinsDialog) {
+        GlobalBinsDialog(
+            isRoot = live.privilegeMode == PrivilegeMode.ROOT,
+            onRunCommand = { cmdStr ->
+                showBinsDialog = false
+                sendRawToActive("$cmdStr")
+            },
+            onDismiss = { showBinsDialog = false }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -153,6 +165,9 @@ fun TerminalScreen(
             onBack = onBack,
             trailing = {
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    PillButton(text = "Bins", active = true, accentColor = Color(0xFF22C55E)) {
+                        showBinsDialog = true
+                    }
                     PillButton(text = "Paste") {
                         val cm = context.getSystemService(ClipboardManager::class.java)
                         val txt = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()

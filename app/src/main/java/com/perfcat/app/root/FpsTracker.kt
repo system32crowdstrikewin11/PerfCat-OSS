@@ -561,6 +561,12 @@ object FpsTracker {
             WINDOW_HASH_PREFIX_RE.containsMatchIn(layer)
     }
 
+    private fun isSurfaceViewBufferLayer(layer: String): Boolean {
+        return layer.contains("SurfaceView", ignoreCase = true) &&
+            !layer.contains("Background for", ignoreCase = true) &&
+            !layer.contains("Bounds for", ignoreCase = true)
+    }
+
     private fun scoreLayerCandidate(layer: String, activityHint: String): Int {
         var sc = 0
         if (layer.contains("SurfaceView", true) && layer.contains("BLAST", true)) sc += 100
@@ -591,17 +597,24 @@ object FpsTracker {
         val listMatches = listOut.lines().map { cleanLayerName(it) }.filter { isRenderableLayer(it, pkg) }
         val ranked = rankLayerCandidates(listMatches)
 
+        val hasSvBlastCandidate = ranked.any { isSurfaceViewBufferLayer(it) && it.contains("BLAST", true) }
         var bestLayer: String? = null
         var bestFps = -1f
         var bestFts: List<Float> = emptyList()
         var bestScore = Int.MIN_VALUE
+        var bestIsSv = false
 
-        for (cand in ranked.take(4)) {
+        for (cand in ranked.take(6)) {
             val (fps, fts) = probeLayerLatencyStateless(cand, maxDisplayHz)
             if (fps >= 0f) {
                 val candScore = scoreLayerCandidate(cand, currentFgActivityShort)
+                val candIsSv = isSurfaceViewBufferLayer(cand)
+                val candSvActive = candIsSv && fps >= 0.5f
+                val bestSvActive = bestIsSv && bestFps >= 0.5f
                 val better = when {
                     bestLayer == null -> true
+                    candSvActive && !bestSvActive -> true
+                    bestSvActive && !candIsSv -> false
                     fps > bestFps + 1.5f -> true
                     abs(fps - bestFps) <= 1.5f && candScore > bestScore -> true
                     else -> false
@@ -611,8 +624,17 @@ object FpsTracker {
                     bestFps = fps
                     bestFts = fts
                     bestScore = candScore
+                    bestIsSv = candIsSv
                 }
             }
+        }
+        // If this app owns a BLAST SurfaceView (3D game swapchain) that returned no legacy
+        // --latency timestamps, do not lock onto a faster non-SurfaceView HUD/UI window —
+        // fall through to --timestats which tracks the SurfaceView(BLAST) directly.
+        if (hasSvBlastCandidate && bestLayer != null && !bestIsSv) {
+            bestLayer = null
+            bestFps = -1f
+            bestFts = emptyList()
         }
         if (bestLayer != null && bestFps >= 0.1f) {
             resetLatencyState()
@@ -632,6 +654,7 @@ object FpsTracker {
         }
         for (cand in rankLayerCandidates(outLayers).take(3)) {
             if (cand in ranked) continue
+            if (hasSvBlastCandidate && !isSurfaceViewBufferLayer(cand)) continue
             val (fps, fts) = probeLayerLatencyStateless(cand, maxDisplayHz)
             if (fps >= 0.1f) {
                 resetLatencyState()
@@ -974,14 +997,27 @@ object FpsTracker {
             layers.filter { isCandidateLayer(it.name) && it.frames > 0L }
         }
 
-        var bestActive: TsLayer? = null
-        var bestDelta = -1L
+        var bestSvActive: TsLayer? = null
+        var bestSvDelta = -1L
+        var bestSvScore = Int.MIN_VALUE
+
+        var bestAnyActive: TsLayer? = null
+        var bestAnyDelta = -1L
+
         for (l in pool) {
             val prev = prevTsFramesByLayer[l.name]
             val delta = if (prev != null && l.frames >= prev) l.frames - prev else -1L
-            if (delta > bestDelta) {
-                bestDelta = delta
-                bestActive = l
+            if (delta > bestAnyDelta) {
+                bestAnyDelta = delta
+                bestAnyActive = l
+            }
+            if (isSurfaceViewBufferLayer(l.name) && delta > 0L) {
+                val sc = scoreLayerCandidate(l.name, currentFgActivityShort)
+                if (bestSvActive == null || delta > bestSvDelta || (delta == bestSvDelta && sc > bestSvScore)) {
+                    bestSvActive = l
+                    bestSvDelta = delta
+                    bestSvScore = sc
+                }
             }
         }
 
@@ -989,10 +1025,24 @@ object FpsTracker {
             prevTsFramesByLayer[l.name] = l.frames
         }
 
+        // Always prefer an actively rendering SurfaceView (3D game swapchain) over a higher-Hz
+        // transparent UI/touch-controls MainActivity layer (e.g. 120Hz HUD over 51 FPS GTA 5).
+        val bestActive: TsLayer?
+        val bestDelta: Long
+        if (bestSvActive != null && bestSvDelta > 0L) {
+            bestActive = bestSvActive
+            bestDelta = bestSvDelta
+        } else {
+            bestActive = bestAnyActive
+            bestDelta = bestAnyDelta
+        }
+
         val chosen: TsLayer? = if (bestActive != null && bestDelta > 0L) {
             bestActive
         } else {
             pool.firstOrNull { it.name == prevTsLayerName }
+                ?: pool.firstOrNull { isSurfaceViewBufferLayer(it.name) && it.name.contains("BLAST", true) && it.frames > 0L }
+                ?: pool.firstOrNull { isSurfaceViewBufferLayer(it.name) && it.frames > 0L }
                 ?: pool.firstOrNull { it.name.contains("SurfaceView", true) && it.name.contains("BLAST", true) }
                 ?: pool.firstOrNull { it.name.contains("SurfaceView", true) }
                 ?: pool.maxByOrNull { it.frames }
@@ -1152,7 +1202,7 @@ object FpsTracker {
                 val (cand, candFps, candFts) = resolveActiveLayerForPackage(fgPkg, capHz)
                 val shouldSwitch = cand != null && cand != layer && (
                     (cand.contains("SurfaceView", true) && !layer.contains("SurfaceView", true) && candFps >= 0.1f) ||
-                        (candFps > lastLatencyFps + 5.0f) ||
+                        (!layer.contains("SurfaceView", true) && candFps > lastLatencyFps + 5.0f) ||
                         (lastLatencyFps < 1.0f && candFps >= 1.0f)
                     )
                 if (shouldSwitch && cand != null) {

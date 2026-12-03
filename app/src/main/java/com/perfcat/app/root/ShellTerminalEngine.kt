@@ -74,15 +74,16 @@ object ShellTerminalEngine {
     fun execute(backend: TerminalBackend, command: String): Pair<Int, String> {
         val cmd = command.trim()
         if (cmd.isEmpty()) return 0 to ""
+        val withGlobalBin = "export PATH=\"/data/local/bin:\$PATH\"; $cmd"
         return when (backend) {
-            TerminalBackend.BASIC -> execBasic(cmd)
+            TerminalBackend.BASIC -> execBasic(withGlobalBin)
             TerminalBackend.SHIZUKU -> {
                 if (!ShizukuBridge.isConnected()) -1 to "Shizuku UserService is not connected. Start Shizuku and bind it in Settings."
-                else ShizukuBridge.execWithExitCode(cmd)
+                else ShizukuBridge.execWithExitCode(withGlobalBin)
             }
             TerminalBackend.ADB -> {
                 if (!AdbBridge.isConnected()) -1 to "ADB shell daemon is not running. Open 'ADB / Wireless' in Menu to start it."
-                else AdbBridge.execWithExitCode(cmd)
+                else AdbBridge.execWithExitCode(withGlobalBin)
             }
             TerminalBackend.BUSYBOX_ROOT -> {
                 if (!RootShell.isRootMode()) {
@@ -91,9 +92,9 @@ object ShellTerminalEngine {
                     val bb = detectBusyBox()
                     val wrapped = if (bb.available) {
                         val bbDir = bb.path.substringBeforeLast('/')
-                        "export PATH=\"$bbDir:\$PATH\"; alias bb='${bb.path}'; $cmd"
+                        "export PATH=\"/data/local/bin:$bbDir:\$PATH\"; alias bb='${bb.path}'; $cmd"
                     } else {
-                        cmd
+                        withGlobalBin
                     }
                     RootShell.execWithExitCode(wrapped)
                 }

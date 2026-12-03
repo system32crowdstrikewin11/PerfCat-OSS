@@ -101,6 +101,7 @@ object PerfCatTerminalManager {
         val homeDir = File(context.filesDir, "home").apply { mkdirs() }
         val binDir = File(context.filesDir, "bin").apply { mkdirs() }
         val tmpDir = File(context.cacheDir, "tmp").apply { mkdirs() }
+        PerfCatBinManager.ensureGlobalBinReadyAsync(context.applicationContext)
 
         val client = createSessionClient(context.applicationContext)
         val session = when (backend) {
@@ -159,6 +160,7 @@ object PerfCatTerminalManager {
 
     private fun buildIsolatedEnv(homeDir: File, binDir: File, tmpDir: File, extraPath: String = ""): Array<String> {
         val basePath = buildString {
+            append("/data/local/bin:")
             append(binDir.absolutePath)
             if (extraPath.isNotBlank()) {
                 append(':').append(extraPath)
@@ -174,6 +176,8 @@ object PerfCatTerminalManager {
             "HOSTNAME=perfcat",
             "PS1=root@perfcat: ",
             "PATH=$basePath",
+            "PERFCAT_GLOBAL_BIN=/data/local/bin",
+            "PERFCAT_LOCAL_BIN=${binDir.absolutePath}",
             "PERFCAT_TERMINAL=1"
         )
     }
@@ -189,15 +193,17 @@ object PerfCatTerminalManager {
         val bbDir = if (bb.available) bb.path.substringBeforeLast('/') else ""
         val env = buildIsolatedEnv(homeDir, binDir, tmpDir, bbDir)
 
-        // Interactive root PTY launcher: prefers non-Termux bash -> BusyBox ash -i -> /system/bin/sh -i
+        // Interactive root PTY launcher: auto-creates /data/local/bin, prefers bash -> /system/bin/sh -i
         val bootstrap = buildString {
+            append("mkdir -p /data/local/bin 2>/dev/null; chmod 0755 /data/local/bin 2>/dev/null; ")
             append("export TERM=xterm-256color COLORTERM=truecolor HOSTNAME=perfcat ")
-            append("HOME='${homeDir.absolutePath}' TMPDIR='${tmpDir.absolutePath}' PERFCAT_TERMINAL=1 ")
+            append("HOME='${homeDir.absolutePath}' TMPDIR='${tmpDir.absolutePath}' ")
+            append("PERFCAT_GLOBAL_BIN=/data/local/bin PERFCAT_LOCAL_BIN='${binDir.absolutePath}' PERFCAT_TERMINAL=1 ")
             append("PS1='root@perfcat: '; ")
             if (bbDir.isNotBlank()) {
-                append("export PATH='${binDir.absolutePath}:$bbDir:/data/adb/ksu/bin:/data/adb/magisk:/data/adb/ap/bin:'\"\$PATH\"; ")
+                append("export PATH='/data/local/bin:${binDir.absolutePath}:$bbDir:/data/adb/ksu/bin:/data/adb/magisk:/data/adb/ap/bin:'\"\$PATH\"; ")
             } else {
-                append("export PATH='${binDir.absolutePath}:/data/adb/ksu/bin:/data/adb/magisk:/data/adb/ap/bin:'\"\$PATH\"; ")
+                append("export PATH='/data/local/bin:${binDir.absolutePath}:/data/adb/ksu/bin:/data/adb/magisk:/data/adb/ap/bin:'\"\$PATH\"; ")
             }
             append("cd '${homeDir.absolutePath}' 2>/dev/null || cd /; ")
             append("for B in '${binDir.absolutePath}/bash' /data/adb/ksu/bin/bash /data/adb/magisk/bash /data/adb/ap/bin/bash /system/bin/bash /system/xbin/bash /vendor/bin/bash; do ")
