@@ -55,6 +55,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -448,12 +449,18 @@ private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared 
 
     val peakFps = samples.maxOf { it.fps }
     val fpsCap = maxOf(60f, kotlin.math.ceil(peakFps / 10f) * 10f)
+    val validBatTemps = samples.map { it.batTempC }.filter { it > 0.5f }
+    val avgBatTemp = if (validBatTemps.isEmpty()) 0f else validBatTemps.average().toFloat()
     val tempMax = maxOf(50f, kotlin.math.ceil((samples.maxOf { it.batTempC } + 2f) / 5f) * 5f)
     charts.add(
         SessionChartModel(
             key = "chart_fps",
             title = "FPS & Temperature (°C)",
-            subtitle = String.format(Locale.US, "AVG %.1f FPS · MAX %.1f°C", s.avgFps, s.maxTempC),
+            subtitle = String.format(
+                Locale.US,
+                "FPS AVG %.1f / MAX %.1f · Temp AVG %.1f°C / MAX %.1f°C",
+                s.avgFps, s.maxFps, avgBatTemp, s.maxTempC
+            ),
             series = listOf(
                 ChartSeries("FPS", samples.map { it.fps }, Color(0xFFE5E7EB)),
                 ChartSeries("Temp °C", samples.map { it.batTempC }, Color(0xFFEA580C), useRightAxis = true)
@@ -464,12 +471,14 @@ private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared 
     )
 
     val spikes = samples.flatMap { it.frameTimeSpikes.ifEmpty { listOf(it.maxFrameTimeMs) } }
-    val maxFt = spikes.maxOrNull() ?: 0f
+    val validSpikes = spikes.filter { it > 0.1f }
+    val maxFt = validSpikes.maxOrNull() ?: 0f
+    val avgFt = if (validSpikes.isEmpty()) 0f else validSpikes.average().toFloat()
     charts.add(
         SessionChartModel(
             key = "chart_ft",
             title = "Frame Time (ms)",
-            subtitle = String.format(Locale.US, "MAX: %.2f ms", maxFt),
+            subtitle = String.format(Locale.US, "AVG %.2f ms · MAX %.2f ms", avgFt, maxFt),
             series = listOf(ChartSeries("Frame Time", spikes.takeLast(180), Color(0xFF60A5FA), asBars = true)),
             leftRange = 0f to maxOf(50f, maxFt.coerceAtMost(160f)),
             rightRange = null,
@@ -477,16 +486,35 @@ private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared 
         )
     )
 
+    val hasC2 = s.hasCluster2 || s.maxC2Mhz > 0
+    val peakC0Pct = samples.maxOf { it.cpuC0Pct }
+    val peakC1Pct = samples.maxOf { it.cpuC1Pct }
+    val peakC2Pct = samples.maxOf { it.cpuC2Pct }
+    val peakTotPct = samples.maxOf { it.cpuTotalPct }
+    val avgC0Pct = samples.map { it.cpuC0Pct }.average().toInt()
+    val avgC1Pct = samples.map { it.cpuC1Pct }.average().toInt()
+    val avgC2Pct = samples.map { it.cpuC2Pct }.average().toInt()
+    val avgTotPct = samples.map { it.cpuTotalPct }.average().toInt()
+    val cpuPctSummary = if (hasC2) {
+        "PEAK C0 $peakC0Pct% · C1 $peakC1Pct% · C2 $peakC2Pct% (Total $peakTotPct%)\n" +
+            "AVG  C0 $avgC0Pct% · C1 $avgC1Pct% · C2 $avgC2Pct% (Total $avgTotPct%)"
+    } else {
+        "PEAK C0 $peakC0Pct% · C1 $peakC1Pct% (Total $peakTotPct%)\n" +
+            "AVG  C0 $avgC0Pct% · C1 $avgC1Pct% (Total $avgTotPct%)"
+    }
+    val cpuPctSeries = buildList {
+        add(ChartSeries("C0 (${peakC0Pct}%)", samples.map { it.cpuC0Pct.toFloat() }, Color(0xFFA855F7)))
+        add(ChartSeries("C1 (${peakC1Pct}%)", samples.map { it.cpuC1Pct.toFloat() }, Color(0xFF22D3EE)))
+        if (hasC2) {
+            add(ChartSeries("C2 (${peakC2Pct}%)", samples.map { it.cpuC2Pct.toFloat() }, Color(0xFFF97316)))
+        }
+    }
     charts.add(
         SessionChartModel(
             key = "chart_cpu_pct",
             title = "CPU Usage (%)",
-            subtitle = "Tap a cluster chip to isolate",
-            series = listOf(
-                ChartSeries("Cluster 0", samples.map { it.cpuC0Pct.toFloat() }, Color(0xFFA855F7)),
-                ChartSeries("Cluster 1", samples.map { it.cpuC1Pct.toFloat() }, Color(0xFF22D3EE)),
-                ChartSeries("Cluster 2", samples.map { it.cpuC2Pct.toFloat() }, Color(0xFFF97316))
-            ),
+            subtitle = cpuPctSummary,
+            series = cpuPctSeries,
             leftRange = 0f to 100f,
             rightRange = null
         )
@@ -495,6 +523,9 @@ private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared 
     val peakC0 = s.maxC0Mhz
     val peakC1 = s.maxC1Mhz
     val peakC2 = s.maxC2Mhz
+    val avgC0Mhz = samples.map { it.cpuC0Mhz }.filter { it > 0 }.let { if (it.isEmpty()) 0 else it.average().toInt() }
+    val avgC1Mhz = samples.map { it.cpuC1Mhz }.filter { it > 0 }.let { if (it.isEmpty()) 0 else it.average().toInt() }
+    val avgC2Mhz = samples.map { it.cpuC2Mhz }.filter { it > 0 }.let { if (it.isEmpty()) 0 else it.average().toInt() }
     val peakCpu = maxOf(peakC0, peakC1, peakC2)
     val cpuCap = if (s.maxCpuMhz > 0) {
         maxOf(s.maxCpuMhz, peakCpu).toFloat()
@@ -502,15 +533,17 @@ private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared 
         maxOf(1000f, kotlin.math.ceil(peakCpu / 200f) * 200f)
     }
     val cpuCapTag = if (s.maxCpuMhz > 0) " · CAP ${s.maxCpuMhz} MHz" else ""
-    val peaksSummary = if (s.hasCluster2 || peakC2 > 0) {
-        "PEAK C0 ${peakC0} · C1 ${peakC1} · C2 ${peakC2} MHz${cpuCapTag}"
+    val peaksSummary = if (hasC2) {
+        "PEAK C0 $peakC0 · C1 $peakC1 · C2 $peakC2 MHz$cpuCapTag\n" +
+            "AVG  C0 $avgC0Mhz · C1 $avgC1Mhz · C2 $avgC2Mhz MHz"
     } else {
-        "PEAK C0 ${peakC0} · C1 ${peakC1} MHz${cpuCapTag}"
+        "PEAK C0 $peakC0 · C1 $peakC1 MHz$cpuCapTag\n" +
+            "AVG  C0 $avgC0Mhz · C1 $avgC1Mhz MHz"
     }
     val mhzSeries = buildList {
         add(ChartSeries("C0 (${peakC0}MHz)", samples.map { it.cpuC0Mhz.toFloat() }, Color(0xFFA855F7)))
         add(ChartSeries("C1 (${peakC1}MHz)", samples.map { it.cpuC1Mhz.toFloat() }, Color(0xFF22D3EE)))
-        if (s.hasCluster2 || peakC2 > 0) {
+        if (hasC2) {
             add(ChartSeries("C2 (${peakC2}MHz)", samples.map { it.cpuC2Mhz.toFloat() }, Color(0xFFF97316)))
         }
     }
@@ -528,7 +561,8 @@ private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared 
     val gFreqs = samples.map { it.gpuMhz }
     val gPcts = samples.map { it.gpuPct }
     val peakGpu = gFreqs.maxOrNull() ?: 0
-    val avgGpu = if (gFreqs.isEmpty()) 0 else gFreqs.average().toInt()
+    val avgGpu = gFreqs.filter { it > 0 }.let { if (it.isEmpty()) 0 else it.average().toInt() }
+    val peakLoad = gPcts.maxOrNull() ?: 0
     val avgLoad = if (gPcts.isEmpty()) 0 else gPcts.average().toInt()
     val gpuCap = if (s.maxGpuMhz > 0) {
         maxOf(s.maxGpuMhz, peakGpu).toFloat()
@@ -540,7 +574,7 @@ private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared 
         SessionChartModel(
             key = "chart_gpu",
             title = "GPU Frequency (MHz) & Usage (%)",
-            subtitle = "Freq MAX ${peakGpu} / AVG ${avgGpu} MHz${gpuCapTag} · Load AVG ${avgLoad}%",
+            subtitle = "Freq MAX $peakGpu / AVG $avgGpu MHz$gpuCapTag\nLoad PEAK $peakLoad% / AVG $avgLoad%",
             series = listOf(
                 ChartSeries("GPU Freq", gFreqs.map { it.toFloat() }, Color(0xFF93C5FD)),
                 ChartSeries("GPU Load", gPcts.map { it.toFloat() }, Color(0xFF2563EB), useRightAxis = true)
@@ -552,7 +586,7 @@ private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared 
 
     val dFreqs = samples.map { it.ddrMhz }
     val peakDdr = dFreqs.maxOrNull() ?: 0
-    val avgDdr = if (dFreqs.isEmpty()) 0 else dFreqs.average().toInt()
+    val avgDdr = dFreqs.filter { it > 0 }.let { if (it.isEmpty()) 0 else it.average().toInt() }
     val ddrCap = if (s.maxDdrMhz > 0) {
         maxOf(s.maxDdrMhz, peakDdr).toFloat()
     } else {
@@ -562,7 +596,7 @@ private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared 
         SessionChartModel(
             key = "chart_ddr",
             title = "DDR (MHz)",
-            subtitle = "MAX ${peakDdr} MHz · AVG ${avgDdr} MHz",
+            subtitle = "MAX $peakDdr MHz · AVG $avgDdr MHz",
             series = listOf(ChartSeries("DDR Freq", dFreqs.map { it.toFloat() }, Color(0xFF7DD3FC))),
             leftRange = 0f to ddrCap,
             rightRange = null,
@@ -574,11 +608,14 @@ private fun prepareSessionDetailData(s: RecordedSession): SessionDetailPrepared 
     val maxP = absP.maxOrNull() ?: 0f
     val minP = absP.minOrNull() ?: 0f
     val avgP = if (absP.isEmpty()) 0f else absP.average().toFloat()
+    val startBat = samples.first().batteryPct
+    val endBat = samples.last().batteryPct
+    val avgBat = samples.map { it.batteryPct }.average().toInt()
     charts.add(
         SessionChartModel(
             key = "chart_pwr",
             title = "Power (W) & Capacity (%)",
-            subtitle = String.format(Locale.US, "MAX %.2fW · MIN %.2fW · AVG %.2fW", maxP, minP, avgP),
+            subtitle = String.format(Locale.US, "Power MAX %.2fW · MIN %.2fW · AVG %.2fW\nBattery %d%% → %d%% (AVG %d%%)", maxP, minP, avgP, startBat, endBat, avgBat),
             series = listOf(
                 ChartSeries("Power (W)", absP, Color(0xFF93C5FD)),
                 ChartSeries("Battery %", samples.map { it.batteryPct.toFloat() }, Color(0xFF2563EB), useRightAxis = true)
@@ -621,6 +658,8 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
     var prepared by remember { mutableStateOf<SessionDetailPrepared?>(null) }
     var showNoteDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var interactiveScrub by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableStateOf<Float?>(null) }
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
 
     LaunchedEffect(path, reloadKey) {
@@ -702,6 +741,15 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
             trailing = {
                 if (s != null) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PillButton(
+                            text = if (interactiveScrub) "Scrub ON" else "Scrub",
+                            active = interactiveScrub,
+                            accentColor = Color(0xFF0A84FF)
+                        ) {
+                            val next = !interactiveScrub
+                            interactiveScrub = next
+                            scrubFraction = if (next) (scrubFraction ?: 0.5f) else null
+                        }
                         PillButton(text = "Export") { showExportDialog = true }
                         PillButton(text = "Del", accentColor = Color(0xFFEF4444)) {
                             scope.launch(Dispatchers.IO) {
@@ -722,6 +770,80 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
         }
 
         val dur = s.durationMs
+
+        // Pinned Synchronized Scrub Inspector Bar (active when Scrub button is toggled ON)
+        if (interactiveScrub && s.samples.isNotEmpty()) {
+            val activeFrac = (scrubFraction ?: 0.5f).coerceIn(0f, 1f)
+            val maxIdx = s.samples.lastIndex
+            val curIdx = (activeFrac * maxIdx).toInt().coerceIn(0, maxIdx)
+            val pt = s.samples[curIdx]
+            val tSec = (pt.elapsedMs / 1000L).toInt()
+            val tStr = if (tSec >= 60) "${tSec / 60}m${tSec % 60}s" else "${tSec}s"
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Scrub @ $tStr  (#${curIdx + 1}/${s.samples.size})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF38BDF8),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                                    .clickable {
+                                        val prev = (curIdx - 1).coerceAtLeast(0)
+                                        scrubFraction = if (maxIdx > 0) prev.toFloat() / maxIdx.toFloat() else 0f
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                            ) { Text("‹", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface) }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                                    .clickable {
+                                        val next = (curIdx + 1).coerceAtMost(maxIdx)
+                                        scrubFraction = if (maxIdx > 0) next.toFloat() / maxIdx.toFloat() else 0f
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 3.dp)
+                            ) { Text("›", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface) }
+                        }
+                    }
+                    val cpuClocks = if (s.hasCluster2 || s.maxC2Mhz > 0) {
+                        "C0 ${pt.cpuC0Pct}%/${pt.cpuC0Mhz} · C1 ${pt.cpuC1Pct}%/${pt.cpuC1Mhz} · C2 ${pt.cpuC2Pct}%/${pt.cpuC2Mhz}"
+                    } else {
+                        "C0 ${pt.cpuC0Pct}%/${pt.cpuC0Mhz} · C1 ${pt.cpuC1Pct}%/${pt.cpuC1Mhz}"
+                    }
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "FPS %.1f · FT %.1fms · GPU %dMHz/%d%% · DDR %d · %.2fW · Bat %.1f°C",
+                            pt.fps, pt.maxFrameTimeMs, pt.gpuMhz, pt.gpuPct, pt.ddrMhz, abs(pt.powerW), pt.batTempC
+                        ),
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MiuixTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "$cpuClocks  ·  CPU ${String.format(Locale.US, "%.1f°C", pt.cpuTempC)}  ·  Drag horizontally on any chart",
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
 
         LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item(key = "meta") {
@@ -826,7 +948,10 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
                         leftRange = ch.leftRange,
                         rightRange = ch.rightRange,
                         durationMs = dur,
-                        height = ch.heightDp.dp
+                        height = ch.heightDp.dp,
+                        interactive = interactiveScrub,
+                        scrubFraction = if (interactiveScrub) scrubFraction else null,
+                        onScrubFraction = if (interactiveScrub) { f -> scrubFraction = f } else null
                     )
                 }
                 item(key = "thread_stats_entry") {
@@ -1019,7 +1144,10 @@ internal fun ChartCard(
     leftRange: Pair<Float, Float>,
     rightRange: Pair<Float, Float>? = null,
     durationMs: Long,
-    height: Dp = 170.dp
+    height: Dp = 170.dp,
+    interactive: Boolean = false,
+    scrubFraction: Float? = null,
+    onScrubFraction: ((Float) -> Unit)? = null
 ) {
     var highlightedIdx by remember(title, series.size) { mutableStateOf<Int?>(null) }
 
@@ -1046,6 +1174,35 @@ internal fun ChartCard(
                     )
                 }
             }
+            if (scrubFraction != null) {
+                val sf = scrubFraction.coerceIn(0f, 1f)
+                val sec = ((durationMs / 1000f) * sf).toInt()
+                val tStr = if (sec >= 60) "${sec / 60}m${sec % 60}s" else "${sec}s"
+                val valsText = series.mapNotNull { sr ->
+                    if (sr.values.isEmpty()) return@mapNotNull null
+                    val idx = if (sr.asBars) {
+                        (sf * sr.values.size).toInt().coerceIn(0, sr.values.lastIndex)
+                    } else {
+                        ((sf * (sr.values.size - 1)) + 0.5f).toInt().coerceIn(0, sr.values.lastIndex)
+                    }
+                    val v = sr.values[idx]
+                    val shortName = sr.name.substringBefore(" (")
+                    val fmtV = if (abs(v) >= 100f || v % 1f == 0f) v.toInt().toString() else String.format(Locale.US, "%.1f", v)
+                    "$shortName: $fmtV"
+                }.joinToString(" · ")
+                if (valsText.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "@ $tStr · $valsText",
+                        fontSize = 10.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFF38BDF8),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
             TelemetryChart(
                 series = series,
@@ -1053,6 +1210,9 @@ internal fun ChartCard(
                 rightRange = rightRange,
                 totalDurationMs = durationMs,
                 highlightedIndex = highlightedIdx,
+                interactive = interactive,
+                scrubFraction = scrubFraction,
+                onScrubFraction = onScrubFraction,
                 modifier = Modifier.fillMaxWidth().height(height)
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -1852,7 +2012,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.5.1", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.5.2", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Check for Updates",
                         value = if (checkingUpdate) "Checking..." else "GitHub",

@@ -239,7 +239,7 @@ fun ChargingStatsScreen(
                     val maxT = maxOf(50f, ceil(((tVals.maxOrNull() ?: 40f) + 4f) / 5f) * 5f)
                     ChartCard(
                         title = "Temperature / Time",
-                        legend = String.format(Locale.US, "MIN %.1f°C · MAX %.1f°C", tVals.minOrNull() ?: 0f, tVals.maxOrNull() ?: 0f),
+                        legend = String.format(Locale.US, "MIN %.1f°C · MAX %.1f°C · AVG %.1f°C", tVals.minOrNull() ?: 0f, tVals.maxOrNull() ?: 0f, tVals.average().toFloat()),
                         series = listOf(ChartSeries("Bat °C", tVals, blue)),
                         leftRange = 20f to maxT,
                         rightRange = null,

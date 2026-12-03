@@ -333,10 +333,13 @@ class ReportImageExporter(private val context: Context) {
         // 1. FPS & Temperature (°C) — Dual Axis (matches app!)
         val peakFps = samples.maxOf { it.fps }
         val fpsCap = maxOf(60f, ceil(peakFps / 10f) * 10f)
+        val validBatT = samples.map { it.batTempC }.filter { it > 0.5f }
+        val avgBatT = if (validBatT.isEmpty()) 0f else validBatT.average().toFloat()
         val tempMax = maxOf(50f, ceil((samples.maxOf { it.batTempC } + 2f) / 5f) * 5f)
         out.add(
             ChartBlock(
-                "FPS & Temperature (°C)", "■ FPS (White)   ■ Temp °C (Orange)",
+                "FPS & Temperature (°C)",
+                String.format(Locale.US, "■ FPS AVG %.1f / MAX %.1f   ■ Temp AVG %.1f°C / MAX %.1f°C", s.avgFps, s.maxFps, avgBatT, s.maxTempC),
                 listOf(
                     SeriesSpec("FPS", colWhite, bucket(samples.map { it.fps }, maxPts, false)),
                     SeriesSpec("Temp", colTempOrange, bucket(samples.map { it.batTempC }, maxPts, false), useRightAxis = true)
@@ -347,51 +350,68 @@ class ReportImageExporter(private val context: Context) {
 
         // 2. Frame Time (ms) — Vertical Blue Bars (matches app!)
         val spikes = samples.flatMap { it.frameTimeSpikes.ifEmpty { listOf(it.maxFrameTimeMs) } }
-        val maxFt = spikes.maxOrNull() ?: 0f
+        val validSpikes = spikes.filter { it > 0.1f }
+        val maxFt = validSpikes.maxOrNull() ?: 0f
+        val avgFt = if (validSpikes.isEmpty()) 0f else validSpikes.average().toFloat()
         out.add(
             ChartBlock(
-                "Frame Time (ms)", String.format(Locale.US, "MAX: %.2f ms", maxFt),
+                "Frame Time (ms)", String.format(Locale.US, "AVG: %.2f ms   ·   MAX: %.2f ms", avgFt, maxFt),
                 listOf(SeriesSpec("FT", colBarBlue, bucket(spikes, 180, true), asBars = true)),
                 0f to maxOf(50f, maxFt.coerceAtMost(160f)), null, 285f
             )
         )
 
-        // 3. CPU Usage (%) — Strict 0..100% (fixes the 200% Y-axis bug!)
+        // 3. CPU Usage (%) — Strict 0..100% with PEAK + AVG for all clusters
+        val hasC2 = s.hasCluster2 || s.maxC2Mhz > 0
+        val pC0Pct = samples.maxOf { it.cpuC0Pct }
+        val pC1Pct = samples.maxOf { it.cpuC1Pct }
+        val pC2Pct = samples.maxOf { it.cpuC2Pct }
+        val aC0Pct = samples.map { it.cpuC0Pct }.average().toInt()
+        val aC1Pct = samples.map { it.cpuC1Pct }.average().toInt()
+        val aC2Pct = samples.map { it.cpuC2Pct }.average().toInt()
+        val cpuPctLegend = if (hasC2) {
+            "PEAK C0 $pC0Pct% C1 $pC1Pct% C2 $pC2Pct%  ·  AVG C0 $aC0Pct% C1 $aC1Pct% C2 $aC2Pct%"
+        } else {
+            "PEAK C0 $pC0Pct% C1 $pC1Pct%  ·  AVG C0 $aC0Pct% C1 $aC1Pct%"
+        }
         out.add(
             ChartBlock(
-                "CPU Usage (%)", "■ CPU 0~3 (Purple)   ■ CPU 4~6 (Cyan)   ■ CPU 7 (Orange)",
-                listOf(
-                    SeriesSpec("0-3", colPurple, bucket(samples.map { it.cpuC0Pct.toFloat() }, maxPts, false)),
-                    SeriesSpec("4-6", colCyan, bucket(samples.map { it.cpuC1Pct.toFloat() }, maxPts, false)),
-                    SeriesSpec("7", colOrange, bucket(samples.map { it.cpuC2Pct.toFloat() }, maxPts, false))
-                ),
+                "CPU Usage (%)", cpuPctLegend,
+                buildList {
+                    add(SeriesSpec("C0", colPurple, bucket(samples.map { it.cpuC0Pct.toFloat() }, maxPts, false)))
+                    add(SeriesSpec("C1", colCyan, bucket(samples.map { it.cpuC1Pct.toFloat() }, maxPts, false)))
+                    if (hasC2) add(SeriesSpec("C2", colOrange, bucket(samples.map { it.cpuC2Pct.toFloat() }, maxPts, false)))
+                },
                 0f to 100f, null, 300f
             )
         )
 
-        // 4. CPU Frequency (MHz) — Dynamic advertised chip max + all cluster peak clocks
+        // 4. CPU Frequency (MHz) — Dynamic advertised chip max + all cluster PEAK & AVG clocks
         val peakC0 = s.maxC0Mhz
         val peakC1 = s.maxC1Mhz
         val peakC2 = s.maxC2Mhz
+        val avgC0Mhz = samples.map { it.cpuC0Mhz }.filter { it > 0 }.let { if (it.isEmpty()) 0 else it.average().toInt() }
+        val avgC1Mhz = samples.map { it.cpuC1Mhz }.filter { it > 0 }.let { if (it.isEmpty()) 0 else it.average().toInt() }
+        val avgC2Mhz = samples.map { it.cpuC2Mhz }.filter { it > 0 }.let { if (it.isEmpty()) 0 else it.average().toInt() }
         val peakCpu = maxOf(peakC0, peakC1, peakC2)
         val cpuCap = if (s.maxCpuMhz > 0) {
             maxOf(s.maxCpuMhz, peakCpu).toFloat()
         } else {
             maxOf(1000f, ceil(peakCpu / 200f) * 200f)
         }
-        val clusterPeaksLabel = if (s.hasCluster2 || peakC2 > 0) {
-            "PEAK C0 $peakC0 · C1 $peakC1 · C2 $peakC2 MHz"
+        val clusterFreqsLabel = if (hasC2) {
+            "PEAK $peakC0/$peakC1/$peakC2  ·  AVG $avgC0Mhz/$avgC1Mhz/$avgC2Mhz MHz"
         } else {
-            "PEAK C0 $peakC0 · C1 $peakC1 MHz"
+            "PEAK $peakC0/$peakC1  ·  AVG $avgC0Mhz/$avgC1Mhz MHz"
         }
         out.add(
             ChartBlock(
-                "CPU Frequency (MHz)", "■ C0  ■ C1  ■ C2   ·   $clusterPeaksLabel",
-                listOf(
-                    SeriesSpec("C0 ($peakC0)", colPurple, bucket(samples.map { it.cpuC0Mhz.toFloat() }, maxPts, false)),
-                    SeriesSpec("C1 ($peakC1)", colCyan, bucket(samples.map { it.cpuC1Mhz.toFloat() }, maxPts, false)),
-                    SeriesSpec("C2 ($peakC2)", colOrange, bucket(samples.map { it.cpuC2Mhz.toFloat() }, maxPts, false))
-                ),
+                "CPU Frequency (MHz)", clusterFreqsLabel,
+                buildList {
+                    add(SeriesSpec("C0 ($peakC0)", colPurple, bucket(samples.map { it.cpuC0Mhz.toFloat() }, maxPts, false)))
+                    add(SeriesSpec("C1 ($peakC1)", colCyan, bucket(samples.map { it.cpuC1Mhz.toFloat() }, maxPts, false)))
+                    if (hasC2) add(SeriesSpec("C2 ($peakC2)", colOrange, bucket(samples.map { it.cpuC2Mhz.toFloat() }, maxPts, false)))
+                },
                 0f to cpuCap, null, 300f
             )
         )
@@ -400,7 +420,8 @@ class ReportImageExporter(private val context: Context) {
         val gFreqs = samples.map { it.gpuMhz }
         val gPcts = samples.map { it.gpuPct }
         val peakGpu = gFreqs.maxOrNull() ?: 0
-        val avgGpu = if (gFreqs.isEmpty()) 0 else gFreqs.average().toInt()
+        val avgGpu = gFreqs.filter { it > 0 }.let { if (it.isEmpty()) 0 else it.average().toInt() }
+        val peakLoad = gPcts.maxOrNull() ?: 0
         val avgLoad = if (gPcts.isEmpty()) 0 else gPcts.average().toInt()
         val gpuCap = if (s.maxGpuMhz > 0) {
             maxOf(s.maxGpuMhz, peakGpu).toFloat()
@@ -410,7 +431,7 @@ class ReportImageExporter(private val context: Context) {
         out.add(
             ChartBlock(
                 "GPU Frequency (MHz) & Usage (%)",
-                "■ Freq MAX $peakGpu / AVG $avgGpu MHz   ■ Load AVG $avgLoad%",
+                "■ Freq MAX $peakGpu / AVG $avgGpu MHz   ■ Load PEAK $peakLoad% / AVG $avgLoad%",
                 listOf(
                     SeriesSpec("Freq", colLightBlue, bucket(gFreqs.map { it.toFloat() }, maxPts, false)),
                     SeriesSpec("Usage", colDeepBlue, bucket(gPcts.map { it.toFloat() }, maxPts, false), useRightAxis = true)

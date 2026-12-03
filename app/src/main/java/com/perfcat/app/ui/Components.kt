@@ -4,6 +4,8 @@ import android.graphics.Paint
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +45,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +60,7 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun SubScreenHeader(
@@ -255,6 +260,9 @@ fun TelemetryChart(
     rightRange: Pair<Float, Float>? = null,
     totalDurationMs: Long = 0L,
     highlightedIndex: Int? = null,
+    interactive: Boolean = false,
+    scrubFraction: Float? = null,
+    onScrubFraction: ((Float) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val gridColor = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.14f)
@@ -265,8 +273,44 @@ fun TelemetryChart(
     val activeSeries = activeIdx?.let { series[it] }
     val textPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val reusablePath = remember { Path() }
+    val latestOnScrub by rememberUpdatedState(onScrubFraction)
+    val hasRightAxis = rightRange != null
 
-    Canvas(modifier = modifier) {
+    val gestureMod = if (interactive && onScrubFraction != null) {
+        modifier
+            .pointerInput(hasRightAxis) {
+                detectTapGestures { offset ->
+                    val padL = 34f * density
+                    val padR = if (hasRightAxis) 34f * density else 10f * density
+                    val chartW = (size.width - padL - padR).coerceAtLeast(10f)
+                    val f = ((offset.x - padL) / chartW).coerceIn(0f, 1f)
+                    latestOnScrub?.invoke(f)
+                }
+            }
+            .pointerInput(hasRightAxis) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        val padL = 34f * density
+                        val padR = if (hasRightAxis) 34f * density else 10f * density
+                        val chartW = (size.width - padL - padR).coerceAtLeast(10f)
+                        val f = ((offset.x - padL) / chartW).coerceIn(0f, 1f)
+                        latestOnScrub?.invoke(f)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val padL = 34f * density
+                        val padR = if (hasRightAxis) 34f * density else 10f * density
+                        val chartW = (size.width - padL - padR).coerceAtLeast(10f)
+                        val f = ((change.position.x - padL) / chartW).coerceIn(0f, 1f)
+                        latestOnScrub?.invoke(f)
+                    }
+                )
+            }
+    } else {
+        modifier
+    }
+
+    Canvas(modifier = gestureMod) {
         val density = this.density
         val padL = 34f * density
         val padR = if (rightRange != null) 34f * density else 10f * density
@@ -382,6 +426,65 @@ fun TelemetryChart(
                     strokeWidth = 1.1f * density,
                     pathEffect = dash
                 )
+            }
+        }
+
+        // Synchronized interactive crosshair + glowing data points (matches PerfCat Web Analyzer)
+        val sf = scrubFraction?.coerceIn(0f, 1f)
+        if (sf != null) {
+            val cx = padL + chartW * sf
+            drawLine(
+                color = Color(0xFF38BDF8).copy(alpha = 0.85f),
+                start = Offset(cx, padT),
+                end = Offset(cx, padT + chartH),
+                strokeWidth = 1.3f * density
+            )
+            for (idx in drawOrder) {
+                val s = series[idx]
+                val vals = s.values
+                if (vals.isEmpty()) continue
+                val isDimmed = activeIdx != null && activeIdx != idx
+                val dotAlpha = if (isDimmed) 0.25f else 1f
+                val minV = if (s.useRightAxis && rightRange != null) rMin else lMin
+                val maxV = if (s.useRightAxis && rightRange != null) rMax else lMax
+                val span = (maxV - minV).coerceAtLeast(0.001f)
+                val sampleIdx = if (s.asBars) {
+                    (sf * vals.size).toInt().coerceIn(0, vals.lastIndex)
+                } else {
+                    (sf * (vals.size - 1)).roundToInt().coerceIn(0, vals.lastIndex)
+                }
+                val v = vals[sampleIdx]
+                val norm = ((v - minV) / span).coerceIn(0f, 1f)
+                val dotX = if (s.asBars) {
+                    val step = chartW / vals.size.coerceAtLeast(1)
+                    padL + sampleIdx * step + maxOf(1.5f * density, step * 0.65f) / 2f
+                } else {
+                    val denom = (vals.size - 1).coerceAtLeast(1)
+                    padL + (sampleIdx / denom.toFloat()) * chartW
+                }
+                val dotY = padT + chartH * (1f - norm)
+                drawCircle(color = s.color.copy(alpha = 0.28f * dotAlpha), radius = 6.5f * density, center = Offset(dotX, dotY))
+                drawCircle(color = s.color.copy(alpha = dotAlpha), radius = 3.6f * density, center = Offset(dotX, dotY))
+                drawCircle(color = Color.White.copy(alpha = 0.92f * dotAlpha), radius = 1.6f * density, center = Offset(dotX, dotY))
+            }
+            if (totalDurationMs > 0L) {
+                val sec = ((totalDurationMs / 1000f) * sf).roundToInt()
+                val tLbl = if (sec >= 60) "${sec / 60}m${sec % 60}s" else "${sec}s"
+                val tagW = 36f * density
+                val tagH = 14f * density
+                val tagX = (cx - tagW / 2f).coerceIn(padL, padL + chartW - tagW)
+                drawRoundRect(
+                    color = Color(0xFF0A84FF).copy(alpha = 0.92f),
+                    topLeft = Offset(tagX, padT),
+                    size = Size(tagW, tagH),
+                    cornerRadius = CornerRadius(4f * density, 4f * density)
+                )
+                drawIntoCanvas { canvas ->
+                    textPaint.color = android.graphics.Color.WHITE
+                    textPaint.textSize = 8.5f * density
+                    textPaint.textAlign = Paint.Align.CENTER
+                    canvas.nativeCanvas.drawText(tLbl, tagX + tagW / 2f, padT + tagH - 3.5f * density, textPaint)
+                }
             }
         }
     }
