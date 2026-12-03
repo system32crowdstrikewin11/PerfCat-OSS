@@ -659,6 +659,7 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
     var showNoteDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var interactiveScrub by remember { mutableStateOf(false) }
+    var activeScrubChartKey by remember { mutableStateOf<String?>(null) }
     var scrubFraction by remember { mutableStateOf<Float?>(null) }
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }
 
@@ -748,7 +749,10 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
                         ) {
                             val next = !interactiveScrub
                             interactiveScrub = next
-                            scrubFraction = if (next) (scrubFraction ?: 0.5f) else null
+                            if (!next) {
+                                activeScrubChartKey = null
+                                scrubFraction = null
+                            }
                         }
                         PillButton(text = "Export") { showExportDialog = true }
                         PillButton(text = "Del", accentColor = Color(0xFFEF4444)) {
@@ -771,76 +775,100 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
 
         val dur = s.durationMs
 
-        // Pinned Synchronized Scrub Inspector Bar (active when Scrub button is toggled ON)
+        // Pinned Single-Chart Scrub Inspector Bar (focuses ONLY the touched chart at a time)
         if (interactiveScrub && s.samples.isNotEmpty()) {
-            val activeFrac = (scrubFraction ?: 0.5f).coerceIn(0f, 1f)
-            val maxIdx = s.samples.lastIndex
-            val curIdx = (activeFrac * maxIdx).toInt().coerceIn(0, maxIdx)
-            val pt = s.samples[curIdx]
-            val tSec = (pt.elapsedMs / 1000L).toInt()
-            val tStr = if (tSec >= 60) "${tSec / 60}m${tSec % 60}s" else "${tSec}s"
+            val focusedChart = prep.charts.firstOrNull { it.key == activeScrubChartKey }
+            val activeFrac = scrubFraction?.coerceIn(0f, 1f)
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                if (focusedChart == null || activeFrac == null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
                         Text(
-                            text = "Scrub @ $tStr  (#${curIdx + 1}/${s.samples.size})",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF38BDF8),
-                            modifier = Modifier.weight(1f)
+                            text = "Scrub Mode ON · Tap or drag horizontally on any single chart to inspect",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFF38BDF8)
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-                                    .clickable {
-                                        val prev = (curIdx - 1).coerceAtLeast(0)
-                                        scrubFraction = if (maxIdx > 0) prev.toFloat() / maxIdx.toFloat() else 0f
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 3.dp)
-                            ) { Text("‹", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface) }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-                                    .clickable {
-                                        val next = (curIdx + 1).coerceAtMost(maxIdx)
-                                        scrubFraction = if (maxIdx > 0) next.toFloat() / maxIdx.toFloat() else 0f
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 3.dp)
-                            ) { Text("›", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface) }
+                    }
+                } else {
+                    val maxIdx = s.samples.lastIndex
+                    val curIdx = ((activeFrac * maxIdx) + 0.5f).toInt().coerceIn(0, maxIdx)
+                    val pt = s.samples[curIdx]
+                    val tSec = ((dur / 1000f) * activeFrac + 0.5f).toInt()
+                    val tStr = if (tSec >= 60) "${tSec / 60}m${tSec % 60}s" else "${tSec}s"
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "${focusedChart.title.substringBefore(" (")} @ $tStr (#${curIdx + 1}/${s.samples.size})",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF38BDF8),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                                        .clickable {
+                                            val prev = (curIdx - 1).coerceAtLeast(0)
+                                            scrubFraction = if (maxIdx > 0) prev.toFloat() / maxIdx.toFloat() else 0f
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                                ) { Text("‹", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface) }
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.1f))
+                                        .clickable {
+                                            val next = (curIdx + 1).coerceAtMost(maxIdx)
+                                            scrubFraction = if (maxIdx > 0) next.toFloat() / maxIdx.toFloat() else 0f
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                                ) { Text("›", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MiuixTheme.colorScheme.onSurface) }
+                            }
                         }
+                        val cpuClocks = if (s.hasCluster2 || s.maxC2Mhz > 0) {
+                            "C0 ${pt.cpuC0Pct}%/${pt.cpuC0Mhz} · C1 ${pt.cpuC1Pct}%/${pt.cpuC1Mhz} · C2 ${pt.cpuC2Pct}%/${pt.cpuC2Mhz}"
+                        } else {
+                            "C0 ${pt.cpuC0Pct}%/${pt.cpuC0Mhz} · C1 ${pt.cpuC1Pct}%/${pt.cpuC1Mhz}"
+                        }
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "FPS %.1f · FT %.1fms · GPU %dMHz/%d%% · DDR %d",
+                                pt.fps, pt.maxFrameTimeMs, pt.gpuMhz, pt.gpuPct, pt.ddrMhz
+                            ),
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = String.format(
+                                Locale.US,
+                                "%.2fW · Bat %.1f°C · CPU %.1f°C · %s",
+                                abs(pt.powerW), pt.batTempC, pt.cpuTempC, cpuClocks
+                            ),
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    val cpuClocks = if (s.hasCluster2 || s.maxC2Mhz > 0) {
-                        "C0 ${pt.cpuC0Pct}%/${pt.cpuC0Mhz} · C1 ${pt.cpuC1Pct}%/${pt.cpuC1Mhz} · C2 ${pt.cpuC2Pct}%/${pt.cpuC2Mhz}"
-                    } else {
-                        "C0 ${pt.cpuC0Pct}%/${pt.cpuC0Mhz} · C1 ${pt.cpuC1Pct}%/${pt.cpuC1Mhz}"
-                    }
-                    Text(
-                        text = String.format(
-                            Locale.US,
-                            "FPS %.1f · FT %.1fms · GPU %dMHz/%d%% · DDR %d · %.2fW · Bat %.1f°C",
-                            pt.fps, pt.maxFrameTimeMs, pt.gpuMhz, pt.gpuPct, pt.ddrMhz, abs(pt.powerW), pt.batTempC
-                        ),
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MiuixTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "$cpuClocks  ·  CPU ${String.format(Locale.US, "%.1f°C", pt.cpuTempC)}  ·  Drag horizontally on any chart",
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }
@@ -941,6 +969,7 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
 
             if (prep.charts.isNotEmpty()) {
                 items(prep.charts, key = { it.key }) { ch ->
+                    val isFocusedChart = interactiveScrub && activeScrubChartKey == ch.key
                     ChartCard(
                         title = ch.title,
                         legend = ch.subtitle,
@@ -950,8 +979,11 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
                         durationMs = dur,
                         height = ch.heightDp.dp,
                         interactive = interactiveScrub,
-                        scrubFraction = if (interactiveScrub) scrubFraction else null,
-                        onScrubFraction = if (interactiveScrub) { f -> scrubFraction = f } else null
+                        scrubFraction = if (isFocusedChart) scrubFraction else null,
+                        onScrubFraction = if (interactiveScrub) { f ->
+                            activeScrubChartKey = ch.key
+                            scrubFraction = f
+                        } else null
                     )
                 }
                 item(key = "thread_stats_entry") {
@@ -1176,7 +1208,7 @@ internal fun ChartCard(
             }
             if (scrubFraction != null) {
                 val sf = scrubFraction.coerceIn(0f, 1f)
-                val sec = ((durationMs / 1000f) * sf).toInt()
+                val sec = ((durationMs / 1000f) * sf + 0.5f).toInt()
                 val tStr = if (sec >= 60) "${sec / 60}m${sec % 60}s" else "${sec}s"
                 val valsText = series.mapNotNull { sr ->
                     if (sr.values.isEmpty()) return@mapNotNull null
@@ -2012,7 +2044,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.5.2", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.5.3", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Check for Updates",
                         value = if (checkingUpdate) "Checking..." else "GitHub",
