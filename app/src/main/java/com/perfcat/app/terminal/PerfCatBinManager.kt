@@ -23,15 +23,17 @@ data class GlobalBinEntry(
  * - Automatically creates `/data/local/bin` (`0755`) in Root mode and installs `pcbin`.
  * - Uses master mount namespace (`su -mm`) + `/data_mirror` fallback for Termux linking so
  *   Android 11-16 App Data Isolation never hides `/data/data/com.termux/files/usr/bin`.
- * - Any executable placed in `/data/local/bin` is on `PATH` globally in PerfCat Terminal.
+ * - Unsets `LD_LIBRARY_PATH` & `LD_PRELOAD` when launching Termux binaries because modern
+ *   Termux (`apt-android-7`) binaries embed `DT_RUNPATH=/data/data/com.termux/files/usr/lib`
+ *   and exporting `LD_LIBRARY_PATH` breaks Android system libraries like `libandroid_runtime.so`.
  */
 object PerfCatBinManager {
     const val GLOBAL_BIN_DIR = "/data/local/bin"
-    private const val PCBIN_MARKER = "# pcbin v2"
+    private const val PCBIN_MARKER = "# pcbin v3"
 
     private val PCBIN_SCRIPT: String = """
         #!/system/bin/sh
-        # pcbin v2 - PerfCat Global Executable Manager (/data/local/bin)
+        # pcbin v3 - PerfCat Global Executable Manager (/data/local/bin)
         DIR="/data/local/bin"
         if [ ! -w "§DIR" ] && [ -n "§PERFCAT_LOCAL_BIN" ]; then
           DIR="§PERFCAT_LOCAL_BIN"
@@ -75,19 +77,20 @@ object PerfCatBinManager {
               TUSR="/data_mirror/data_ce/null/0/com.termux/files/usr"
             fi
             if [ ! -e "§TUSR/bin/§TCMD" ]; then
-              echo "Not found in Termux: §TUSR/bin/§TCMD (if on Android 11+, open a fresh +Root tab with su -mm)"
+              echo "Not found in Termux: §TUSR/bin/§TCMD (open a fresh +Root tab with su -mm)"
               exit 1
             fi
             mkdir -p "§DIR" 2>/dev/null
             chmod 0755 "§DIR" 2>/dev/null
             cat > "§DIR/§ALIAS" <<EOF
         #!/system/bin/sh
-        # perfcat-termux-wrapper
+        # perfcat-termux-wrapper v2
+        unset LD_LIBRARY_PATH LD_PRELOAD
         TUSR="/data/data/com.termux/files/usr"
         if [ ! -e "\§TUSR/bin/§TCMD" ] && [ -e "/data_mirror/data_ce/null/0/com.termux/files/usr/bin/§TCMD" ]; then
           TUSR="/data_mirror/data_ce/null/0/com.termux/files/usr"
+          export LD_LIBRARY_PATH="\§TUSR/lib"
         fi
-        export LD_LIBRARY_PATH="\§TUSR/lib\§{LD_LIBRARY_PATH:+:\§LD_LIBRARY_PATH}"
         export PREFIX="\§TUSR"
         exec "\§TUSR/bin/§TCMD" "\§@"
         EOF
@@ -168,8 +171,18 @@ object PerfCatBinManager {
             if ! grep -qF '$PCBIN_MARKER' '$GLOBAL_BIN_DIR/pcbin' 2>/dev/null; then
               printf '%s' '$b64' | base64 -d > '$GLOBAL_BIN_DIR/pcbin' 2>/dev/null
               chmod 0755 '$GLOBAL_BIN_DIR/pcbin' 2>/dev/null
+              for W in '$GLOBAL_BIN_DIR'/*; do
+                [ -f "§W" ] || continue
+                if head -n 3 "§W" 2>/dev/null | grep -qF '# perfcat-termux-wrapper' && ! head -n 3 "§W" 2>/dev/null | grep -qF 'wrapper v2'; then
+                  TMPW="§W.tmp"
+                  {
+                    printf '#!/system/bin/sh\n# perfcat-termux-wrapper v2\nunset LD_LIBRARY_PATH LD_PRELOAD\n'
+                    grep -vE '^(#!/|# perfcat-termux-wrapper|export LD_LIBRARY_PATH=)' "§W"
+                  } > "§TMPW" 2>/dev/null && mv -f "§TMPW" "§W" && chmod 0755 "§W" 2>/dev/null
+                fi
+              done
             fi
-            """.trimIndent()
+            """.trimIndent().replace("§", "$")
         )
     }
 
@@ -282,8 +295,9 @@ object PerfCatBinManager {
     }
 
     /**
-     * Checks Termux's `usr/bin` inside the global master mount namespace (`su -mm`) so Android 11-16
-     * App Data Isolation cannot hide `/data/data/com.termux` from PerfCat.
+     * Checks Termux's `usr/bin` inside the global master mount namespace (`su -mm`) and creates
+     * a clean wrapper that unsets `LD_LIBRARY_PATH` / `LD_PRELOAD` (relying on Termux's native
+     * `DT_RUNPATH` so Android system libs like `libandroid_runtime.so` never collide).
      */
     fun linkTermuxBinary(termuxCmd: String, aliasName: String = ""): Pair<Boolean, String> {
         if (!RootShell.isRootMode()) return false to "Root required to link Termux binaries into /data/local/bin"
@@ -300,12 +314,13 @@ object PerfCatBinManager {
         }
         val wrapper = """
             #!/system/bin/sh
-            # perfcat-termux-wrapper
+            # perfcat-termux-wrapper v2
+            unset LD_LIBRARY_PATH LD_PRELOAD
             TUSR="/data/data/com.termux/files/usr"
             if [ ! -e "§TUSR/bin/$cmd" ] && [ -e "/data_mirror/data_ce/null/0/com.termux/files/usr/bin/$cmd" ]; then
               TUSR="/data_mirror/data_ce/null/0/com.termux/files/usr"
+              export LD_LIBRARY_PATH="§TUSR/lib"
             fi
-            export LD_LIBRARY_PATH="§TUSR/lib§{LD_LIBRARY_PATH:+:§LD_LIBRARY_PATH}"
             export PREFIX="§TUSR"
             exec "§TUSR/bin/$cmd" "§@"
         """.trimIndent().replace("§", "$") + "\n"
