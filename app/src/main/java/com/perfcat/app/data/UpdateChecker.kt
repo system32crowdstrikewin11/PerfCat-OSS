@@ -30,14 +30,14 @@ data class AppUpdateInfo(
 
 /**
  * In-App GitHub Release Update Checker & Self-Installer:
- * - Queries `system32crowdstrikewin11/PerfCat-releases` latest release via GitHub REST API.
+ * - Queries `system32crowdstrikewin11/PerfCat-OSS` latest release via GitHub REST API.
  * - Matches the device's primary ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) to download ONLY the
  *   compact per-ABI release APK directly to cache with live progress reporting.
  * - Hands off to Android's native Package Installer via `FileProvider`.
  */
 object UpdateChecker {
-    private const val LATEST_API_URL = "https://api.github.com/repos/system32crowdstrikewin11/PerfCat-releases/releases/latest"
-    private const val RELEASES_PAGE_URL = "https://github.com/system32crowdstrikewin11/PerfCat-releases/releases/latest"
+    private const val LATEST_API_URL = "https://api.github.com/repos/system32crowdstrikewin11/PerfCat-OSS/releases/latest"
+    private const val RELEASES_PAGE_URL = "https://github.com/system32crowdstrikewin11/PerfCat-OSS/releases/latest"
     private const val UA = "PerfCat-Android-Updater"
     private const val AUTO_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
 

@@ -1,18 +1,18 @@
 <h1 align="center">PerfCat</h1>
 
 <p align="center">
-  <a href="https://github.com/system32crowdstrikewin11/PerfCat-releases/actions/workflows/build-apk.yml">
-    <img src="https://github.com/system32crowdstrikewin11/PerfCat-releases/actions/workflows/build-apk.yml/badge.svg" alt="Build APK">
+  <a href="https://github.com/system32crowdstrikewin11/PerfCat-OSS/actions/workflows/build-apk.yml">
+    <img src="https://github.com/system32crowdstrikewin11/PerfCat-OSS/actions/workflows/build-apk.yml/badge.svg" alt="Build APK">
   </a>
-  <a href="https://github.com/system32crowdstrikewin11/PerfCat-releases/releases/latest">
-    <img src="https://img.shields.io/github/v/release/system32crowdstrikewin11/PerfCat-releases?label=release&color=0ea5e9" alt="Latest Release">
+  <a href="https://github.com/system32crowdstrikewin11/PerfCat-OSS/releases/latest">
+    <img src="https://img.shields.io/github/v/release/system32crowdstrikewin11/PerfCat-OSS?label=release&color=0ea5e9" alt="Latest Release">
   </a>
-  <a href="https://github.com/system32crowdstrikewin11/PerfCat-releases/commits/main">
-    <img src="https://img.shields.io/github/commit-activity/m/system32crowdstrikewin11/PerfCat-releases?color=22c55e" alt="Commit Activity">
+  <a href="https://github.com/system32crowdstrikewin11/PerfCat-OSS/commits/main">
+    <img src="https://img.shields.io/github/commit-activity/m/system32crowdstrikewin11/PerfCat-OSS?color=22c55e" alt="Commit Activity">
   </a>
   <img src="https://img.shields.io/badge/Android-7.0%20--%2016%20(API%2024--36)-3ddc84?logo=android&logoColor=white" alt="Android 7.0 - 16">
   <img src="https://img.shields.io/badge/ABI-arm64--v8a%20%7C%20armeabi--v7a%20%7C%20x86__64-6366f1" alt="ABIs: arm64-v8a, armeabi-v7a, x86_64">
-  <a href="https://system32crowdstrikewin11.github.io/PerfCat-releases/">
+  <a href="https://system32crowdstrikewin11.github.io/PerfCat-OSS/">
     <img src="https://img.shields.io/badge/Web%20Analyzer-CSV%20%2F%20JSON-38bdf8?logo=githubpages&logoColor=white" alt="Web CSV Analyzer">
   </a>
   <a href="LICENSE">
@@ -29,8 +29,8 @@
 <br clear="left"/>
 
 <p align="center">
-  <a href="https://github.com/system32crowdstrikewin11/PerfCat-releases/releases"><b>Download Latest APK</b></a> ·
-  <a href="https://system32crowdstrikewin11.github.io/PerfCat-releases/"><b>Web CSV Analyzer</b></a> ·
+  <a href="https://github.com/system32crowdstrikewin11/PerfCat-OSS/releases"><b>Download Latest APK</b></a> ·
+  <a href="https://system32crowdstrikewin11.github.io/PerfCat-OSS/"><b>Web CSV Analyzer</b></a> ·
   <a href="#features"><b>Features</b></a> ·
   <a href="#privilege-tiers"><b>Privilege Tiers</b></a> ·
   <a href="#building-from-source"><b>Build Guide</b></a> ·
@@ -47,7 +47,7 @@
   - **MSI Afterburner / RTSS OSD**: Custom Canvas renderer with bundled RTSS condensed font (`rtss_afterburner.ttf`), color-coded `GPU`, `CPU`, `SOC`, `BAT`, `RAM`, `DDR`, `FPS`, `0.1% Low`, and `OGL`/`VK` or viewport rows, plus tap-to-cycle styles (**Dark Box** → **Dark Box + Frametime Graph** → **Transparent OSD**).
   - **Classical Monitor**, **Mini Monitor**, **Temperature Monitor**, **PC HUD**, **FPS Recorder Pill**, **Process Monitor**, and **Thread Monitor**, with adjustable size, font scale, background opacity, and per-stat visibility toggles.
 - **Synchronized FPS Recorder & Universal Log Importer** — Samples FPS and full system telemetry on a synchronized **1.0 s (1 Hz)** cycle (**500 ms / 2 Hz** in Precision Mode) using `SurfaceFlinger --latency` → `--timestats` → `gfxinfo` (or `Choreographer` in Basic Mode). Saves sessions with **AVG / MIN / MAX / 5% Low / 0.1% Low / Smoothness** KPIs, 8 dynamic chip-scaled charts, 1080p PNG report export, and CSV/JSON exports. Supports **in-app multi-file import** of **Scene CSV**, **PerfCat Detailed CSV/JSON** (current & legacy), raw `sess_*.json` backups, and **FPS Meter CSV** logs directly inside **FrameRate Stats**.
-- **Companion Web CSV Analyzer** — Drag and drop PerfCat `*_detailed.csv`, `*_summary.csv`, or `.json` files into [**PerfCat Web Analyzer**](https://system32crowdstrikewin11.github.io/PerfCat-releases/) (100% local in-browser, zero uploads) for synchronized 8-chart scrubbing, side-by-side session comparison, raw table inspection, and PNG export.
+- **Companion Web CSV Analyzer** — Drag and drop PerfCat `*_detailed.csv`, `*_summary.csv`, or `.json` files into [**PerfCat Web Analyzer**](https://system32crowdstrikewin11.github.io/PerfCat-OSS/) (100% local in-browser, zero uploads) for synchronized 8-chart scrubbing, side-by-side session comparison, raw table inspection, and PNG export.
 
 ### System Toolbox, Diagnostics & Terminal
 - **System Toolbox** — Dedicated modal utilities for everyday power-user tasks:
@@ -134,8 +134,8 @@
    ```
 2. Clone and build:
    ```bash
-   git clone https://github.com/system32crowdstrikewin11/PerfCat-releases.git
-   cd PerfCat-releases
+   git clone https://github.com/system32crowdstrikewin11/PerfCat-OSS.git
+   cd PerfCat-OSS
    chmod +x build-termux.sh gradlew
    ./build-termux.sh assembleDebug
    ```

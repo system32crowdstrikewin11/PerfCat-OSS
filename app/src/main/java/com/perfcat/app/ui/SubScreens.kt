@@ -96,7 +96,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-private const val PERFCAT_WEB_ANALYZER_URL = "https://system32crowdstrikewin11.github.io/PerfCat-releases/"
+private const val PERFCAT_WEB_ANALYZER_URL = "https://system32crowdstrikewin11.github.io/PerfCat-OSS/"
 
 private data class MemStorageSnapshot(
     val swap: SwapControlSnapshot = SwapControlSnapshot(),

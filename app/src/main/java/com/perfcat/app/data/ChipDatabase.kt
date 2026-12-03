@@ -75,7 +75,7 @@ object ChipDatabase {
     private const val MTK_BRAND_ASSETS_URL = "https://www.mediatek.com/brand-logos-chips"
     private const val CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
     private const val MAX_IMG_BYTES = 1536 * 1024
-    private const val WIKI_UA = "PerfCat/6.7.67 (https://github.com/system32crowdstrikewin11/PerfCat-releases; Android)"
+    private const val WIKI_UA = "PerfCat/6.7.67 (https://github.com/system32crowdstrikewin11/PerfCat-OSS; Android)"
     private const val BROWSER_UA = "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val ABS_IMG_URL_RE = Regex(

@@ -227,7 +227,7 @@ jobs:
 
             - Separate per-ABI release & debug APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64` — no universal fat bundle).
             - `SHA256SUMS.txt` — SHA-256 checksums for all attached APKs.
-            - **Web CSV Analyzer:** https://system32crowdstrikewin11.github.io/PerfCat-releases/
+            - **Web CSV Analyzer:** https://system32crowdstrikewin11.github.io/PerfCat-OSS/
             - **Optional Duchamp Extras:** see `docs/DUCHAMP.md`
 
             Credits: FPS backend — https://github.com/rdevz-ph/FPS-Meter-Android · MTK tooling — https://github.com/Chandan977808/Duchamp-Essential · Interactive PTY terminal (Apache 2.0) — https://github.com/termux/termux-app
@@ -266,7 +266,7 @@ jobs:
               - `PerfCat-*-x86_64-release.apk` (64-bit x86 / emulators / Chromebooks)
             - Corresponding `*-debug.apk` builds are also attached.
             - `SHA256SUMS.txt` — SHA-256 checksums for all attached APKs.
-            - **Companion Web CSV Analyzer:** https://system32crowdstrikewin11.github.io/PerfCat-releases/
+            - **Companion Web CSV Analyzer:** https://system32crowdstrikewin11.github.io/PerfCat-OSS/
             - **Device-Specific Extras (Duchamp):** see `docs/DUCHAMP.md`
 
             Credits:
