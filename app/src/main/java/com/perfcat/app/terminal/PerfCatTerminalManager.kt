@@ -143,6 +143,8 @@ object PerfCatTerminalManager {
         }
     }
 
+    @Volatile private var cachedMountMasterFlag: String? = null
+
     private fun findSuBinary(): String {
         val candidates = listOf(
             "/system/bin/su",
@@ -156,6 +158,24 @@ object PerfCatTerminalManager {
         return candidates.firstOrNull { p ->
             try { File(p).exists() } catch (_: Throwable) { false }
         } ?: "su"
+    }
+
+    private fun resolveMountMasterFlag(suBin: String): String {
+        cachedMountMasterFlag?.let { return it }
+        for (flag in listOf("-mm", "--mount-master")) {
+            val ok = try {
+                val p = ProcessBuilder(suBin, flag, "-c", "true").start()
+                p.waitFor() == 0
+            } catch (_: Throwable) {
+                false
+            }
+            if (ok) {
+                cachedMountMasterFlag = flag
+                return flag
+            }
+        }
+        cachedMountMasterFlag = ""
+        return ""
     }
 
     private fun buildIsolatedEnv(homeDir: File, binDir: File, tmpDir: File, extraPath: String = ""): Array<String> {
@@ -214,10 +234,16 @@ object PerfCatTerminalManager {
             append("export SHELL=/system/bin/sh ENV='${rootRc.absolutePath}'; exec /system/bin/sh -i")
         }
 
+        val mmFlag = resolveMountMasterFlag(suBin)
+        val suArgv = if (mmFlag.isNotEmpty()) {
+            arrayOf(suBin, mmFlag, "-c", bootstrap)
+        } else {
+            arrayOf(suBin, "-c", bootstrap)
+        }
         return TerminalSession(
             suBin,
             homeDir.absolutePath,
-            arrayOf(suBin, "-c", bootstrap),
+            suArgv,
             env,
             2000,
             client

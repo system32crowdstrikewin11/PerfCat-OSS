@@ -21,16 +21,17 @@ data class GlobalBinEntry(
 /**
  * Lightweight Global Executable Manager for PerfCat Terminal (No Bootstrap):
  * - Automatically creates `/data/local/bin` (`0755`) in Root mode and installs `pcbin`.
+ * - Uses master mount namespace (`su -mm`) + `/data_mirror` fallback for Termux linking so
+ *   Android 11-16 App Data Isolation never hides `/data/data/com.termux/files/usr/bin`.
  * - Any executable placed in `/data/local/bin` is on `PATH` globally in PerfCat Terminal.
- * - Falls back cleanly to `files/bin` when running without Root.
  */
 object PerfCatBinManager {
     const val GLOBAL_BIN_DIR = "/data/local/bin"
-    private const val PCBIN_MARKER = "# pcbin v1"
+    private const val PCBIN_MARKER = "# pcbin v2"
 
     private val PCBIN_SCRIPT: String = """
         #!/system/bin/sh
-        # pcbin v1 - PerfCat Global Executable Manager (/data/local/bin)
+        # pcbin v2 - PerfCat Global Executable Manager (/data/local/bin)
         DIR="/data/local/bin"
         if [ ! -w "§DIR" ] && [ -n "§PERFCAT_LOCAL_BIN" ]; then
           DIR="§PERFCAT_LOCAL_BIN"
@@ -69,9 +70,12 @@ object PerfCatBinManager {
               echo "Usage: pcbin link-termux <termux_cmd> [alias]"
               exit 1
             fi
-            TBIN="/data/data/com.termux/files/usr/bin/§TCMD"
-            if [ ! -e "§TBIN" ]; then
-              echo "Not found in Termux: §TBIN"
+            TUSR="/data/data/com.termux/files/usr"
+            if [ ! -e "§TUSR/bin/§TCMD" ] && [ -e "/data_mirror/data_ce/null/0/com.termux/files/usr/bin/§TCMD" ]; then
+              TUSR="/data_mirror/data_ce/null/0/com.termux/files/usr"
+            fi
+            if [ ! -e "§TUSR/bin/§TCMD" ]; then
+              echo "Not found in Termux: §TUSR/bin/§TCMD (if on Android 11+, open a fresh +Root tab with su -mm)"
               exit 1
             fi
             mkdir -p "§DIR" 2>/dev/null
@@ -79,12 +83,16 @@ object PerfCatBinManager {
             cat > "§DIR/§ALIAS" <<EOF
         #!/system/bin/sh
         # perfcat-termux-wrapper
-        export LD_LIBRARY_PATH="/data/data/com.termux/files/usr/lib\§{LD_LIBRARY_PATH:+:\§LD_LIBRARY_PATH}"
-        export PREFIX="/data/data/com.termux/files/usr"
-        exec "§TBIN" "\§@"
+        TUSR="/data/data/com.termux/files/usr"
+        if [ ! -e "\§TUSR/bin/§TCMD" ] && [ -e "/data_mirror/data_ce/null/0/com.termux/files/usr/bin/§TCMD" ]; then
+          TUSR="/data_mirror/data_ce/null/0/com.termux/files/usr"
+        fi
+        export LD_LIBRARY_PATH="\§TUSR/lib\§{LD_LIBRARY_PATH:+:\§LD_LIBRARY_PATH}"
+        export PREFIX="\§TUSR"
+        exec "\§TUSR/bin/§TCMD" "\§@"
         EOF
             chmod 0755 "§DIR/§ALIAS"
-            echo "Linked Termux command: §ALIAS -> §TBIN"
+            echo "Linked Termux command: §ALIAS -> §TUSR/bin/§TCMD"
             ;;
           remove|rm|uninstall)
             NAME="§1"
@@ -141,7 +149,6 @@ object PerfCatBinManager {
     }
 
     fun ensureGlobalBinReady(context: Context) {
-        // Always maintain local fallback pcbin inside files/bin
         try {
             val localBin = File(context.filesDir, "bin").apply { mkdirs() }
             val localPcbin = File(localBin, "pcbin")
@@ -152,7 +159,6 @@ object PerfCatBinManager {
             }
         } catch (_: Throwable) {}
 
-        // In Root mode, auto-create /data/local/bin (0755) and install /data/local/bin/pcbin
         if (!RootShell.isRootMode()) return
         val b64 = Base64.encodeToString(PCBIN_SCRIPT.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         RootShell.exec(
@@ -170,7 +176,6 @@ object PerfCatBinManager {
     fun listExecutables(context: Context): List<GlobalBinEntry> {
         val out = LinkedHashMap<String, GlobalBinEntry>()
 
-        // 1. Scan /data/local/bin
         if (RootShell.hasPrivilegedAccess()) {
             val cmd = """
                 if [ -d '$GLOBAL_BIN_DIR' ]; then
@@ -218,7 +223,6 @@ object PerfCatBinManager {
             }
         }
 
-        // 2. Include any local fallback binaries in files/bin
         val localBin = File(context.filesDir, "bin")
         if (localBin.isDirectory) {
             localBin.listFiles().orEmpty().forEach { f ->
@@ -277,6 +281,10 @@ object PerfCatBinManager {
         }
     }
 
+    /**
+     * Checks Termux's `usr/bin` inside the global master mount namespace (`su -mm`) so Android 11-16
+     * App Data Isolation cannot hide `/data/data/com.termux` from PerfCat.
+     */
     fun linkTermuxBinary(termuxCmd: String, aliasName: String = ""): Pair<Boolean, String> {
         if (!RootShell.isRootMode()) return false to "Root required to link Termux binaries into /data/local/bin"
         val cmd = sanitizeName(termuxCmd)
@@ -284,21 +292,26 @@ object PerfCatBinManager {
         if (cmd.isBlank() || alias.isBlank() || alias == "pcbin") {
             return false to "Enter a valid Termux command name (e.g. fastfetch)"
         }
-        val termuxPath = "/data/data/com.termux/files/usr/bin/$cmd"
-        val (chkRc, _) = RootShell.execWithExitCode("[ -e '$termuxPath' ]")
+        val primaryPath = "/data/data/com.termux/files/usr/bin/$cmd"
+        val mirrorPath = "/data_mirror/data_ce/null/0/com.termux/files/usr/bin/$cmd"
+        val (chkRc, _) = RootShell.execMasterMount("[ -e '$primaryPath' ] || [ -e '$mirrorPath' ]")
         if (chkRc != 0) {
-            return false to "Not found in Termux: $termuxPath"
+            return false to "Not found in Termux: $primaryPath"
         }
         val wrapper = """
             #!/system/bin/sh
             # perfcat-termux-wrapper
-            export LD_LIBRARY_PATH="/data/data/com.termux/files/usr/lib§{LD_LIBRARY_PATH:+:§LD_LIBRARY_PATH}"
-            export PREFIX="/data/data/com.termux/files/usr"
-            exec "$termuxPath" "§@"
+            TUSR="/data/data/com.termux/files/usr"
+            if [ ! -e "§TUSR/bin/$cmd" ] && [ -e "/data_mirror/data_ce/null/0/com.termux/files/usr/bin/$cmd" ]; then
+              TUSR="/data_mirror/data_ce/null/0/com.termux/files/usr"
+            fi
+            export LD_LIBRARY_PATH="§TUSR/lib§{LD_LIBRARY_PATH:+:§LD_LIBRARY_PATH}"
+            export PREFIX="§TUSR"
+            exec "§TUSR/bin/$cmd" "§@"
         """.trimIndent().replace("§", "$") + "\n"
         val b64 = Base64.encodeToString(wrapper.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val dest = "$GLOBAL_BIN_DIR/$alias"
-        val (rc, out) = RootShell.execWithExitCode(
+        val (rc, out) = RootShell.execMasterMount(
             "mkdir -p '$GLOBAL_BIN_DIR' && chmod 0755 '$GLOBAL_BIN_DIR' && printf '%s' '$b64' | base64 -d > '$dest' && chmod 0755 '$dest'"
         )
         return if (rc == 0) true to "Linked '$alias' -> Termux $cmd in $GLOBAL_BIN_DIR"
