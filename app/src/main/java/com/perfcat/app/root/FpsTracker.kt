@@ -29,12 +29,16 @@ object FpsTracker {
 
     private var timeStatsEnabled = false
     private var lastTimeStatsSampleNs = 0L
+    private var lastTimeStatsCmdDurSec = 0.04
     private var prevTsLayerName: String? = null
     private val prevTsFramesByLayer = HashMap<String, Long>(16)
 
+    private data class TsWindowEntry(val tNs: Long, val deltaFrames: Long, val elapsedSec: Double)
+
     private val retiredTs = ArrayDeque<Long>()
     private val gfxRetiredTs = ArrayDeque<Long>()
-    private val tsWindow = ArrayDeque<Pair<Long, Long>>() // (sampleMidNs, deltaFrames)
+    private val tsWindow = ArrayDeque<TsWindowEntry>()
+    private var timeStatsFallbackTicks = 0
 
     private var usingC2Fallback = false
     private var lastLatencyFps = 0f
@@ -146,8 +150,10 @@ object FpsTracker {
         lastTsFps = 0f
         lastTsFrameNs = 0L
         lastTimeStatsSampleNs = 0L
+        lastTimeStatsCmdDurSec = 0.04
         prevTsLayerName = null
         prevTsFramesByLayer.clear()
+        timeStatsFallbackTicks = 0
     }
 
     private fun isTransientOverlay(pkg: String): Boolean {
@@ -669,7 +675,7 @@ object FpsTracker {
         val newest = buf.last()
         var anchorIdx = 0
         for (i in n - 2 downTo 0) {
-            if (newest - buf[i] >= 960_000_000L) {
+            if (newest - buf[i] >= 985_000_000L) {
                 anchorIdx = i
                 break
             }
@@ -680,16 +686,23 @@ object FpsTracker {
 
         var fps = (intervals * 1_000_000_000.0 / spanNs).toFloat()
 
-        // Enforce strict 61.0 FPS upper tolerance on 60 FPS-locked games running on 120Hz panels
-        if (intervals >= 6 && fps > 61.0f && fps < 68.0f) {
+        // Prevent tiny freshly-seeded bursts (<180ms / <4 intervals) from overshooting a 60 FPS cap
+        if (spanNs < 180_000_000L && intervals < 4 && prevFps in 20f..61.5f && fps > 61.0f) {
+            fps = minOf(fps, 60.8f)
+        }
+
+        // Enforce strict <=61.0 FPS upper tolerance on 60 FPS (and <=31.0 on 30 FPS) capped games on 120Hz panels
+        if (intervals >= 4 && ((fps > 60.8f && fps < 74.0f) || (fps > 30.8f && fps < 36.0f))) {
             val deltas = ArrayList<Long>(intervals)
             for (i in anchorIdx + 1 until n) {
                 deltas.add(buf[i] - buf[i - 1])
             }
             deltas.sort()
             val medianNs = deltas[deltas.size / 2]
-            if (medianNs >= 15_900_000L) {
-                fps = minOf(fps, 61.0f)
+            if (fps > 60.8f && fps < 74.0f && medianNs >= 15_500_000L) {
+                fps = minOf(fps, 60.8f)
+            } else if (fps > 30.8f && fps < 36.0f && medianNs >= 31_500_000L) {
+                fps = minOf(fps, 30.8f)
             }
         }
 
@@ -831,14 +844,16 @@ object FpsTracker {
         avgFpsRaw: Float,
         tMidNs: Long,
         elapsedSec: Double,
+        cmdDurSec: Double,
+        prevCmdDurSec: Double,
         maxAllowedFps: Float
     ): Float {
-        if (deltaFrames > 0L) {
-            tsWindow.addLast(tMidNs to deltaFrames)
+        if (deltaFrames > 0L && elapsedSec > 0.15) {
+            tsWindow.addLast(TsWindowEntry(tMidNs, deltaFrames, elapsedSec))
             lastTsFrameNs = tMidNs
         }
-        val trimCutoff = tMidNs - 2_800_000_000L
-        while (tsWindow.size > 1 && tsWindow.first().first < trimCutoff) {
+        val trimCutoff = tMidNs - 4_500_000_000L
+        while (tsWindow.size > 1 && tsWindow.first().tNs < trimCutoff) {
             tsWindow.removeFirst()
         }
 
@@ -848,24 +863,49 @@ object FpsTracker {
             return 0f
         }
 
-        val fps: Float = when {
-            deltaFrames >= 5L && elapsedSec in 0.45..2.5 -> (deltaFrames / elapsedSec).toFloat()
-            deltaFrames > 0L && elapsedSec in 0.45..2.5 -> {
-                val totalFrames = tsWindow.sumOf { it.second }
-                val spanSec = if (tsWindow.size >= 2) {
-                    (tMidNs - tsWindow.first().first) / 1_000_000_000.0 + elapsedSec
-                } else {
-                    elapsedSec
-                }
+        var fps: Float = when {
+            deltaFrames >= 5L && elapsedSec in 0.35..2.5 -> (deltaFrames / elapsedSec).toFloat()
+            deltaFrames > 0L && elapsedSec in 0.35..2.5 -> {
+                val totalFrames = tsWindow.sumOf { it.deltaFrames }
+                val spanSec = tsWindow.sumOf { it.elapsedSec }.coerceAtLeast(elapsedSec)
                 (totalFrames / spanSec).toFloat()
             }
             tsWindow.isNotEmpty() && lastTsFps in 0.1f..4.9f -> {
-                val totalFrames = tsWindow.sumOf { it.second }
-                val spanSec = ((tMidNs - tsWindow.first().first) / 1_000_000_000.0 + 1.0).coerceAtLeast(1.0)
+                val totalFrames = tsWindow.sumOf { it.deltaFrames }
+                val spanSec = (tsWindow.sumOf { it.elapsedSec } + 1.0).coerceAtLeast(1.0)
                 minOf(lastTsFps, (totalFrames / spanSec).toFloat())
             }
             avgFpsRaw > 0.5f -> (1000.0 / ((1000.0 / avgFpsRaw) + 0.5)).toFloat()
             else -> 0f
+        }
+
+        // Guard against root shell execution-latency jitter inflating 60 FPS / 30 FPS capped games
+        // (e.g. 60 frames measured over 0.93s = 64.4 FPS) without touching real 66/90/120 FPS games!
+        if (deltaFrames >= 5L && elapsedSec in 0.35..2.5) {
+            val winFrames = tsWindow.sumOf { it.deltaFrames }
+            val winSpan = tsWindow.sumOf { it.elapsedSec }
+            val winFps = if (winSpan > 0.1) (winFrames / winSpan).toFloat() else fps
+            val errSec = (prevCmdDurSec + cmdDurSec) * 0.90 + 0.020
+
+            if (fps > 60.5f && fps < 78.0f) {
+                val lowBoundFps = (deltaFrames / (elapsedSec + errSec)).toFloat()
+                val steady60 = (tsWindow.size >= 2 && winFps <= 61.5f) ||
+                    (avgFpsRaw > 0.5f && avgFpsRaw <= 60.8f)
+                if (lowBoundFps <= 61.0f && steady60) {
+                    fps = minOf(fps, minOf(maxOf(winFps, 59.8f), 60.8f))
+                } else if (tsWindow.size >= 3 && winFps <= 60.8f) {
+                    fps = minOf(fps, 60.8f)
+                }
+            } else if (fps > 30.5f && fps < 40.0f) {
+                val lowBoundFps = (deltaFrames / (elapsedSec + errSec)).toFloat()
+                val steady30 = (tsWindow.size >= 2 && winFps <= 31.5f) ||
+                    (avgFpsRaw > 0.5f && avgFpsRaw <= 30.8f)
+                if (lowBoundFps <= 31.0f && steady30) {
+                    fps = minOf(fps, minOf(maxOf(winFps, 29.8f), 30.8f))
+                } else if (tsWindow.size >= 3 && winFps <= 30.8f) {
+                    fps = minOf(fps, 30.8f)
+                }
+            }
         }
 
         val clamped = fps.coerceIn(0f, maxAllowedFps)
@@ -884,14 +924,17 @@ object FpsTracker {
         val out = RootShell.execFps("dumpsys SurfaceFlinger --timestats -dump 2>/dev/null | grep -E 'layerName =|totalFrames =|averageFPS =' | head -n 450")
         val tAfter = SystemClock.elapsedRealtimeNanos()
         val tMid = (tBefore + tAfter) / 2L
+        val cmdDurSec = ((tAfter - tBefore).coerceAtLeast(0L)) / 1_000_000_000.0
+        val prevCmdDurSec = lastTimeStatsCmdDurSec
         val elapsedSec = if (lastTimeStatsSampleNs > 0L) {
             (tMid - lastTimeStatsSampleNs) / 1_000_000_000.0
         } else 0.0
         lastTimeStatsSampleNs = tMid
+        lastTimeStatsCmdDurSec = cmdDurSec
 
         val maxAllowedFps = maxDisplayHz + 1.0f
         if (out.isBlank()) {
-            val decayed = computeRollingTimeStatsFps(0L, 0f, tMid, elapsedSec, maxAllowedFps)
+            val decayed = computeRollingTimeStatsFps(0L, 0f, tMid, elapsedSec, cmdDurSec, prevCmdDurSec, maxAllowedFps)
             return decayed to targetPkg
         }
 
@@ -966,7 +1009,7 @@ object FpsTracker {
                     tsWindow.clear()
                     prevTsLayerName = chosen.name
                 }
-                return computeRollingTimeStatsFps(bestDelta, chosen.avgFps, tMid, elapsedSec, maxAllowedFps) to resolvedPkg
+                return computeRollingTimeStatsFps(bestDelta, chosen.avgFps, tMid, elapsedSec, cmdDurSec, prevCmdDurSec, maxAllowedFps) to resolvedPkg
             } else {
                 prevTsLayerName = chosen.name
                 val seedFps = if (chosen.avgFps > 0.5f) {
@@ -990,7 +1033,7 @@ object FpsTracker {
             return clamped to targetPkg
         }
 
-        val decayed = computeRollingTimeStatsFps(0L, 0f, tMid, elapsedSec, maxAllowedFps)
+        val decayed = computeRollingTimeStatsFps(0L, 0f, tMid, elapsedSec, cmdDurSec, prevCmdDurSec, maxAllowedFps)
         return decayed to targetPkg
     }
 
@@ -1070,6 +1113,23 @@ object FpsTracker {
             val apiOut = currentGraphicsApi.ifBlank { safeApi }
             val ft = if (tsFps >= 0.1f) 1000f / tsFps else 0f
             return FpsSample(effPkg, tsFps, apiOut, currentRenderRes, if (ft > 0f) listOf(ft) else emptyList(), ft)
+        }
+
+        // If auto-latched to TimeStats during an early splash/loading screen, periodically re-check
+        // whether the game's real SurfaceView layer is now active on SurfaceFlinger --latency.
+        if (fgPkg != null && useTimeStatsForCurrentPkg) {
+            timeStatsFallbackTicks++
+            if (timeStatsFallbackTicks >= 20) {
+                timeStatsFallbackTicks = 0
+                val (probeLayer, probeFps, probeFts) = resolveActiveLayerForPackage(fgPkg, capHz)
+                if (probeLayer != null && probeFps >= 0.5f) {
+                    useTimeStatsForCurrentPkg = false
+                    currentTargetLayer = probeLayer
+                    zeroFpsCount = 0
+                    val maxFt = probeFts.maxOrNull() ?: (1000f / probeFps)
+                    return FpsSample(fgPkg, probeFps, safeApi, currentRenderRes, probeFts, maxFt)
+                }
+            }
         }
 
         var latencySupported = false
