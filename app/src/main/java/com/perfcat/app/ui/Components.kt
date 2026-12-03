@@ -440,11 +440,11 @@ fun TelemetryChart(
                 strokeWidth = 1.3f * density
             )
             for (idx in drawOrder) {
+                if (activeIdx != null && idx != activeIdx) continue
                 val s = series[idx]
                 val vals = s.values
                 if (vals.isEmpty()) continue
-                val isDimmed = activeIdx != null && activeIdx != idx
-                val dotAlpha = if (isDimmed) 0.25f else 1f
+                val dotAlpha = 1f
                 val minV = if (s.useRightAxis && rightRange != null) rMin else lMin
                 val maxV = if (s.useRightAxis && rightRange != null) rMax else lMax
                 val span = (maxV - minV).coerceAtLeast(0.001f)

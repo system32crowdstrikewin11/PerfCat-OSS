@@ -1210,8 +1210,9 @@ internal fun ChartCard(
                 val sf = scrubFraction.coerceIn(0f, 1f)
                 val sec = ((durationMs / 1000f) * sf + 0.5f).toInt()
                 val tStr = if (sec >= 60) "${sec / 60}m${sec % 60}s" else "${sec}s"
-                val valsText = series.mapNotNull { sr ->
-                    if (sr.values.isEmpty()) return@mapNotNull null
+                val valsText = series.mapIndexedNotNull { sIdx, sr ->
+                    if (highlightedIdx != null && sIdx != highlightedIdx) return@mapIndexedNotNull null
+                    if (sr.values.isEmpty()) return@mapIndexedNotNull null
                     val idx = if (sr.asBars) {
                         (sf * sr.values.size).toInt().coerceIn(0, sr.values.lastIndex)
                     } else {
@@ -2044,7 +2045,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.5.3", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.5.4", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Check for Updates",
                         value = if (checkingUpdate) "Checking..." else "GitHub",
