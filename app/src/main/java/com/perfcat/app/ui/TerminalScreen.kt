@@ -147,7 +147,7 @@ fun TerminalScreen(
             isRoot = live.privilegeMode == PrivilegeMode.ROOT,
             onRunCommand = { cmdStr ->
                 showBinsDialog = false
-                sendRawToActive("$cmdStr")
+                sendRawToActive("$cmdStr\r")
             },
             onDismiss = { showBinsDialog = false }
         )
