@@ -219,6 +219,7 @@ class PerfCatAdbPairingService : Service() {
             stopSearch(clearSavedEndpoint = false)
             attemptRes.onSuccess { ok ->
                 if (ok) {
+                    try { com.perfcat.app.PerfCatApp.instance.prefs.adbPairedOnce = true } catch (_: Throwable) {}
                     mainHandler.post {
                         getSystemService(NotificationManager::class.java)
                             .notify(NOTIFICATION_ID, buildWorkingNotification("Paired! Starting PerfCat ADB..."))

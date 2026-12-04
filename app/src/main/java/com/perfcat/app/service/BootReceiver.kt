@@ -3,7 +3,10 @@ package com.perfcat.app.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import com.perfcat.app.PerfCatApp
+import com.perfcat.app.adb.PerfCatAdbKey
+import com.perfcat.app.adb.PerfCatWirelessStarter
 import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.KernelManager
 import com.perfcat.app.root.MtkHardware
@@ -49,6 +52,19 @@ class BootReceiver : BroadcastReceiver() {
                             KernelManager.setStorageReadAheadKb(prefs, prefs.savedReadAheadKb)
                         }
                     }
+                } else if (
+                    prefs.adbStartOnBoot &&
+                    prefs.adbAutoReconnect &&
+                    (prefs.preferredMode == "auto" || prefs.preferredMode == "adb") &&
+                    (prefs.adbPairedOnce || PerfCatAdbKey.hasStoredKey(context)) &&
+                    (
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && PerfCatWirelessStarter.hasWriteSecureSettings(context)) ||
+                        PerfCatWirelessStarter.isWirelessDebuggingEnabled(context) ||
+                        PerfCatWirelessStarter.getLegacyAdbTcpPort() > 0
+                    )
+                ) {
+                    delay(2500L)
+                    PerfCatWirelessStarter.startWirelessSyncForBoot(context)
                 }
             } finally {
                 pending.finish()

@@ -72,6 +72,7 @@ import com.perfcat.term.emulator.TerminalSession
 import com.perfcat.term.view.TerminalView
 import com.perfcat.term.view.TerminalViewClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.Card
@@ -426,8 +427,15 @@ fun AdbSetupScreen(onBack: () -> Unit) {
     var manualPort by remember { mutableStateOf("") }
     var manualCode by remember { mutableStateOf("") }
     var manualPairing by remember { mutableStateOf(false) }
+    val prefs = PerfCatApp.instance.prefs
     var netAccess by remember { mutableStateOf(NetworkAccessCheck(allowed = true)) }
     var showNetAccessDialog by remember { mutableStateOf(false) }
+    var showStarterDialog by remember { mutableStateOf(false) }
+    var autoReconnect by remember { mutableStateOf(prefs.adbAutoReconnect) }
+    var startOnBoot by remember { mutableStateOf(prefs.adbStartOnBoot) }
+    var hasSecurePerm by remember { mutableStateOf(false) }
+    var wadbEnabled by remember { mutableStateOf(false) }
+    var hasPairedKey by remember { mutableStateOf(false) }
 
     fun verifyNetworkAllowedOrPrompt(onAllowed: () -> Unit) {
         scope.launch(Dispatchers.IO) {
@@ -453,11 +461,81 @@ fun AdbSetupScreen(onBack: () -> Unit) {
         val chk = withContext(Dispatchers.IO) {
             scriptPath = AdbBridge.prepareStartScript(context)
             val c = PerfCatAdbPorts.checkNetworkSocketAccess(context)
-            if (c.allowed) AdbBridge.probeNow()
+            val alive = if (c.allowed) AdbBridge.probeNow() else false
             wirelessTcpOn = AdbBridge.isWirelessAdbTcpActive()
+            hasSecurePerm = PerfCatWirelessStarter.hasWriteSecureSettings(context)
+            wadbEnabled = PerfCatWirelessStarter.isWirelessDebuggingEnabled(context)
+            hasPairedKey = prefs.adbPairedOnce || PerfCatAdbKey.hasStoredKey(context)
+            if (c.allowed && !alive && !isRoot) {
+                PerfCatWirelessStarter.maybeAutoReconnectAsync(context, forceCheck = true)
+            }
             c
         }
         netAccess = chk
+    }
+
+    LaunchedEffect(adbState.connected, wirelessState.succeeded) {
+        hasSecurePerm = PerfCatWirelessStarter.hasWriteSecureSettings(context)
+        wadbEnabled = PerfCatWirelessStarter.isWirelessDebuggingEnabled(context)
+        hasPairedKey = prefs.adbPairedOnce || PerfCatAdbKey.hasStoredKey(context)
+    }
+
+    LaunchedEffect(showStarterDialog, wirelessState.running, wirelessState.succeeded) {
+        if (showStarterDialog && !wirelessState.running && wirelessState.succeeded) {
+            delay(2000L)
+            showStarterDialog = false
+        }
+    }
+
+    if (showStarterDialog) {
+        Dialog(onDismissRequest = { if (!wirelessState.running) showStarterDialog = false }) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "PerfCat Wireless Starter",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MiuixTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = when {
+                                wirelessState.running -> "CONNECTING"
+                                wirelessState.succeeded -> "READY"
+                                else -> "FAILED"
+                            },
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = when {
+                                wirelessState.running -> Color(0xFF38BDF8)
+                                wirelessState.succeeded -> Color(0xFF22C55E)
+                                else -> Color(0xFFEF4444)
+                            }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF0A0C10))
+                            .padding(12.dp)
+                    ) {
+                        val logOut = wirelessState.log.trimEnd().ifBlank { "Starting Wireless ADB..." } +
+                            if (!wirelessState.running && wirelessState.succeeded) "\n\nService started, closing automatically in 2s..." else ""
+                        Text(
+                            text = logOut,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (wirelessState.succeeded) Color(0xFF86EFAC) else Color(0xFFE2E8F0)
+                        )
+                    }
+                    if (!wirelessState.running) {
+                        PillButton(text = "Close", modifier = Modifier.fillMaxWidth()) { showStarterDialog = false }
+                    }
+                }
+            }
+        }
     }
 
     if (showNetAccessDialog) {
@@ -666,14 +744,58 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                                 ) { openWirelessDevOptions() }
                             }
 
+                            // Shizuku-style Auto-Reconnect & Self-Start status + toggles
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.055f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "Key: ${if (hasPairedKey) "Paired (perfcat)" else "Not paired yet"} · WADB: ${if (wadbEnabled) "ON" else "OFF"}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (hasPairedKey) Color(0xFF22C55E) else Color(0xFFEAB308)
+                                    )
+                                    Text(
+                                        text = "WRITE_SECURE_SETTINGS: ${if (hasSecurePerm) "Granted (can auto-enable WADB & self-start)" else "Auto-granted on first ADB start"}",
+                                        fontSize = 10.5.sp,
+                                        color = if (hasSecurePerm) Color(0xFF38BDF8) else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                                    )
+                                }
+                            }
+
+                            MiuixSwitchRow(
+                                title = "Instant Auto-Reconnect",
+                                summary = "Auto-starts ADB mode on launch/resume whenever Wireless Debugging is ON (or auto-enables it when permitted)",
+                                checked = autoReconnect
+                            ) { on ->
+                                autoReconnect = on
+                                prefs.adbAutoReconnect = on
+                            }
+
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                MiuixSwitchRow(
+                                    title = "Start Wireless ADB on Boot",
+                                    summary = "Auto-enables Wireless Debugging & restarts PerfCat ADB after reboot (Android 13+)",
+                                    checked = startOnBoot
+                                ) { on ->
+                                    startOnBoot = on
+                                    prefs.adbStartOnBoot = on
+                                }
+                            }
+
                             PillButton(
-                                text = if (wirelessState.running) "Connecting via Wireless ADB..." else "2. Start via Wireless Debugging",
+                                text = if (wirelessState.running) "Connecting via Wireless ADB..." else if (hasPairedKey) "Start / Reconnect Wireless ADB" else "2. Start via Wireless Debugging",
                                 active = true,
                                 accentColor = Color(0xFF22C55E),
                                 enabled = !wirelessState.running,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 verifyNetworkAllowedOrPrompt {
+                                    showStarterDialog = true
                                     PerfCatWirelessStarter.startWirelessAsync(context) { ok, msg ->
                                         scope.launch(Dispatchers.Main) {
                                             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
@@ -766,16 +888,24 @@ fun AdbSetupScreen(onBack: () -> Unit) {
                                             withContext(Dispatchers.Main) {
                                                 manualPairing = false
                                                 val ok = res.getOrDefault(false)
-                                                val msg = if (ok) {
+                                                if (ok) {
                                                     manualCode = ""
-                                                    "Paired as 'perfcat'! Now tap '2. Start via Wireless Debugging'."
+                                                    prefs.adbPairedOnce = true
+                                                    hasPairedKey = true
+                                                    showStarterDialog = true
+                                                    Toast.makeText(context, "Paired! Auto-starting Wireless ADB...", Toast.LENGTH_SHORT).show()
+                                                    PerfCatWirelessStarter.startWirelessAsync(context) { started, startMsg ->
+                                                        scope.launch(Dispatchers.Main) {
+                                                            Toast.makeText(context, startMsg, Toast.LENGTH_LONG).show()
+                                                        }
+                                                    }
                                                 } else {
-                                                    when (val err = res.exceptionOrNull()) {
+                                                    val msg = when (val err = res.exceptionOrNull()) {
                                                         is PerfCatInvalidPairingCodeException -> "Wrong 6-digit pairing code"
                                                         else -> "Pair failed: ${err?.message ?: "unknown error"}"
                                                     }
+                                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                                 }
-                                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                             }
                                         }
                                     }

@@ -154,6 +154,21 @@ class PrefsStore(context: Context) {
             .apply()
     }
 
+    /** Set automatically once Wireless Debugging pairing or ADB daemon connection succeeds */
+    var adbPairedOnce: Boolean
+        get() = prefs.getBoolean("adb_paired_once", false)
+        set(v) = prefs.edit().putBoolean("adb_paired_once", v).apply()
+
+    /** Automatically reconnect Wireless ADB on app launch/resume when already paired (Shizuku-style) */
+    var adbAutoReconnect: Boolean
+        get() = prefs.getBoolean("adb_auto_reconnect", true)
+        set(v) = prefs.edit().putBoolean("adb_auto_reconnect", v).apply()
+
+    /** Automatically start Wireless ADB daemon on boot (Android 13+ with WRITE_SECURE_SETTINGS) */
+    var adbStartOnBoot: Boolean
+        get() = prefs.getBoolean("adb_start_on_boot", true)
+        set(v) = prefs.edit().putBoolean("adb_start_on_boot", v).apply()
+
     /** Per-install random auth token for localhost ADB loopback daemon */
     val adbAuthToken: String
         get() {

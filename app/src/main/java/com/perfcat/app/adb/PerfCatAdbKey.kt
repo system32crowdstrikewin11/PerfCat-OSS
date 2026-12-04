@@ -51,6 +51,17 @@ class PerfCatAdbKey(context: Context, name: String = "perfcat") {
         private const val IV_SIZE = 12
         private const val TAG_SIZE = 16
 
+        fun hasStoredKey(context: Context): Boolean {
+            return try {
+                !context.applicationContext
+                    .getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+                    .getString(PREF_KEY, null)
+                    .isNullOrBlank()
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
         private const val MODULUS_BYTES = 2048 / 8
         private const val MODULUS_WORDS = MODULUS_BYTES / 4
         private const val RSA_PUBKEY_WIRE_SIZE = 524

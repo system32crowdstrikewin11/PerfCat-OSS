@@ -80,9 +80,11 @@ object AdbBridge {
             DST="/data/local/tmp/perfcat_adb_native"
             PFILE="$portFilePath"
 
-            echo "[PerfCat] Granting overlay & notification permissions..."
+            echo "[PerfCat] Granting overlay, notification & WRITE_SECURE_SETTINGS permissions..."
             appops set "${'$'}PKG" SYSTEM_ALERT_WINDOW allow 2>/dev/null
             pm grant "${'$'}PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null
+            pm grant "${'$'}PKG" android.permission.WRITE_SECURE_SETTINGS 2>/dev/null
+            settings put global adb_allowed_connection_time 0 2>/dev/null
             dumpsys deviceidle whitelist +"${'$'}PKG" >/dev/null 2>&1
 
             echo "[PerfCat] Starting ADB telemetry & shell daemon on 127.0.0.1:${'$'}PORT+ (uid=${'$'}(id -u))..."
@@ -99,7 +101,9 @@ object AdbBridge {
             else
               echo "[PerfCat] ERROR: Native binary not found at ${'$'}SRC"
             fi
-            am start -n "${'$'}PKG/.ui.MainActivity" >/dev/null 2>&1
+            if [ "${'$'}1" != "--no-launch" ]; then
+              am start -n "${'$'}PKG/.ui.MainActivity" >/dev/null 2>&1
+            fi
             echo "[PerfCat] Done."
         """.trimIndent() + "\n"
 
@@ -153,6 +157,7 @@ object AdbBridge {
             activePort = foundPort
             lastAlive = true
             cachedUid = foundUid
+            try { PerfCatApp.instance.prefs.adbPairedOnce = true } catch (_: Throwable) {}
         } else {
             lastAlive = false
             cachedUid = -1

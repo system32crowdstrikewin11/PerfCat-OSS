@@ -59,6 +59,7 @@ import com.perfcat.app.data.UpdateChecker
 import com.perfcat.app.root.DeviceCaps
 import com.perfcat.app.root.PrivilegeMode
 import com.perfcat.app.root.RootShell
+import com.perfcat.app.adb.PerfCatWirelessStarter
 import com.perfcat.app.root.AdbBridge
 import com.perfcat.app.root.PcSimulator
 import com.perfcat.app.root.ShizukuBridge
@@ -146,13 +147,32 @@ class MainActivity : ComponentActivity() {
                 UiRendererController.maybeAutoApplyOnColdLaunch(packageName)
             } else {
                 ShizukuBridge.refreshState()
+                val autoStartingAdb = if (!ShizukuBridge.isBinderAlive()) {
+                    PerfCatWirelessStarter.maybeAutoReconnectAsync(
+                        context = this@MainActivity,
+                        forceCheck = true
+                    ) { ok, _ ->
+                        if (ok) {
+                            RootShell.grantOverlayPermissions(packageName)
+                            runOnUiThread {
+                                Toast.makeText(
+                                    this@MainActivity,
+                                    "PerfCat: Wireless ADB auto-connected!",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
+                } else {
+                    false
+                }
                 withContext(Dispatchers.Main) {
                     if (ShizukuBridge.isBinderAlive() && !ShizukuBridge.isPermissionGranted()) {
                         ShizukuBridge.requestPermission()
-                    } else if (!ShizukuBridge.isBinderAlive() && PerfCatApp.instance.prefs.preferredMode != "basic") {
+                    } else if (!ShizukuBridge.isBinderAlive() && !autoStartingAdb && PerfCatApp.instance.prefs.preferredMode != "basic") {
                         Toast.makeText(
                             this@MainActivity,
-                            "PerfCat: Running in Basic Mode (connect Shizuku or Root for full tools)",
+                            "PerfCat: Running in Basic Mode (connect Shizuku, Wireless ADB, or Root)",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -176,6 +196,20 @@ class MainActivity : ComponentActivity() {
         CoroutineScope(Dispatchers.IO).launch {
             val ignored = BatteryOptHelper.isIgnoringBatteryOptimizations(this@MainActivity)
             withContext(Dispatchers.Main) { batteryOptIgnored = ignored }
+            if (RootShell.activeMode() == PrivilegeMode.BASIC && !ShizukuBridge.isBinderAlive()) {
+                PerfCatWirelessStarter.maybeAutoReconnectAsync(this@MainActivity) { ok, _ ->
+                    if (ok) {
+                        RootShell.grantOverlayPermissions(packageName)
+                        runOnUiThread {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "PerfCat: Wireless ADB auto-connected!",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            }
         }
         ShizukuBridge.refreshState()
         if (ShizukuBridge.isBinderAlive() && ShizukuBridge.isPermissionGranted()) {
@@ -224,6 +258,9 @@ private fun PerfCatRootShell(
     val shizukuBound by remember {
         ShizukuBridge.state.map { it.serviceBound }.distinctUntilChanged()
     }.collectAsState(initial = ShizukuBridge.state.value.serviceBound)
+    val adbConnected by remember {
+        AdbBridge.state.map { it.connected }.distinctUntilChanged()
+    }.collectAsState(initial = AdbBridge.state.value.connected)
 
     var showPowerMenu by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
@@ -239,9 +276,9 @@ private fun PerfCatRootShell(
         }
     }
 
-    // Trigger immediate telemetry refresh as soon as Shizuku service connects
-    LaunchedEffect(shizukuBound) {
-        if (shizukuBound) {
+    // Trigger immediate telemetry refresh as soon as Shizuku or Wireless ADB connects
+    LaunchedEffect(shizukuBound, adbConnected) {
+        if (shizukuBound || adbConnected) {
             RootShell.invalidatePrivilegeCache()
             repo.triggerImmediateRefresh()
         }
