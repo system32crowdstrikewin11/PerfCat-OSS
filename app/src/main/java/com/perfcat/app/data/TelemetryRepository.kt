@@ -196,6 +196,17 @@ class TelemetryRepository(
         scope.launch { runTelemetryTick() }
     }
 
+    fun triggerProcessRefreshNow() {
+        scope.launch {
+            try {
+                if (RootShell.hasPrivilegedAccess()) {
+                    latestProcs = MtkHardware.readAllProcesses(limit = 180)
+                    runTelemetryTick()
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun publishFpsImmediately(sample: FpsTracker.FpsSample) {
         latestFpsSample = sample
         val low01 = updateLivePointOneLow(sample)
@@ -242,7 +253,7 @@ class TelemetryRepository(
             while (isActive) {
                 try {
                     if (RootShell.hasPrivilegedAccess()) {
-                        if (includeProcesses || prefs.overlayProcess) {
+                        if (includeProcesses || prefs.overlayProcess || prefs.overlayProcessMgr) {
                             latestProcs = MtkHardware.readAllProcesses(limit = 180)
                         }
                         val recordingNow = recorder.isRecording.value

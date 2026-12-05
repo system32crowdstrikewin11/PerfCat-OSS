@@ -72,6 +72,7 @@ fun MonitorsScreen(onBack: () -> Unit) {
     var afterburner by remember { mutableStateOf(prefs.overlayAfterburner) }
     var pcHud by remember { mutableStateOf(prefs.overlayPcHud) }
     var proc by remember { mutableStateOf(prefs.overlayProcess) }
+    var procMgr by remember { mutableStateOf(prefs.overlayProcessMgr) }
     var thread by remember { mutableStateOf(prefs.overlayThread) }
     var mini by remember { mutableStateOf(prefs.overlayMini) }
     var fpsPill by remember { mutableStateOf(prefs.overlayFpsPill) }
@@ -126,7 +127,7 @@ fun MonitorsScreen(onBack: () -> Unit) {
             trailing = {
                 PillButton(text = "Hide All") {
                     prefs.disableAllOverlays()
-                    classical = false; afterburner = false; pcHud = false; proc = false; thread = false; mini = false; fpsPill = false; temp = false
+                    classical = false; afterburner = false; pcHud = false; proc = false; procMgr = false; thread = false; mini = false; fpsPill = false; temp = false
                     OverlayService.sync(context)
                 }
             }
@@ -181,7 +182,10 @@ fun MonitorsScreen(onBack: () -> Unit) {
                     MonitorRow(PcIcon.OVERVIEW, Color(0xFFF59E0B), "Classical Monitor", "Compact 3-ring pill by default · tap overlay to expand full stats", classical) { v ->
                         classical = v; prefs.overlayClassical = v; ensureOverlayAndSync(v)
                     }
-                    MonitorRow(PcIcon.PROCESS, Color(0xFF22C55E), "Process Monitor", "Top running processes sorted by live CPU usage", proc) { v ->
+                    MonitorRow(PcIcon.PROCESS, Color(0xFF38BDF8), "Process Manager HUD", "Floating top apps card: icons, PID, RAM (MB), CPU & GPU · tap to switch sort", procMgr) { v ->
+                        procMgr = v; prefs.overlayProcessMgr = v; ensureOverlayAndSync(v)
+                    }
+                    MonitorRow(PcIcon.PROCESS, Color(0xFF22C55E), "Process Monitor (Compact)", "Compact 6-line text list sorted by live CPU usage", proc) { v ->
                         proc = v; prefs.overlayProcess = v; ensureOverlayAndSync(v)
                     }
                     MonitorRow(PcIcon.THREAD, Color(0xFF06B6D4), "Thread Monitor", "Heaviest CPU threads for the foreground app", thread) { v ->

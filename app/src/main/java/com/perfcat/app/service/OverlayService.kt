@@ -77,6 +77,7 @@ class OverlayService : Service() {
 
     private var afterburnerView: AfterburnerOverlayView? = null
     private var pcHudView: PcHudOverlayView? = null
+    private var procMgrView: ProcessManagerOverlayView? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -482,11 +483,31 @@ class OverlayService : Service() {
             safeRemove(pcHudView); pcHudView = null
         }
 
+        if (p.overlayProcessMgr && procMgrView == null) {
+            val pmv = ProcessManagerOverlayView(this).apply {
+                applyCustomization(p)
+            }
+            val lp = overlayParams("proc_mgr", dp(12f), dp(96f))
+            attachDraggable(pmv, lp, "proc_mgr") {
+                val nextMode = (app.prefs.procOverlayMode + 1) % 4
+                app.prefs.procOverlayMode = nextMode
+                pmv.displayMode = nextMode
+                Toast.makeText(this, "Process Manager HUD: ${pmv.modeLabel()}", Toast.LENGTH_SHORT).show()
+            }
+            if (safeAddView(pmv, lp)) {
+                procMgrView = pmv
+                app.repository.triggerProcessRefreshNow()
+            }
+        } else if (!p.overlayProcessMgr && procMgrView != null) {
+            safeRemove(procMgrView); procMgrView = null
+        }
+
         // Apply live overlay customization (size, text scale, backdrop opacity, stat toggles) to active overlays!
         val tScale = p.overlayTextScale * p.overlayScale
         val bgAlpha = ((p.overlayBgAlphaPct * 255) / 100).coerceIn(0, 255)
         afterburnerView?.applyCustomization(p)
         pcHudView?.applyCustomization(p)
+        procMgrView?.applyCustomization(p)
         miniText?.let { it.textSize = (8.5f * tScale).coerceIn(6.5f, 16f); it.background?.alpha = bgAlpha }
         tempText?.let { it.textSize = (8.0f * tScale).coerceIn(6.5f, 15f); it.background?.alpha = bgAlpha }
         fpsPillText?.let { it.textSize = (10.5f * tScale).coerceIn(7.5f, 18f); it.background?.alpha = bgAlpha.coerceAtLeast(100) }
@@ -612,10 +633,11 @@ class OverlayService : Service() {
 
         afterburnerView?.updateTelemetry(s)
         pcHudView?.updateTelemetry(s)
+        procMgrView?.updateTelemetry(s)
     }
 
     private fun setAllVisibility(vis: Int) {
-        listOfNotNull(miniView, classicalView, afterburnerView, pcHudView, tempView, fpsPillView, procView, threadView).forEach { it.visibility = vis }
+        listOfNotNull(miniView, classicalView, afterburnerView, pcHudView, procMgrView, tempView, fpsPillView, procView, threadView).forEach { it.visibility = vis }
     }
 
     private fun removeAllOverlays() {
@@ -627,6 +649,7 @@ class OverlayService : Service() {
         safeRemove(threadView); threadView = null
         safeRemove(afterburnerView); afterburnerView = null
         safeRemove(pcHudView); pcHudView = null
+        safeRemove(procMgrView); procMgrView = null
     }
 
     private fun safeRemove(v: View?) {

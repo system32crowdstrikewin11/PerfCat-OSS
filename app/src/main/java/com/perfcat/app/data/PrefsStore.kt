@@ -17,6 +17,15 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("ov_process", false)
         set(v) = prefs.edit().putBoolean("ov_process", v).apply()
 
+    var overlayProcessMgr: Boolean
+        get() = prefs.getBoolean("ov_process_mgr", false)
+        set(v) = prefs.edit().putBoolean("ov_process_mgr", v).apply()
+
+    /** 0 = Apps CPU, 1 = Apps RAM, 2 = All CPU, 3 = All RAM */
+    var procOverlayMode: Int
+        get() = prefs.getInt("ov_proc_mgr_mode", 0).coerceIn(0, 3)
+        set(v) = prefs.edit().putInt("ov_proc_mgr_mode", v.coerceIn(0, 3)).apply()
+
     var overlayThread: Boolean
         get() = prefs.getBoolean("ov_thread", false)
         set(v) = prefs.edit().putBoolean("ov_thread", v).apply()
@@ -197,7 +206,7 @@ class PrefsStore(context: Context) {
     }
 
     fun anyOverlayEnabled(): Boolean =
-        overlayClassical || overlayAfterburner || overlayPcHud || overlayProcess || overlayThread || overlayMini || overlayFpsPill || overlayTemp
+        overlayClassical || overlayAfterburner || overlayPcHud || overlayProcess || overlayProcessMgr || overlayThread || overlayMini || overlayFpsPill || overlayTemp
 
     fun disableAllOverlays() {
         prefs.edit()
@@ -205,6 +214,7 @@ class PrefsStore(context: Context) {
             .putBoolean("ov_afterburner", false)
             .putBoolean("ov_pc_hud", false)
             .putBoolean("ov_process", false)
+            .putBoolean("ov_process_mgr", false)
             .putBoolean("ov_thread", false)
             .putBoolean("ov_mini", false)
             .putBoolean("ov_fps_pill", false)
