@@ -77,7 +77,6 @@ fun TunerScreen(isVisible: Boolean = true, onOpenMtkExclusive: () -> Unit = {}) 
     var reloadKey by remember { mutableIntStateOf(0) }
     var state by remember { mutableStateOf(TunerState()) }
     var bootEnabled by remember { mutableStateOf(prefs.applyOnBoot) }
-    var activeProfile by remember { mutableStateOf(prefs.savedGpuProfile) }
 
     var choicePrompt by remember { mutableStateOf<ChoicePrompt?>(null) }
     var cpusetPrompt by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -167,7 +166,7 @@ fun TunerScreen(isVisible: Boolean = true, onOpenMtkExclusive: () -> Unit = {}) 
             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 MiuixSwitchRow(
                     title = "Apply Tuner on Boot",
-                    summary = "Reapply saved cluster bounds, governors & GPU profile after reboot",
+                    summary = "Reapply saved CPU cluster bounds & governors after reboot",
                     checked = bootEnabled
                 ) { checked ->
                     bootEnabled = checked
@@ -273,35 +272,19 @@ fun TunerScreen(isVisible: Boolean = true, onOpenMtkExclusive: () -> Unit = {}) 
         item(key = "gpu") {
             SmallTitle(text = "GPU — ${live.gpuRenderer} (${live.gpuFreqMhz} MHz)")
             Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        GpuProfileBtn("Stock Balanced", activeProfile == "stock", Modifier.weight(1f)) {
-                            activeProfile = "stock"
-                            scope.launch(Dispatchers.IO) { MtkHardware.applyGpuProfile(prefs, "stock"); withContext(Dispatchers.Main) { reloadKey++ } }
-                        }
-                        GpuProfileBtn("Gaming Dynamic", activeProfile == "gaming", Modifier.weight(1f)) {
-                            activeProfile = "gaming"
-                            scope.launch(Dispatchers.IO) { MtkHardware.applyGpuProfile(prefs, "gaming"); withContext(Dispatchers.Main) { reloadKey++ } }
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        GpuProfileBtn("Battery Saver", activeProfile == "battery", Modifier.weight(1f)) {
-                            activeProfile = "battery"
-                            scope.launch(Dispatchers.IO) { MtkHardware.applyGpuProfile(prefs, "battery"); withContext(Dispatchers.Main) { reloadKey++ } }
-                        }
-                        GpuProfileBtn("Extreme Beast", activeProfile == "extreme", Modifier.weight(1f), Color(0xFFEF4444)) {
-                            activeProfile = "extreme"
-                            scope.launch(Dispatchers.IO) { MtkHardware.applyGpuProfile(prefs, "extreme"); withContext(Dispatchers.Main) { reloadKey++ } }
-                        }
-                    }
-                }
-
                 MiuixValueRow("GPU Min Freq", state.gpu.formatMhz(state.gpu.minFreqRaw)) {
                     val freqs = state.gpu.availableFreqsRaw
                     if (freqs.isEmpty()) return@MiuixValueRow
                     choicePrompt = ChoicePrompt("GPU Min Freq", freqs.map { state.gpu.formatMhz(it) }, freqs.indexOf(state.gpu.minFreqRaw)) { idx ->
                         val f = freqs[idx]
-                        scope.launch(Dispatchers.IO) { MtkHardware.applyGpuBounds(f, maxOf(f, state.gpu.maxFreqRaw)); withContext(Dispatchers.Main) { reloadKey++ } }
+                        scope.launch(Dispatchers.IO) {
+                            val ok = MtkHardware.applyGpuBounds(f, maxOf(f, state.gpu.maxFreqRaw))
+                            PerfCatApp.instance.repository.triggerImmediateRefresh()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, if (ok) "GPU Min -> ${state.gpu.formatMhz(f)}" else "GPU Min write failed", Toast.LENGTH_SHORT).show()
+                                reloadKey++
+                            }
+                        }
                     }
                 }
 
@@ -310,7 +293,14 @@ fun TunerScreen(isVisible: Boolean = true, onOpenMtkExclusive: () -> Unit = {}) 
                     if (freqs.isEmpty()) return@MiuixValueRow
                     choicePrompt = ChoicePrompt("GPU Max Freq", freqs.map { state.gpu.formatMhz(it) }, freqs.indexOf(state.gpu.maxFreqRaw)) { idx ->
                         val f = freqs[idx]
-                        scope.launch(Dispatchers.IO) { MtkHardware.applyGpuBounds(minOf(state.gpu.minFreqRaw, f), f); withContext(Dispatchers.Main) { reloadKey++ } }
+                        scope.launch(Dispatchers.IO) {
+                            val ok = MtkHardware.applyGpuBounds(minOf(state.gpu.minFreqRaw, f), f)
+                            PerfCatApp.instance.repository.triggerImmediateRefresh()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(context, if (ok) "GPU Max -> ${state.gpu.formatMhz(f)}" else "GPU Max write failed", Toast.LENGTH_SHORT).show()
+                                reloadKey++
+                            }
+                        }
                     }
                 }
 
@@ -326,9 +316,18 @@ fun TunerScreen(isVisible: Boolean = true, onOpenMtkExclusive: () -> Unit = {}) 
                     val sel = if (state.gpu.minFreqRaw == state.gpu.maxFreqRaw) (freqs.indexOf(state.gpu.maxFreqRaw) + 1) else 0
                     choicePrompt = ChoicePrompt("GPU Speed Lock", labels, sel) { idx ->
                         scope.launch(Dispatchers.IO) {
-                            if (idx == 0) MtkHardware.applyGpuBounds(freqs.first(), freqs.last())
-                            else { val f = freqs[idx - 1]; MtkHardware.applyGpuBounds(f, f) }
-                            withContext(Dispatchers.Main) { reloadKey++ }
+                            val ok = if (idx == 0) {
+                                MtkHardware.applyGpuBounds(freqs.first(), freqs.last(), resetToStock = true)
+                            } else {
+                                val f = freqs[idx - 1]
+                                MtkHardware.applyGpuBounds(f, f)
+                            }
+                            PerfCatApp.instance.repository.triggerImmediateRefresh()
+                            withContext(Dispatchers.Main) {
+                                val msg = if (idx == 0) "GPU restored to Default range" else "GPU floor & cap pinned to ${state.gpu.formatMhz(freqs[idx - 1])}"
+                                Toast.makeText(context, if (ok) msg else "GPU lock failed", Toast.LENGTH_SHORT).show()
+                                reloadKey++
+                            }
                         }
                     }
                 }
@@ -571,13 +570,4 @@ fun TunerScreen(isVisible: Boolean = true, onOpenMtkExclusive: () -> Unit = {}) 
     }
 }
 
-@Composable
-private fun GpuProfileBtn(
-    label: String,
-    active: Boolean,
-    modifier: Modifier = Modifier,
-    accent: Color = MiuixTheme.colorScheme.primary,
-    onClick: () -> Unit
-) {
-    PillButton(text = label, active = active, accentColor = accent, modifier = modifier, onClick = onClick)
-}
+

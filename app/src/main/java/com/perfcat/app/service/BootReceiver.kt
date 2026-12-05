@@ -36,7 +36,6 @@ class BootReceiver : BroadcastReceiver() {
                         if (waitSec > 0) delay(waitSec * 1000L)
 
                         MtkHardware.initIfNeeded()
-                        MtkHardware.applyGpuProfile(prefs, prefs.savedGpuProfile)
                         val policies = MtkHardware.readClusterConfigs().map { it.policyId }
                         for (p in policies) {
                             val saved = prefs.getBootCluster(p)

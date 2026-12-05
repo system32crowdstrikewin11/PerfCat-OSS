@@ -56,7 +56,14 @@ object MtkHardware {
     const val GED_BOOST_ENABLE = "/sys/module/ged/parameters/ged_boost_enable"
     const val GED_GPU_LOADING = "/sys/module/ged/parameters/gpu_loading"
     const val GED_DVFS_ENABLE = "/sys/module/ged/parameters/gpu_dvfs_enable"
+    const val GED_HAL_UPBOUND = "/sys/kernel/ged/hal/custom_upbound_gpu_freq"
+    const val GED_HAL_BOOST = "/sys/kernel/ged/hal/custom_boost_gpu_freq"
+    const val GED_PARAM_UPBOUND = "/sys/module/ged/parameters/gpu_cust_upbound_freq"
+    const val GED_PARAM_BOTTOM = "/sys/module/ged/parameters/gpu_bottom_freq"
     const val GPUFREQV2_STATUS = "/proc/gpufreqv2/gpufreq_status"
+    const val GPUFREQV2_OPP_TABLE = "/proc/gpufreqv2/gpu_working_opp_table"
+    const val GPUFREQV2_STACK_OPP_TABLE = "/proc/gpufreqv2/stack_working_opp_table"
+    const val GPUFREQV2_FIX_OPP = "/proc/gpufreqv2/fix_target_opp_index"
     const val GPUFREQ_V1_VAR = "/proc/gpufreq/gpufreq_var_dump"
     const val GPUFREQ_V1_OPP = "/proc/gpufreq/gpufreq_opp_dump"
     const val GPUFREQ_V1_SET = "/proc/gpufreq/gpufreq_opp_freq"
@@ -137,6 +144,8 @@ object MtkHardware {
         cachedAdvMaxCpuMhz = 0
         cachedAdvMaxGpuMhz = 0
         cachedAdvMaxDdrMhz = 0
+        cachedMtkGpuOppTable = null
+        cachedHasMtkGedNodes = null
         UniversalChargeController.resetProbe()
     }
 
@@ -1362,11 +1371,106 @@ object MtkHardware {
         )
     }
 
+    @Volatile private var cachedMtkGpuOppTable: List<Pair<Int, Long>>? = null
+    @Volatile private var cachedHasMtkGedNodes: Boolean? = null
+
+    private fun rawToKhz(raw: Long): Long {
+        if (raw <= 0L) return 0L
+        return when {
+            raw >= 10_000_000L -> raw / 1_000L
+            raw >= 10_000L -> raw
+            else -> raw * 1_000L
+        }
+    }
+
+    private fun hasMtkGedNodes(): Boolean {
+        cachedHasMtkGedNodes?.let { return it }
+        if (gpuVendor != "mtk_mali" && !DeviceCaps.isDuchamp) {
+            cachedHasMtkGedNodes = false
+            return false
+        }
+        val probe = RootShell.exec(
+            "([ -e '$GED_HAL_UPBOUND' ] || [ -e '$GED_PARAM_UPBOUND' ] || [ -e '$GED_HAL_BOOST' ] || [ -e '$GED_PARAM_BOTTOM' ]) && echo 1 || echo 0"
+        ).trim()
+        val ok = probe == "1"
+        cachedHasMtkGedNodes = ok
+        return ok
+    }
+
+    /** Parses `/proc/gpufreqv2/gpu_working_opp_table` (0 = max freq .. N = min freq) with descending devfreq fallback. */
+    private fun readMtkGpuOppTable(info: SubsystemClockInfo): List<Pair<Int, Long>> {
+        cachedMtkGpuOppTable?.takeIf { it.isNotEmpty() }?.let { return it }
+        val tableRaw = RootShell.readFile(GPUFREQV2_OPP_TABLE)
+            .ifBlank { RootShell.readFile(GPUFREQV2_STACK_OPP_TABLE) }
+        val parsed = ArrayList<Pair<Int, Long>>(68)
+        if (tableRaw.isNotBlank()) {
+            val bracketOppRe = Regex("""\[\s*(\d+)\*?\s*\].*?freq\s*[:=]\s*(\d+)""", RegexOption.IGNORE_CASE)
+            val altOppRe = Regex("""opp\s*[:=]\s*(\d+).*?freq\s*[:=]\s*(\d+)""", RegexOption.IGNORE_CASE)
+            for (line in tableRaw.lines()) {
+                val m = bracketOppRe.find(line) ?: altOppRe.find(line) ?: continue
+                val idx = m.groupValues[1].toIntOrNull() ?: continue
+                val freqKhz = rawToKhz(m.groupValues[2].toLongOrNull() ?: 0L)
+                if (freqKhz > 0L) parsed.add(idx to freqKhz)
+            }
+        }
+        if (parsed.isNotEmpty()) {
+            val sorted = parsed.distinctBy { it.first }.sortedBy { it.first }
+            cachedMtkGpuOppTable = sorted
+            return sorted
+        }
+        val desc = info.availableFreqsRaw
+            .map { rawToKhz(it) }
+            .filter { it > 0L }
+            .distinct()
+            .sortedDescending()
+            .mapIndexed { idx, khz -> idx to khz }
+        if (desc.isNotEmpty()) cachedMtkGpuOppTable = desc
+        return desc
+    }
+
+    private fun resolveMtkGpuOppIndex(targetKhz: Long, info: SubsystemClockInfo): Int {
+        val table = readMtkGpuOppTable(info)
+        if (table.isEmpty()) return 0
+        return table.minByOrNull { kotlin.math.abs(it.second - targetKhz) }?.first ?: 0
+    }
+
+    private fun snapKhzToAvailableRaw(targetKhz: Long, freqs: List<Long>): Long? {
+        if (targetKhz <= 0L || freqs.isEmpty()) return null
+        return freqs.minByOrNull { kotlin.math.abs(rawToKhz(it) - targetKhz) }
+    }
+
     fun readGpuInfo(): SubsystemClockInfo {
         initIfNeeded()
         val label = if (glRenderer.isNotBlank()) "GPU ($glRenderer)" else "GPU"
         val dir = maliDevfreqDir
-        if (dir != null) return readDevfreqInfo(label, dir)
+        if (dir != null) {
+            val base = readDevfreqInfo(label, dir)
+            if (base.availableFreqsRaw.isNotEmpty() && hasMtkGedNodes()) {
+                val freqs = base.availableFreqsRaw
+                val minAvailKhz = rawToKhz(freqs.first())
+                val maxAvailKhz = rawToKhz(freqs.last())
+                val oppTable = readMtkGpuOppTable(base)
+
+                val gedBottomKhz = rawToKhz(RootShell.readFile(GED_PARAM_BOTTOM).toLongOrNull() ?: 0L)
+                    .takeIf { it in minAvailKhz..maxAvailKhz }
+                    ?: RootShell.readFile(GED_HAL_BOOST).toIntOrNull()?.let { idx ->
+                        oppTable.firstOrNull { it.first == idx }?.second
+                    }
+                val gedUpboundKhz = rawToKhz(RootShell.readFile(GED_PARAM_UPBOUND).toLongOrNull() ?: 0L)
+                    .takeIf { it in minAvailKhz..maxAvailKhz }
+                    ?: RootShell.readFile(GED_HAL_UPBOUND).toIntOrNull()?.let { idx ->
+                        oppTable.firstOrNull { it.first == idx }?.second
+                    }
+
+                val effMin = gedBottomKhz?.let { snapKhzToAvailableRaw(it, freqs) } ?: base.minFreqRaw
+                val effMax = gedUpboundKhz?.let { snapKhzToAvailableRaw(it, freqs) } ?: base.maxFreqRaw
+                return base.copy(
+                    minFreqRaw = minOf(effMin, effMax),
+                    maxFreqRaw = maxOf(effMin, effMax)
+                )
+            }
+            return base
+        }
 
         // Legacy MediaTek Helio (/proc/gpufreq/gpufreq_opp_dump & gpufreq_var_dump)
         val oppPath = gpufreqV1OppPath ?: GPUFREQ_V1_OPP
@@ -1430,60 +1534,89 @@ object MtkHardware {
         return RootShell.writeFile("$dir/governor", policy)
     }
 
-    fun applyGpuBounds(minRaw: Long, maxRaw: Long, governor: String? = null): Boolean {
+    /**
+     * Safe GPU min/max/lock controller:
+     * - On MediaTek GED (`mtk_mali` / Dimensity), unlocks any read-only (`0444`) GED & devfreq nodes
+     *   with `chmod 0644`, writes BOTH the kHz nodes (`gpu_cust_upbound_freq`, `gpu_bottom_freq`) and
+     *   OPP index nodes (`custom_upbound_gpu_freq`, `custom_boost_gpu_freq`) while keeping `min <= max`,
+     *   and applies `chmod 0444` when locking — never touching `fix_target_opp_index` for locks so
+     *   `THERMAL_AP` safety limits stay intact.
+     * - On non-MTK GPUs (Adreno KGSL / Exynos / generic devfreq), writes devfreq min/max in safe order.
+     */
+    fun applyGpuBounds(
+        minRaw: Long,
+        maxRaw: Long,
+        governor: String? = null,
+        resetToStock: Boolean = false
+    ): Boolean {
         if (!DeviceCaps.canUseRootTuning()) return false
         initIfNeeded()
         val dir = maliDevfreqDir
         if (dir != null) {
-            val ok = applyDevfreqOrdered(dir, minRaw, maxRaw)
+            val info = readGpuInfo()
+            val freqs = info.availableFreqsRaw
+            val minAvail = freqs.firstOrNull() ?: minOf(minRaw, maxRaw)
+            val maxAvail = freqs.lastOrNull() ?: maxOf(minRaw, maxRaw)
+            val lo = minOf(minRaw, maxRaw)
+            val hi = maxOf(minRaw, maxRaw)
+            val isStockRange = resetToStock || (freqs.isNotEmpty() && lo <= minAvail && hi >= maxAvail)
+            val isPinLock = !isStockRange && lo == hi && lo > 0L
+
+            if (hasMtkGedNodes()) {
+                val oppTable = readMtkGpuOppTable(info)
+                val lowestOppIdx = oppTable.lastOrNull()?.first ?: freqs.lastIndex.coerceAtLeast(0)
+                val maxAvailKhz = rawToKhz(maxAvail)
+                val loKhz = rawToKhz(lo)
+                val hiKhz = rawToKhz(hi)
+
+                val script = if (isStockRange) {
+                    """
+                    chmod 0644 '$GED_PARAM_UPBOUND' '$GED_PARAM_BOTTOM' '$GED_HAL_UPBOUND' '$GED_HAL_BOOST' '$dir/min_freq' '$dir/max_freq' 2>/dev/null
+                    [ -e '$GED_DVFS_ENABLE' ] && echo 1 > '$GED_DVFS_ENABLE' 2>/dev/null
+                    [ -e '$GPUFREQV2_FIX_OPP' ] && echo -1 > '$GPUFREQV2_FIX_OPP' 2>/dev/null
+                    [ -e '$GED_PARAM_UPBOUND' ] && echo '$maxAvailKhz' > '$GED_PARAM_UPBOUND' 2>/dev/null
+                    [ -e '$GED_PARAM_BOTTOM' ] && echo 0 > '$GED_PARAM_BOTTOM' 2>/dev/null
+                    [ -e '$GED_HAL_UPBOUND' ] && echo 0 > '$GED_HAL_UPBOUND' 2>/dev/null
+                    [ -e '$GED_HAL_BOOST' ] && echo '$lowestOppIdx' > '$GED_HAL_BOOST' 2>/dev/null
+                    true
+                    """.trimIndent()
+                } else {
+                    val maxOppIdx = resolveMtkGpuOppIndex(hiKhz, info)
+                    val minOppIdx = if (lo <= minAvail) lowestOppIdx else resolveMtkGpuOppIndex(loKhz, info).coerceAtLeast(maxOppIdx)
+                    val bottomKhzWrite = if (lo <= minAvail) 0L else loKhz
+                    buildString {
+                        appendLine("chmod 0644 '$GED_PARAM_UPBOUND' '$GED_PARAM_BOTTOM' '$GED_HAL_UPBOUND' '$GED_HAL_BOOST' '$dir/min_freq' '$dir/max_freq' 2>/dev/null")
+                        appendLine("[ -e '$GED_DVFS_ENABLE' ] && echo 1 > '$GED_DVFS_ENABLE' 2>/dev/null")
+                        appendLine("[ -e '$GPUFREQV2_FIX_OPP' ] && echo -1 > '$GPUFREQV2_FIX_OPP' 2>/dev/null")
+                        appendLine("[ -e '$GED_PARAM_UPBOUND' ] && echo '$hiKhz' > '$GED_PARAM_UPBOUND' 2>/dev/null")
+                        appendLine("[ -e '$GED_HAL_UPBOUND' ] && echo '$maxOppIdx' > '$GED_HAL_UPBOUND' 2>/dev/null")
+                        appendLine("[ -e '$GED_PARAM_BOTTOM' ] && echo '$bottomKhzWrite' > '$GED_PARAM_BOTTOM' 2>/dev/null")
+                        appendLine("[ -e '$GED_HAL_BOOST' ] && echo '$minOppIdx' > '$GED_HAL_BOOST' 2>/dev/null")
+                        if (isPinLock) {
+                            appendLine("chmod 0444 '$GED_PARAM_UPBOUND' '$GED_PARAM_BOTTOM' '$GED_HAL_UPBOUND' '$GED_HAL_BOOST' 2>/dev/null")
+                        }
+                        append("true")
+                    }
+                }
+                val (rc, _) = RootShell.execWithExitCode(script)
+                applyDevfreqOrdered(dir, if (isStockRange) minAvail else lo, if (isStockRange) maxAvail else hi, lockReadOnly = isPinLock)
+                if (!governor.isNullOrBlank()) RootShell.writeFile("$dir/governor", governor)
+                return rc == 0
+            }
+
+            val ok = applyDevfreqOrdered(dir, lo, hi, lockReadOnly = isPinLock)
             if (!governor.isNullOrBlank()) RootShell.writeFile("$dir/governor", governor)
             return ok
         }
         // Legacy MediaTek Helio frequency lock via /proc/gpufreq/gpufreq_opp_freq (0 = dynamic DVFS)
         val info = readGpuInfo()
         if (info.available && info.path == GPUFREQ_V1_SET) {
-            val isFullRange = minRaw <= (info.availableFreqsRaw.firstOrNull() ?: 0L) &&
-                maxRaw >= (info.availableFreqsRaw.lastOrNull() ?: Long.MAX_VALUE)
+            val isFullRange = resetToStock || (minRaw <= (info.availableFreqsRaw.firstOrNull() ?: 0L) &&
+                maxRaw >= (info.availableFreqsRaw.lastOrNull() ?: Long.MAX_VALUE))
             return RootShell.writeFile(GPUFREQ_V1_SET, if (isFullRange) "0" else maxRaw.toString())
         }
         return false
     }
-
-    fun applyGpuProfile(prefs: PrefsStore, profileId: String): Boolean {
-        if (!DeviceCaps.canUseRootTuning()) return false
-        initIfNeeded()
-        val info = readGpuInfo()
-        val dir = maliDevfreqDir ?: return false
-        val freqs = info.availableFreqsRaw
-        val minAvail = freqs.firstOrNull() ?: info.minFreqRaw.takeIf { it > 0L } ?: return false
-        val maxAvail = freqs.lastOrNull() ?: info.maxFreqRaw.takeIf { it > 0L } ?: return false
-        val midBat = freqs.minByOrNull { kotlin.math.abs(info.toMhz(it) - 601) } ?: maxAvail
-
-        val (lo, hi, gov, ged, pp, dvfs) = when (profileId) {
-            "gaming" -> ProfileTuple(minAvail, maxAvail, "simple_ondemand", 1, "always_on", 1)
-            "battery" -> ProfileTuple(minAvail, midBat, "powersave", 0, "coarse_demand", 1)
-            "extreme" -> ProfileTuple(maxAvail, maxAvail, "performance", 1, "always_on", 0)
-            else -> ProfileTuple(minAvail, maxAvail, "dummy", 0, "coarse_demand", 1)
-        }
-        if (DeviceCaps.canUseDuchampFeatures() || gpuVendor == "mtk_mali") {
-            RootShell.writeFile(GED_DVFS_ENABLE, "1")
-            applyDevfreqOrdered(dir, lo, hi)
-            val availGovs = RootShell.readFile("$dir/available_governors")
-            if (availGovs.contains(gov)) RootShell.writeFile("$dir/governor", gov)
-            RootShell.writeFile(GED_BOOST_ENABLE, ged.toString())
-            RootShell.writeFile(GED_BOOST_LEVEL, if (ged == 1) "100" else "0")
-            RootShell.writeFile(MALI_POWER_POLICY, pp)
-            RootShell.writeFile(GED_DVFS_ENABLE, dvfs.toString())
-        } else {
-            applyDevfreqOrdered(dir, lo, hi)
-            val availGovs = RootShell.readFile("$dir/available_governors")
-            if (availGovs.contains(gov)) RootShell.writeFile("$dir/governor", gov)
-        }
-        prefs.savedGpuProfile = profileId
-        return true
-    }
-
-    private data class ProfileTuple(val lo: Long, val hi: Long, val gov: String, val ged: Int, val pp: String, val dvfs: Int)
 
     @Volatile private var cachedAdvMaxCpuMhz = 0
     @Volatile private var cachedAdvMaxGpuMhz = 0
@@ -1572,36 +1705,69 @@ object MtkHardware {
         return readDevfreqInfo("UFS DVFS", dir)
     }
 
-    fun applyDevfreqRange(prefs: PrefsStore, origKey: String, dir: String, minRaw: Long, maxRaw: Long): Boolean {
+    fun applyDevfreqRange(
+        prefs: PrefsStore,
+        origKey: String,
+        dir: String,
+        minRaw: Long,
+        maxRaw: Long,
+        lockReadOnly: Boolean = (minRaw == maxRaw && minRaw > 0L)
+    ): Boolean {
         if (!DeviceCaps.canUseRootTuning() || dir.isBlank()) return false
         val curMin = RootShell.readFile("$dir/min_freq").toLongOrNull() ?: 0L
         val curMax = RootShell.readFile("$dir/max_freq").toLongOrNull() ?: 0L
-        prefs.saveOriginalDevfreqBounds(origKey, curMin, curMax)
-        return applyDevfreqOrdered(dir, minRaw, maxRaw)
+        if (curMax > curMin && curMax > 0L) {
+            prefs.saveOriginalDevfreqBounds(origKey, curMin, curMax)
+        }
+        return applyDevfreqOrdered(dir, minRaw, maxRaw, lockReadOnly = lockReadOnly)
     }
 
     fun resetDevfreqToDefault(prefs: PrefsStore, origKey: String, info: SubsystemClockInfo): Boolean {
         if (!DeviceCaps.canUseRootTuning() || info.path.isBlank()) return false
         val orig = prefs.getOriginalDevfreqBounds(origKey)
+        if (origKey == "ddr") {
+            val stockMax = maxOf(
+                orig?.second ?: 0L,
+                info.availableFreqsRaw.lastOrNull() ?: 0L,
+                if (DeviceCaps.isDuchamp) 8_533_000_000L else 0L
+            )
+            if (stockMax <= 0L) return false
+            val d = info.path.replace("'", "'\''")
+            val (rc, _) = RootShell.execWithExitCode(
+                "chmod 0664 '$d/min_freq' '$d/max_freq' 2>/dev/null; echo '$stockMax' > '$d/max_freq' && echo 0 > '$d/min_freq'"
+            )
+            return rc == 0
+        }
         val lo = orig?.first ?: info.availableFreqsRaw.firstOrNull() ?: return false
         val hi = orig?.second ?: info.availableFreqsRaw.lastOrNull() ?: return false
-        return applyDevfreqOrdered(info.path, lo, hi)
+        return applyDevfreqOrdered(info.path, lo, hi, lockReadOnly = false)
     }
 
-    private fun applyDevfreqOrdered(dir: String, minRaw: Long, maxRaw: Long): Boolean {
+    private fun applyDevfreqOrdered(
+        dir: String,
+        minRaw: Long,
+        maxRaw: Long,
+        lockReadOnly: Boolean = false
+    ): Boolean {
         val lo = minOf(minRaw, maxRaw)
         val hi = maxOf(minRaw, maxRaw)
+        val d = dir.replace("'", "'\''")
+        val curMin = RootShell.readFile("$dir/min_freq").toLongOrNull() ?: 0L
         val curMax = RootShell.readFile("$dir/max_freq").toLongOrNull() ?: Long.MAX_VALUE
-        val ok1: Boolean
-        val ok2: Boolean
-        if (lo > curMax) {
-            ok1 = RootShell.writeFile("$dir/max_freq", hi.toString())
-            ok2 = RootShell.writeFile("$dir/min_freq", lo.toString())
-        } else {
-            ok1 = RootShell.writeFile("$dir/min_freq", lo.toString())
-            ok2 = RootShell.writeFile("$dir/max_freq", hi.toString())
+        val writeSeq = when {
+            lo > curMax -> "echo '$hi' > '$d/max_freq' && echo '$lo' > '$d/min_freq'"
+            hi < curMin -> "echo '$lo' > '$d/min_freq' && echo '$hi' > '$d/max_freq'"
+            else -> "echo '$hi' > '$d/max_freq' && echo '$lo' > '$d/min_freq'"
         }
-        return ok1 && ok2
+        val lockCmd = if (lockReadOnly && lo == hi && lo > 0L) {
+            "; chmod 0444 '$d/min_freq' '$d/max_freq' 2>/dev/null"
+        } else {
+            ""
+        }
+        val (rc, _) = RootShell.execWithExitCode(
+            "chmod 0664 '$d/min_freq' '$d/max_freq' 2>/dev/null; ($writeSeq)$lockCmd"
+        )
+        return rc == 0
     }
 
     fun readUfsScheduler(): Pair<String, List<String>> {

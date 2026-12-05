@@ -532,6 +532,7 @@ static void probe_hardware(void) {
 
     /* Live MediaTek DVFSRC hardware DDR frequency dump (Dimensity 1c00f000 + Helio G85/G80/G90T/G95 10012000 + dynamic scan) */
     static const char *dump_cands[] = {
+        "/sys/devices/platform/soc/1c00f000.dvfsrc/1c00f000.dvfsrc:dvfsrc-helper/dvfsrc_dump",
         "/sys/devices/platform/soc/1c00f000.dvfsrc/1c00f000.dvfsrc:dvfsrc-debug/dvfsrc_dump",
         "/sys/devices/platform/soc/1c00f000.dvfsrc/mtk-dvfsrc-helper/dvfsrc_dump",
         "/sys/devices/platform/1c00f000.dvfsrc/helio-dvfsrc/dvfsrc_dump",
@@ -639,29 +640,40 @@ static unsigned long long read_live_ddr_from_dump(void) {
     if (!g_dvfsrc_dump[0]) return 0;
     char buf[4096];
     if (read_small_file(g_dvfsrc_dump, buf, sizeof(buf)) <= 0) return 0;
+    unsigned long long fallback = 0;
     char *save = NULL;
     char *line = strtok_r(buf, "\n", &save);
     while (line) {
         char low[256];
         to_lower_copy(line, low, sizeof(low));
-        if ((strstr(low, "ddr") != NULL || strstr(low, "dram") != NULL) &&
-            strstr(low, "opp") == NULL && strstr(low, "req") == NULL &&
-            strstr(low, "qos") == NULL && strstr(low, "bw") == NULL &&
-            strstr(low, "vcore") == NULL && strstr(low, "emi") == NULL) {
+        char *t = low;
+        while (*t == ' ' || *t == '\t') t++;
+        int is_exact_ddr = (strncmp(t, "ddr", 3) == 0) &&
+            (t[3] == ' ' || t[3] == '\t' || t[3] == ':' || t[3] == '=');
+        if (is_exact_ddr ||
+            ((strstr(low, "ddr") != NULL || strstr(low, "dram") != NULL) &&
+             strstr(low, "opp") == NULL && strstr(low, "req") == NULL &&
+             strstr(low, "qos") == NULL && strstr(low, "bw") == NULL &&
+             strstr(low, "vcore") == NULL && strstr(low, "emi") == NULL &&
+             strstr(low, "type") == NULL && strstr(low, "level") == NULL &&
+             strstr(low, "force") == NULL && strstr(low, "cnt") == NULL)) {
             char *sep = strchr(line, ':');
             if (!sep) sep = strchr(line, '=');
-            if (sep && strstr(low, "level") == NULL && strstr(low, "force") == NULL && strstr(low, "cnt") == NULL) {
+            if (sep) {
                 char *p = sep + 1;
                 while (*p && !isdigit((unsigned char)*p)) p++;
                 if (*p) {
                     unsigned long long val = strtoull(p, NULL, 10);
-                    if (val >= 100ULL) return val;
+                    if (val >= 100ULL) {
+                        if (is_exact_ddr) return val;
+                        if (fallback == 0) fallback = val;
+                    }
                 }
             }
         }
         line = strtok_r(NULL, "\n", &save);
     }
-    return 0;
+    return fallback;
 }
 
 static void emit_live_gpufreqv2(void) {
