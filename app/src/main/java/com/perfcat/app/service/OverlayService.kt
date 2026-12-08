@@ -69,6 +69,9 @@ class OverlayService : Service() {
     private var fpsPillView: View? = null
     private var fpsPillText: TextView? = null
 
+    private var bugPillView: View? = null
+    private var bugPillText: TextView? = null
+
     private var procView: View? = null
     private var procText: TextView? = null
 
@@ -299,7 +302,7 @@ class OverlayService : Service() {
 
     private fun syncOverlays() {
         val p = app.prefs
-        app.repository.includeFps = p.overlayMini || p.overlayClassical || p.overlayAfterburner || p.overlayPcHud || p.overlayFpsPill
+        app.repository.includeFps = p.overlayMini || p.overlayClassical || p.overlayAfterburner || p.overlayPcHud || p.overlayFpsPill || p.overlayBugPill
         app.repository.includeThreads = p.overlayThread
 
         if (p.overlayMini && miniView == null) {
@@ -409,6 +412,24 @@ class OverlayService : Service() {
             safeRemove(fpsPillView); fpsPillView = null; fpsPillText = null
         }
 
+        if (p.overlayBugPill && bugPillView == null) {
+            val tv = TextView(this).apply {
+                setTextColor(Color.WHITE)
+                textSize = 9.5f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                setBackgroundResource(R.drawable.bg_fps_pill_idle)
+                setPadding(dp(9f), dp(4f), dp(9f), dp(4f))
+                text = bugPillIdleLabel()
+            }
+            val lp = overlayParams("bug_pill", dp(20f), dp(286f))
+            attachDraggable(tv, lp, "bug_pill") { triggerBugCaptureFromPill() }
+            if (safeAddView(tv, lp)) { bugPillView = tv; bugPillText = tv }
+        } else if (!p.overlayBugPill && bugPillView != null) {
+            safeRemove(bugPillView); bugPillView = null; bugPillText = null
+        } else if (bugPillText != null && !com.perfcat.app.root.BugRecorder.state.value.capturing) {
+            bugPillText?.text = bugPillIdleLabel()
+        }
+
         if (p.overlayProcess && procView == null) {
             val tv = TextView(this).apply {
                 setTextColor(Color.parseColor("#E2E8F0"))
@@ -511,9 +532,51 @@ class OverlayService : Service() {
         miniText?.let { it.textSize = (8.5f * tScale).coerceIn(6.5f, 16f); it.background?.alpha = bgAlpha }
         tempText?.let { it.textSize = (8.0f * tScale).coerceIn(6.5f, 15f); it.background?.alpha = bgAlpha }
         fpsPillText?.let { it.textSize = (10.5f * tScale).coerceIn(7.5f, 18f); it.background?.alpha = bgAlpha.coerceAtLeast(100) }
+        bugPillText?.let { it.textSize = (9.5f * tScale).coerceIn(7.0f, 16f); it.background?.alpha = bgAlpha.coerceAtLeast(120) }
         procText?.let { it.textSize = (8.5f * tScale).coerceIn(6.5f, 15f); it.background?.alpha = bgAlpha }
         threadText?.let { it.textSize = (8.5f * tScale).coerceIn(6.5f, 15f); it.background?.alpha = bgAlpha }
         classicalView?.background?.alpha = bgAlpha
+    }
+
+    private fun bugPillIdleLabel(): String {
+        val p = app.prefs
+        return when {
+            p.bugRecordApi && p.bugRecordFps -> "BUG [API+FPS]"
+            p.bugRecordApi -> "BUG [API]"
+            p.bugRecordFps -> "BUG [FPS]"
+            else -> "BUG [API+FPS]"
+        }
+    }
+
+    private fun triggerBugCaptureFromPill() {
+        val br = com.perfcat.app.root.BugRecorder
+        if (br.state.value.capturing) {
+            Toast.makeText(this, "Bug capture already in progress...", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val p = app.prefs
+        val wantApi = p.bugRecordApi || !p.bugRecordFps
+        val wantFps = p.bugRecordFps
+        bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_rec)
+        bugPillText?.text = "● LOGGING"
+        br.captureAsync(
+            context = this,
+            captureApi = wantApi,
+            captureFps = wantFps,
+            onProgress = { status ->
+                scope.launch {
+                    bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_rec)
+                    bugPillText?.text = "● $status"
+                }
+            },
+            onComplete = { ok, msg, _ ->
+                scope.launch {
+                    bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_idle)
+                    bugPillText?.text = bugPillIdleLabel()
+                    Toast.makeText(this@OverlayService, msg, if (ok) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
     }
 
     private fun toggleRecordingFromPill() {
@@ -637,7 +700,7 @@ class OverlayService : Service() {
     }
 
     private fun setAllVisibility(vis: Int) {
-        listOfNotNull(miniView, classicalView, afterburnerView, pcHudView, procMgrView, tempView, fpsPillView, procView, threadView).forEach { it.visibility = vis }
+        listOfNotNull(miniView, classicalView, afterburnerView, pcHudView, procMgrView, tempView, fpsPillView, bugPillView, procView, threadView).forEach { it.visibility = vis }
     }
 
     private fun removeAllOverlays() {
@@ -645,6 +708,7 @@ class OverlayService : Service() {
         safeRemove(classicalView); classicalView = null; clsRingsHolder = null
         safeRemove(tempView); tempView = null
         safeRemove(fpsPillView); fpsPillView = null
+        safeRemove(bugPillView); bugPillView = null; bugPillText = null
         safeRemove(procView); procView = null
         safeRemove(threadView); threadView = null
         safeRemove(afterburnerView); afterburnerView = null

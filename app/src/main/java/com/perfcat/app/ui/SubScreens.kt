@@ -704,19 +704,19 @@ fun SessionDetailScreen(path: String, onBack: () -> Unit, onOpenThreadStats: () 
                 val result = runCatching {
                     val images = ReportImageExporter(context)
                     when (idx) {
-                        0 -> images.exportFullReport(s).let { Triple(it, "image/png", images.saveToGallery(it)) }
-                        1 -> images.exportQuickSummary(s).let { Triple(it, "image/png", images.saveToGallery(it)) }
-                        2 -> Triple(recorder.exportSummaryCsv(s), "text/csv", false)
-                        3 -> Triple(recorder.exportDetailedCsv(s), "text/csv", false)
-                        else -> Triple(recorder.exportDetailedJson(s), "application/json", false)
+                        0 -> images.exportFullReport(s).let { Triple(it, "image/png", images.lastExportPublicPath) }
+                        1 -> images.exportQuickSummary(s).let { Triple(it, "image/png", images.lastExportPublicPath) }
+                        2 -> recorder.exportSummaryCsv(s).let { Triple(it, "text/csv", recorder.lastExportPublicPath) }
+                        3 -> recorder.exportDetailedCsv(s).let { Triple(it, "text/csv", recorder.lastExportPublicPath) }
+                        else -> recorder.exportDetailedJson(s).let { Triple(it, "application/json", recorder.lastExportPublicPath) }
                     }
                 }
                 withContext(Dispatchers.Main) {
-                    val (file, mime, inGallery) = result.getOrNull() ?: run {
+                    val (file, mime, savedWhere) = result.getOrNull() ?: run {
                         Toast.makeText(context, "Export failed: ${result.exceptionOrNull()?.message ?: "unknown error"}", Toast.LENGTH_LONG).show()
                         return@withContext
                     }
-                    val where = if (inGallery) "Pictures/PerfCat" else file.absolutePath
+                    val where = savedWhere.ifBlank { file.absolutePath }
                     Toast.makeText(context, "Exported: $where", Toast.LENGTH_LONG).show()
                     try {
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -1644,6 +1644,11 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     var frametimePill by remember { mutableStateOf(prefs.showFrametimeOnRecord) }
     var forceTimeStats by remember { mutableStateOf(prefs.forceFpsTimeStats) }
     var bootApply by remember { mutableStateOf(prefs.applyOnBoot) }
+    var bugPillOn by remember { mutableStateOf(prefs.overlayBugPill) }
+    var bugApiOn by remember { mutableStateOf(prefs.bugRecordApi) }
+    var bugFpsOn by remember { mutableStateOf(prefs.bugRecordFps) }
+    var bugLogsCount by remember { mutableIntStateOf(0) }
+    val bugRecState by com.perfcat.app.root.BugRecorder.state.collectAsState()
     var uiRendererPref by remember { mutableStateOf(prefs.uiRendererBackend) }
     var uiRendererAuto by remember { mutableStateOf(prefs.uiRendererAutoApply) }
     var uiRendererStatus by remember { mutableStateOf(UiRendererController.cachedStatus ?: UiRendererStatus()) }
@@ -1653,9 +1658,18 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     var manualUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var probeText by remember { mutableStateOf(SettingsProbeCache.lastText ?: "Running live hardware probe...") }
 
+    LaunchedEffect(bugRecState.lastSavedPath) {
+        bugLogsCount = withContext(Dispatchers.IO) {
+            com.perfcat.app.data.PerfCatStorage.listBugLogs(context).size
+        }
+    }
+
     LaunchedEffect(prefMode, shizuku.serviceBound) {
         batOptIgnored = withContext(Dispatchers.IO) {
             BatteryOptHelper.isIgnoringBatteryOptimizations(context)
+        }
+        bugLogsCount = withContext(Dispatchers.IO) {
+            com.perfcat.app.data.PerfCatStorage.listBugLogs(context).size
         }
         uiRendererStatus = withContext(Dispatchers.IO) {
             UiRendererController.detectActivePipeline(context.packageName)
@@ -2024,6 +2038,125 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                     MiuixSwitchRow("Apply Tuner on Boot", "Restore clocks, GPU, uclamp & TCP after a safe 25s boot delay", bootApply) { bootApply = it; prefs.applyOnBoot = it }
                 }
             }
+            item(key = "bug_recorder_card") {
+                SmallTitle(text = "Bug Recorder (API & FPS Misdetection Logs)")
+                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    val hasPriv = live.privilegeMode != PrivilegeMode.BASIC
+                    MiuixSwitchRow(
+                        title = "Floating Bug Recorder Pill",
+                        summary = if (hasPriv) "Drag anywhere & tap in-game to save logs to /sdcard/PerfCat/Logs/" else "Requires Root, Shizuku, or ADB mode",
+                        checked = bugPillOn
+                    ) { on ->
+                        if (on && !hasPriv) {
+                            Toast.makeText(context, "Connect Root, Shizuku, or ADB mode first", Toast.LENGTH_LONG).show()
+                            return@MiuixSwitchRow
+                        }
+                        if (on && !bugApiOn && !bugFpsOn) {
+                            bugApiOn = true
+                            prefs.bugRecordApi = true
+                        }
+                        bugPillOn = on
+                        prefs.overlayBugPill = on
+                        if (!on) {
+                            com.perfcat.app.service.OverlayService.sync(context)
+                        } else if (Settings.canDrawOverlays(context)) {
+                            com.perfcat.app.service.OverlayService.sync(context)
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                RootShell.grantOverlayPermissions(context.packageName)
+                                val grantedNow = Settings.canDrawOverlays(context)
+                                withContext(Dispatchers.Main) {
+                                    if (grantedNow) {
+                                        com.perfcat.app.service.OverlayService.sync(context)
+                                    } else {
+                                        Toast.makeText(context, "Grant 'Display over other apps' for PerfCat", Toast.LENGTH_LONG).show()
+                                        context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}")))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MiuixSwitchRow(
+                        title = "API Misdetection Logger",
+                        summary = "Logs dumpsys gpu, gfxinfo, HWUI props, /proc/<pid>/maps, FDs & API decision trace",
+                        checked = bugApiOn
+                    ) { on ->
+                        if (!on && !bugFpsOn) {
+                            Toast.makeText(context, "Keep at least one logger (API or FPS) enabled", Toast.LENGTH_SHORT).show()
+                            return@MiuixSwitchRow
+                        }
+                        bugApiOn = on
+                        prefs.bugRecordApi = on
+                        if (bugPillOn && Settings.canDrawOverlays(context)) com.perfcat.app.service.OverlayService.sync(context)
+                    }
+                    MiuixSwitchRow(
+                        title = "FPS Misdetection Logger",
+                        summary = "Records 5s SurfaceFlinger layers, --latency timestamps, --timestats & framestats",
+                        checked = bugFpsOn
+                    ) { on ->
+                        if (!on && !bugApiOn) {
+                            Toast.makeText(context, "Keep at least one logger (API or FPS) enabled", Toast.LENGTH_SHORT).show()
+                            return@MiuixSwitchRow
+                        }
+                        bugFpsOn = on
+                        prefs.bugRecordFps = on
+                        if (bugPillOn && Settings.canDrawOverlays(context)) com.perfcat.app.service.OverlayService.sync(context)
+                    }
+                    MiuixValueRow(
+                        title = "Export Folders",
+                        value = "$bugLogsCount log${if (bugLogsCount == 1) "" else "s"}",
+                        summary = "/sdcard/PerfCat/{Photos, CSV, JSON, Logs}",
+                        valueColor = if (bugLogsCount > 0) Color(0xFF22C55E) else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp, top = 4.dp)
+                    ) {
+                        PillButton(
+                            text = "Share Latest Bug Log",
+                            active = bugLogsCount > 0,
+                            accentColor = Color(0xFFA855F7),
+                            enabled = bugLogsCount > 0,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            scope.launch(Dispatchers.IO) {
+                                val latest = com.perfcat.app.data.PerfCatStorage.listBugLogs(context).firstOrNull()
+                                withContext(Dispatchers.Main) {
+                                    if (latest == null) {
+                                        Toast.makeText(context, "No bug logs recorded yet", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        try {
+                                            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", latest)
+                                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_SUBJECT, "PerfCat Bug Report (${latest.name})")
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(sendIntent, "Share PerfCat Bug Log"))
+                                        } catch (e: Throwable) {
+                                            Toast.makeText(context, "Share failed: ${e.message}", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        PillButton(
+                            text = "Clear",
+                            enabled = bugLogsCount > 0,
+                            modifier = Modifier.weight(0.45f)
+                        ) {
+                            scope.launch(Dispatchers.IO) {
+                                val removed = com.perfcat.app.data.PerfCatStorage.clearBugLogs(context)
+                                withContext(Dispatchers.Main) {
+                                    bugLogsCount = 0
+                                    Toast.makeText(context, "Cleared $removed bug log(s)", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             item(key = "probe_card") {
                 SmallTitle(text = "Hardware & Sysfs Node Probe")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -2045,7 +2178,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.5.11", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.5.12", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Check for Updates",
                         value = if (checkingUpdate) "Checking..." else "GitHub",

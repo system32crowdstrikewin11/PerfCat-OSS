@@ -69,6 +69,9 @@ class ReportImageExporter(private val context: Context) {
     private val colDeepBlue = Color.parseColor("#2563EB")
     private val colIceBlue = Color.parseColor("#7DD3FC")
 
+    @Volatile var lastExportPublicPath: String = ""
+        private set
+
     private val canvasW = 1080
     private val margin = 36f
     private val cardRad = 28f
@@ -616,12 +619,14 @@ class ReportImageExporter(private val context: Context) {
         if (abs(v) >= 100f || v % 1f == 0f) v.toInt().toString() else String.format(Locale.US, "%.1f", v)
 
     private fun savePng(bmp: Bitmap, s: RecordedSession, kind: String): File {
-        val dir = context.getExternalFilesDir(null) ?: context.filesDir
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(s.startedAtMs))
         val safePkg = s.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val out = File(dir, "PerfCat_${safePkg}_${stamp}_$kind.png")
-        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val fileName = "PerfCat_${safePkg}_${stamp}_$kind.png"
+        val staged = PerfCatStorage.prepareStagedFile(context, PerfCatStorage.SUB_PHOTOS, fileName)
+        FileOutputStream(staged).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bmp.recycle()
-        return out
+        val res = PerfCatStorage.publishStagedFile(context, PerfCatStorage.SUB_PHOTOS, fileName, staged, "image/png")
+        lastExportPublicPath = res.publicPath
+        return res.shareFile
     }
 }

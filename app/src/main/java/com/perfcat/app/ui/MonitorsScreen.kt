@@ -76,6 +76,7 @@ fun MonitorsScreen(onBack: () -> Unit) {
     var thread by remember { mutableStateOf(prefs.overlayThread) }
     var mini by remember { mutableStateOf(prefs.overlayMini) }
     var fpsPill by remember { mutableStateOf(prefs.overlayFpsPill) }
+    var bugPill by remember { mutableStateOf(prefs.overlayBugPill) }
     var temp by remember { mutableStateOf(prefs.overlayTemp) }
 
     // Overlay customization states
@@ -127,7 +128,7 @@ fun MonitorsScreen(onBack: () -> Unit) {
             trailing = {
                 PillButton(text = "Hide All") {
                     prefs.disableAllOverlays()
-                    classical = false; afterburner = false; pcHud = false; proc = false; procMgr = false; thread = false; mini = false; fpsPill = false; temp = false
+                    classical = false; afterburner = false; pcHud = false; proc = false; procMgr = false; thread = false; mini = false; fpsPill = false; bugPill = false; temp = false
                     OverlayService.sync(context)
                 }
             }
@@ -196,6 +197,9 @@ fun MonitorsScreen(onBack: () -> Unit) {
                     }
                     MonitorRow(PcIcon.FPS_PILL, Color(0xFFEAB308), "FPS Recorder Pill", "Live SurfaceFlinger FPS — tap in-game to start/stop recording", fpsPill) { v ->
                         fpsPill = v; prefs.overlayFpsPill = v; ensureOverlayAndSync(v)
+                    }
+                    MonitorRow(PcIcon.FPS_PILL, Color(0xFFA855F7), "Bug Recorder Pill (API & FPS)", "Tap in-game to save misdetection logs to /sdcard/PerfCat/Logs/ (configure in Settings)", bugPill) { v ->
+                        bugPill = v; prefs.overlayBugPill = v; ensureOverlayAndSync(v)
                     }
                     MonitorRow(PcIcon.THERMO, Color(0xFFEF4444), "Temperature Monitor", "Compact sensor box: BAT, CPU, GPU, DDR & SOC °C", temp) { v ->
                         temp = v; prefs.overlayTemp = v; ensureOverlayAndSync(v)

@@ -73,10 +73,15 @@ object FpsTracker {
     private val VENDOR_VK_ICD_RE = Regex(
         """(?i)(?:^|/)(?:vulkan\.[^/]+\.so|libvulkan_[^/]+\.so|libvk_[^/]+\.so)$|/(?:vendor|odm)/lib(?:64)?/hw/(?:[^/]+/)?[^/]*vulkan[^/]*\.so$"""
     )
-    // Actual API translation layers (OpenGL/DirectX -> Vulkan)
+    // Actual API translation layers / native Vulkan game engine renderers (OpenGL/DirectX/Source -> Vulkan)
     private val VK_TRANSLATOR_RE = Regex(
-        """(?i)(?:zink|dxvk|vkd3d|vortek)"""
+        """(?i)(?:zink|dxvk|vkd3d|vortek|shaderapivk|libvulkansupport|libvkshader)"""
     )
+    private val FRAMEWORK_VK_ENGINES = setOf(
+        "", "android framework", "android", "skia", "hwui", "angle"
+    )
+    @Volatile var lastApiDecisionTrace: String = ""
+        private set
     // OEM hardware Vulkan ICDs (excludes Mesa custom driver bundles like libvulkan_freedreno.so / libvulkan_panfrost.so)
     private val OEM_HW_VK_ICD_RE = Regex(
         """(?i)(?:/(?:vendor|odm)/lib(?:64)?/hw/(?:[^/]+/)?[^/]*vulkan[^/]*\.so$|libvulkan_adreno\.so$|libvulkan_mali\.so$)"""
@@ -232,29 +237,30 @@ object FpsTracker {
      * 2. In Shizuku / ADB mode (and as a cross-check on SkiaVK ROMs), extracts the EXACT single-package
      *    `dumpsys gpu` block using `awk` (stopping at the first blank line so neighboring apps never bleed in).
      */
-    fun detectGraphicsApi(pkg: String): String {
+    private fun buildGraphicsProbeShell(pkg: String): String {
         val esc = pkg.replace("'", "'\\''")
-        val cmd = buildString {
+        return buildString {
             append("PKG='").append(esc).append("'; ")
             append("echo '@@HWUI@@'; ")
             append("getprop debug.hwui.renderer 2>/dev/null; ")
             append("getprop ro.hwui.use_vulkan 2>/dev/null; ")
             append("echo '@@GPU@@'; ")
             append("dumpsys gpu 2>/dev/null | awk -v p=\"appPackageName = \$PKG\" 'index(\$0, p){f=1} f{print; if(/^\$/){exit}}'; ")
+            append("echo '@@PIDS@@'; ")
+            append("ALL_PIDS=\$(pidof \"\$PKG\" 2>/dev/null); ")
+            append("if [ -z \"\$ALL_PIDS\" ]; then ALL_PIDS=\$(grep -al \"\$PKG\" /proc/[0-9]*/cmdline 2>/dev/null | sed -nE 's|^/proc/([0-9]+)/cmdline\$|\\1|p'); fi; ")
+            append("APP_UID=''; ")
+            append("for P in \$ALL_PIDS; do U=\$(awk '/^Uid:/{print \$2; exit}' \"/proc/\$P/status\" 2>/dev/null); if [ -n \"\$U\" ] && [ \"\$U\" -ge 10000 ] 2>/dev/null; then APP_UID=\"\$U\"; break; fi; done; ")
+            append("if [ -n \"\$APP_UID\" ]; then UID_PIDS=\$(grep -lE \"^Uid:[[:space:]]+\$APP_UID[[:space:]]\" /proc/[0-9]*/status 2>/dev/null | sed -nE 's|^/proc/([0-9]+)/status\$|\\1|p'); ALL_PIDS=\$(printf '%s\\n%s\\n' \"\$ALL_PIDS\" \"\$UID_PIDS\" | tr ' ' '\\n' | grep -E '^[0-9]+\$' | sort -u); fi; ")
+            append("echo \"UID=\${APP_UID:-none} PIDS=\$(echo \$ALL_PIDS)\"; ")
             append("echo '@@MAPS@@'; ")
-            append("APP_USER=\$(ps -A -o USER,NAME 2>/dev/null | awk -v p=\"\$PKG\" 'index(\$2, p){print \$1; exit}'); ")
-            append("if [ -n \"\$APP_USER\" ] && [ \"\$APP_USER\" != \"root\" ] && [ \"\$APP_USER\" != \"system\" ] && [ \"\$APP_USER\" != \"shell\" ]; then ")
-            append("ALL_PIDS=\$(ps -A -o USER,PID 2>/dev/null | awk -v u=\"\$APP_USER\" '\$1==u{print \$2}'); ")
-            append("else ")
-            append("ALL_PIDS=\$(ps -A -o PID,NAME 2>/dev/null | awk -v p=\"\$PKG\" 'index(\$2, p){print \$1}'); ")
-            append("fi; ")
             append("for P in \$ALL_PIDS; do ")
-            append("grep -iE 'vulkan|gles|libgl\\.|libegl|mesa|gallium|panfrost|dri|angle|zink|ltw|gl4es|mobileglues|mg_|dxvk|vkd3d|vortek|virgl|turnip|freedreno' /proc/\$P/maps 2>/dev/null; ")
-            append("done | awk '{print \$NF}' | sort -u | head -n 64; ")
+            append("grep -iE 'vulkan|shaderapivk|libvk|gles|libgl\\.|libegl|mesa|gallium|panfrost|dri|angle|zink|ltw|gl4es|mobileglues|mg_|dxvk|vkd3d|vortek|virgl|turnip|freedreno' /proc/\$P/maps 2>/dev/null; ")
+            append("done | awk '{print \$NF}' | sort -u | head -n 80; ")
             append("echo '@@FDS@@'; ")
             append("for P in \$ALL_PIDS; do ")
-            append("ls -l /proc/\$P/fd 2>/dev/null | grep -m 1 'sync_file'; ")
-            append("done | head -n 4; ")
+            append("ls -l /proc/\$P/fd 2>/dev/null | grep -iE 'sync_file|kgsl|mali|dri' | head -n 4; ")
+            append("done | head -n 8; ")
             append("echo '@@MCLOG@@'; ")
             append("for LOGF in \"/sdcard/Android/data/\$PKG/files/latestlog.txt\" \"/storage/emulated/0/Android/data/\$PKG/files/latestlog.txt\"; do ")
             append("if [ -r \"\$LOGF\" ]; then ")
@@ -264,24 +270,36 @@ object FpsTracker {
             append("fi; ")
             append("done")
         }
+    }
 
-        val raw = RootShell.execFps(cmd)
+    private data class ApiEvalResult(
+        val api: String,
+        val reason: String,
+        val rawDump: String,
+        val summaryLine: String
+    )
+
+    private fun evaluateGraphicsApi(pkg: String): ApiEvalResult {
+        val esc = pkg.replace("'", "'\\''")
+        val raw = RootShell.execFps(buildGraphicsProbeShell(pkg))
         var sec = ""
         val hwuiLines = ArrayList<String>(4)
         val gpuLines = ArrayList<String>(24)
+        val pidLines = ArrayList<String>(4)
         val mapPaths = ArrayList<String>(32)
-        val fdLines = ArrayList<String>(4)
+        val fdLines = ArrayList<String>(8)
         val mcLogLines = ArrayList<String>(8)
 
         for (line in raw.lines()) {
             val t = line.trim()
             when (t) {
-                "@@HWUI@@", "@@GPU@@", "@@MAPS@@", "@@FDS@@", "@@MCLOG@@" -> { sec = t; continue }
+                "@@HWUI@@", "@@GPU@@", "@@PIDS@@", "@@MAPS@@", "@@FDS@@", "@@MCLOG@@" -> { sec = t; continue }
             }
             if (t.isEmpty()) continue
             when (sec) {
                 "@@HWUI@@" -> hwuiLines.add(t)
                 "@@GPU@@" -> gpuLines.add(t)
+                "@@PIDS@@" -> pidLines.add(t)
                 "@@MAPS@@" -> if (t.startsWith("/")) mapPaths.add(t)
                 "@@FDS@@" -> fdLines.add(t)
                 "@@MCLOG@@" -> mcLogLines.add(t)
@@ -290,6 +308,33 @@ object FpsTracker {
 
         val hwuiVulkan = hwuiLines.any { it.equals("skiavk", true) || it.equals("true", true) }
         val gpuBlock = gpuLines.joinToString("\n")
+        val gpuCreatedGles = gpuBlock.contains("createdGlesContext = 1") || gpuBlock.contains("gles1InUse = 1")
+        val gpuCreatedVkDevice = gpuBlock.contains("createdVulkanDevice = 1")
+        val gpuCreatedVkSwap = gpuBlock.contains("createdVulkanSwapchain = 1")
+        val gpuHasGlLoadTime = gpuLines.any { l ->
+            l.startsWith("glDriverLoadingTime:") && l.substringAfter(':').any { it.isDigit() }
+        }
+        val gpuHasVkLoadTime = gpuLines.any { l ->
+            l.startsWith("vkDriverLoadingTime:") && l.substringAfter(':').any { it.isDigit() }
+        }
+        val vkEngines = gpuLines
+            .filter { it.startsWith("vulkanEngineNames:") }
+            .flatMap { it.substringAfter(':').split(',') }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        val nonFrameworkVkEngines = vkEngines.filter { it.lowercase() !in FRAMEWORK_VK_ENGINES }
+        val hasNonFrameworkVkEngine = nonFrameworkVkEngines.isNotEmpty()
+        val gpuHasZinkEngine = vkEngines.any {
+            it.contains("zink", ignoreCase = true) || it.contains("vulkanmod", ignoreCase = true)
+        }
+
+        fun finish(api: String, reason: String): ApiEvalResult {
+            val summary = "api=$api reason=$reason hwuiVk=$hwuiVulkan maps=${mapPaths.size} " +
+                "gles=$gpuCreatedGles vkDev=$gpuCreatedVkDevice vkSwap=$gpuCreatedVkSwap " +
+                "vkEngines=${nonFrameworkVkEngines.joinToString("+").ifBlank { "none" }} pids=${pidLines.firstOrNull().orEmpty()}"
+            lastApiDecisionTrace = summary
+            return ApiEvalResult(api, reason, raw, summary)
+        }
 
         // Launcher renderer telemetry (works in BOTH Root AND non-root Shizuku/ADB when in GameActivity)
         val inGameActivity = currentFgActivityShort.contains("Game", ignoreCase = true) ||
@@ -303,7 +348,7 @@ object FpsTracker {
                 mcBlob.contains("Using graphics backend Vulkan", ignoreCase = true) ||
                 mcBlob.contains("Selected renderer: vulkan", ignoreCase = true)
             ) {
-                return "VK"
+                return finish("VK", "mclog_vulkan")
             }
             if (mcBlob.contains("OpenLTW", ignoreCase = true) ||
                 mcBlob.contains("opengles3_ltw", ignoreCase = true) ||
@@ -311,7 +356,7 @@ object FpsTracker {
                 mcBlob.contains("MobileGlues", ignoreCase = true) ||
                 mcBlob.contains("OpenGL ES", ignoreCase = true)
             ) {
-                return "GL"
+                return finish("GL", "mclog_gles")
             }
             if (mcBlob.contains("Booting freedreno", ignoreCase = true) ||
                 mcBlob.contains("(freedreno/", ignoreCase = true) ||
@@ -319,21 +364,8 @@ object FpsTracker {
                 Regex("""(?i)Selected renderer:.*(?:freedreno|panfrost)""").containsMatchIn(mcBlob) ||
                 Regex("""(?i)Using graphics backend OpenGL.*Mesa""").containsMatchIn(mcBlob)
             ) {
-                return "OPENGL"
+                return finish("OPENGL", "mclog_mesa_opengl")
             }
-        }
-        val gpuCreatedGles = gpuBlock.contains("createdGlesContext = 1") || gpuBlock.contains("gles1InUse = 1")
-        val gpuCreatedVkDevice = gpuBlock.contains("createdVulkanDevice = 1")
-        val gpuCreatedVkSwap = gpuBlock.contains("createdVulkanSwapchain = 1")
-        val gpuHasGlLoadTime = gpuLines.any { l ->
-            l.startsWith("glDriverLoadingTime:") && l.substringAfter(':').any { it.isDigit() }
-        }
-        val gpuHasVkLoadTime = gpuLines.any { l ->
-            l.startsWith("vkDriverLoadingTime:") && l.substringAfter(':').any { it.isDigit() }
-        }
-        val gpuHasZinkEngine = gpuLines.any { l ->
-            l.startsWith("vulkanEngineNames:") &&
-                (l.contains("zink", ignoreCase = true) || l.contains("vulkanmod", ignoreCase = true))
         }
 
         // Primary truth: live process `/proc/<pid>/maps` (immune to stale dumpsys gpu history!)
@@ -350,55 +382,99 @@ object FpsTracker {
             val hasGlDriver = mapPaths.any { path ->
                 !path.endsWith("/libegl_flags.so", ignoreCase = true) && GL_DRIVER_RE.containsMatchIn(path)
             }
-
             val hasVkSyncFds = fdLines.any { it.contains("sync_file", ignoreCase = true) }
 
-            // Native Mesa Freedreno / Panfrost Desktop OpenGL (libEGL_mesa.so + libgallium_dri.so
-            // without Zink/DXVK, an OEM hardware Vulkan ICD, or active Vulkan WSI sync_file FDs)
             if (hasMesaDesktopGl && !hasVkTranslator && !hasOemHwVkIcd && !(hasVendorVkIcd && hasVkSyncFds)) {
-                return "OPENGL"
+                return finish("OPENGL", "maps_mesa_desktop_gl")
             }
-            if (hasVkTranslator) return "VK"
-            // Explicit OpenGL ES wrappers (OpenLTW / GL4ES / MobileGlues) -> GL even on SkiaVK Android 16 ROMs
-            // (VulkanMod is handled cleanly above via live `latestlog.txt` loaded-mod detection)
-            if (hasExplicitGlWrapper) return "GL"
+            if (hasVkTranslator) return finish("VK", "maps_vk_translator")
+            if (hasExplicitGlWrapper) return finish("GL", "maps_gl_wrapper")
             if (hasVendorVkIcd) {
-                // Ignore probe-only OEM Vulkan ICD mappings (e.g. Chrome/WebView Dawn WebGPU
-                // capability checks) where dumpsys gpu confirms 0 Vulkan devices/swapchains were created.
                 val probeOnlyOemVk = hasOemHwVkIcd &&
                     gpuLines.isNotEmpty() &&
                     !gpuCreatedVkDevice &&
                     !gpuCreatedVkSwap
-                if (probeOnlyOemVk) return "GL"
-                if (!hwuiVulkan) return "VK"
-                if (gpuCreatedGles && !gpuCreatedVkSwap) return "GL"
-                return "VK"
+                if (probeOnlyOemVk) return finish("GL", "maps_probe_only_vk")
+                if (!hwuiVulkan) return finish("VK", "maps_vendor_vk_icd")
+                if (gpuCreatedGles && !gpuCreatedVkSwap) return finish("GL", "maps_skiavk_gles_no_vkswap")
+                return finish("VK", "maps_vendor_vk_icd_skiavk")
             }
-            if (hasGlDriver) return "GL"
+            if (hasGlDriver) return finish("GL", "maps_gl_driver")
         }
 
         // Secondary truth (Shizuku / ADB where /proc/maps is SELinux-blocked): EXACT dumpsys gpu block
         if (gpuLines.isNotEmpty()) {
-            if (gpuHasZinkEngine && (gpuCreatedVkDevice || gpuCreatedVkSwap)) return "VK"
-            // Mesa Freedreno / Panfrost bypasses Android libEGL (createdGlesContext = 0) and uses zero Vulkan
+            if ((gpuHasZinkEngine || hasNonFrameworkVkEngine) && (gpuCreatedVkDevice || gpuCreatedVkSwap)) {
+                return finish("VK", "dumpsys_gpu_vk_engine(${nonFrameworkVkEngines.joinToString(",")})")
+            }
             val lowPkg = pkg.lowercase()
             val isDesktopGlLauncher = lowPkg.contains("mjlaunch") || lowPkg.contains("pojav") ||
                 lowPkg.contains("amethyst") || lowPkg.contains("zalith") || lowPkg.contains("foldcraft")
             if (isDesktopGlLauncher && !gpuCreatedGles && !gpuCreatedVkDevice && !gpuCreatedVkSwap && !gpuHasVkLoadTime && gpuHasGlLoadTime) {
-                return "OPENGL"
+                return finish("OPENGL", "dumpsys_gpu_launcher_mesa")
             }
-            if (gpuCreatedGles && !gpuCreatedVkSwap) return "GL"
-            if (gpuCreatedVkSwap && gpuHasVkLoadTime && !gpuCreatedGles) return "VK"
-            if (gpuCreatedVkSwap && gpuHasVkLoadTime && !hwuiVulkan) return "VK"
-            if (gpuCreatedGles) return "GL"
-            if (gpuCreatedVkSwap) return "VK"
+            if (gpuCreatedGles && !gpuCreatedVkSwap) return finish("GL", "dumpsys_gpu_gles_no_vkswap")
+            if (gpuCreatedVkSwap && gpuHasVkLoadTime && !gpuCreatedGles) return finish("VK", "dumpsys_gpu_vkswap_only")
+            if (gpuCreatedVkSwap && gpuHasVkLoadTime && !hwuiVulkan) return finish("VK", "dumpsys_gpu_vkswap_non_skiavk")
+            if (gpuCreatedGles) return finish("GL", "dumpsys_gpu_gles_fallback")
+            if (gpuCreatedVkSwap) return finish("VK", "dumpsys_gpu_vkswap_fallback")
         }
 
         val gfxOut = RootShell.execFps("dumpsys gfxinfo '$esc' 2>/dev/null | grep -m 1 -i 'Pipeline'")
-        if (gfxOut.contains("OpenGL", ignoreCase = true)) return "GL"
-        if (gfxOut.contains("Vulkan", ignoreCase = true) && !hwuiVulkan) return "VK"
-        return "GL"
+        if (gfxOut.contains("OpenGL", ignoreCase = true)) return finish("GL", "gfxinfo_opengl")
+        if (gfxOut.contains("Vulkan", ignoreCase = true) && !hwuiVulkan) return finish("VK", "gfxinfo_vulkan")
+        return finish("GL", "default_gl")
     }
+
+    fun detectGraphicsApi(pkg: String): String = evaluateGraphicsApi(pkg).api
+
+    fun diagnoseGraphicsApi(pkg: String): String {
+        val esc = pkg.replace("'", "'\\''")
+        val eval = evaluateGraphicsApi(pkg)
+        val gfxPipeline = RootShell.exec("dumpsys gfxinfo '$esc' 2>/dev/null | grep -iE 'Pipeline|Graphics info|Total frames' | head -n 6")
+        return buildString {
+            appendLine("Decision Summary: ${eval.summaryLine}")
+            appendLine("Winning Branch  : ${eval.reason} -> ${eval.api}")
+            appendLine()
+            appendLine("--- GFXINFO PIPELINE ---")
+            appendLine(gfxPipeline.ifBlank { "(none)" })
+            appendLine()
+            appendLine("--- RAW API PROBE ---")
+            appendLine(eval.rawDump.ifBlank { "(empty)" })
+        }
+    }
+
+    fun getRankedCandidateLayers(pkg: String): List<String> {
+        val escPkg = pkg.replace("'", "'\\''")
+        val listOut = RootShell.execFps("dumpsys SurfaceFlinger --list 2>/dev/null | grep -F '$escPkg' | tail -n 80")
+        val listMatches = listOut.lines().map { cleanLayerName(it) }.filter { isRenderableLayer(it, pkg) }
+        return rankLayerCandidates(listMatches)
+    }
+
+    fun diagnoseFpsLayers(pkg: String): String {
+        val escPkg = pkg.replace("'", "'\\''")
+        val rawList = RootShell.execFps("dumpsys SurfaceFlinger --list 2>/dev/null | grep -F '$escPkg' | tail -n 40")
+        val ranked = getRankedCandidateLayers(pkg)
+        return buildString {
+            appendLine("=== RANKED CANDIDATE LAYERS (${ranked.size}) ===")
+            if (ranked.isEmpty()) {
+                appendLine("(no renderable layers matched $pkg)")
+            } else {
+                ranked.forEachIndexed { idx, l ->
+                    appendLine("  #$idx [score=${scoreLayerCandidate(l, currentFgActivityShort)}] $l")
+                }
+            }
+            appendLine()
+            appendLine("=== RAW SURFACEFLINGER --LIST FOR $pkg ===")
+            appendLine(rawList.ifBlank { "(none)" })
+        }
+    }
+
+    fun getDebugStateSummary(): String =
+        "fg=${currentFgComponent ?: currentFgPkg ?: "none"} targetLayer=${currentTargetLayer ?: "none"} " +
+            "useTimeStats=$useTimeStatsForCurrentPkg latFps=${String.format(java.util.Locale.US, "%.2f", lastLatencyFps)} " +
+            "tsFps=${String.format(java.util.Locale.US, "%.2f", lastTsFps)} api=$currentGraphicsApi " +
+            "res=${currentRenderRes.ifBlank { "none" }} lastApiTrace=[$lastApiDecisionTrace]"
 
     private fun isGenericScreenDimension(w: Int, h: Int): Boolean {
         val lo = minOf(w, h)

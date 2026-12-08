@@ -17,6 +17,8 @@ class SessionRecorder(private val context: Context) {
 
     private val sessionsDir = File(context.filesDir, "sessions").apply { mkdirs() }
     private val _isRecording = MutableStateFlow(false)
+    @Volatile var lastExportPublicPath: String = ""
+        private set
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
 
     private var activeId: String = ""
@@ -311,11 +313,10 @@ class SessionRecorder(private val context: Context) {
     }
 
     fun exportSummaryCsv(s: RecordedSession): File {
-        val dir = context.getExternalFilesDir(null) ?: context.filesDir
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(s.startedAtMs))
         val dateIso = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(s.startedAtMs))
         val safePkg = s.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val out = File(dir, "PerfCat_${safePkg}_${stamp}_summary.csv")
+        val fileName = "PerfCat_${safePkg}_${stamp}_summary.csv"
 
         val avgCpuPct = if (s.samples.isEmpty()) 0f else s.samples.map { it.cpuTotalPct }.average().toFloat()
         val maxCpuTemp = s.samples.maxOfOrNull { it.cpuTempC } ?: 0f
@@ -351,15 +352,15 @@ class SessionRecorder(private val context: Context) {
                 String.format(Locale.US, "%.2f", maxPowerW), startBat.toString(), endBat.toString(), csvEscape(s.note)
             ).joinToString(",")
         )
-        out.writeText(sb.toString())
-        return out
+        val res = PerfCatStorage.saveText(context, PerfCatStorage.SUB_CSV, fileName, sb.toString(), "text/csv")
+        lastExportPublicPath = res.publicPath
+        return res.shareFile
     }
 
     fun exportDetailedCsv(s: RecordedSession): File {
-        val dir = context.getExternalFilesDir(null) ?: context.filesDir
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(s.startedAtMs))
         val safePkg = s.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val out = File(dir, "PerfCat_${safePkg}_${stamp}_detailed.csv")
+        val fileName = "PerfCat_${safePkg}_${stamp}_detailed.csv"
         val sb = StringBuilder()
         sb.appendLine("# app=${s.appLabel}, package=${s.packageName}, platform=${s.platform}, model=${s.model}, api=${s.graphicsApi.ifBlank { "Unknown" }}, render_res=${s.renderResolution.ifBlank { "Unknown" }}, max_cpu_cap_mhz=${s.maxCpuMhz}, max_c0_mhz=${s.maxC0Mhz}, max_c1_mhz=${s.maxC1Mhz}, max_c2_mhz=${s.maxC2Mhz}, max_gpu_cap_mhz=${s.maxGpuMhz}, max_ddr_cap_mhz=${s.maxDdrMhz}, avg_fps=${String.format(Locale.US, "%.2f", s.avgFps)}, low_5pct=${String.format(Locale.US, "%.2f", s.fivePercentLowFps)}, low_0_1pct=${String.format(Locale.US, "%.2f", s.pointOnePercentLowFps)}, max_temp_c=${String.format(Locale.US, "%.1f", s.maxTempC)}, avg_power_w=${String.format(Locale.US, "%.2f", s.avgPowerW)}")
         sb.appendLine("sample_index,elapsed_ms,elapsed_sec,fps,avg_frametime_ms,max_frametime_ms,frametime_samples_ms,cpu_total_pct,cpu_c0_pct,cpu_c1_pct,cpu_c2_pct,cpu_c0_mhz,cpu_c1_mhz,cpu_c2_mhz,cpu_temp_c,bat_temp_c,gpu_mhz,gpu_pct,ddr_mhz,power_w,battery_pct,threads")
@@ -375,15 +376,15 @@ class SessionRecorder(private val context: Context) {
                     "${x.cpuC0Mhz},${x.cpuC1Mhz},${x.cpuC2Mhz},${String.format(Locale.US, "%.1f", x.cpuTempC)},${String.format(Locale.US, "%.1f", x.batTempC)},${x.gpuMhz},${x.gpuPct},${x.ddrMhz},${String.format(Locale.US, "%.2f", x.powerW)},${x.batteryPct},${csvEscape(thSeries)}"
             )
         }
-        out.writeText(sb.toString())
-        return out
+        val res = PerfCatStorage.saveText(context, PerfCatStorage.SUB_CSV, fileName, sb.toString(), "text/csv")
+        lastExportPublicPath = res.publicPath
+        return res.shareFile
     }
 
     fun exportDetailedJson(s: RecordedSession): File {
-        val dir = context.getExternalFilesDir(null) ?: context.filesDir
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(s.startedAtMs))
         val safePkg = s.packageName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val out = File(dir, "PerfCat_${safePkg}_${stamp}_detailed.json")
+        val fileName = "PerfCat_${safePkg}_${stamp}_detailed.json"
         val root = JSONObject().apply {
             put("id", s.id); put("appLabel", s.appLabel); put("packageName", s.packageName)
             put("startedAtMs", s.startedAtMs); put("durationMs", s.durationMs)
@@ -424,8 +425,9 @@ class SessionRecorder(private val context: Context) {
             }
             put("samples", arr)
         }
-        out.writeText(root.toString(2))
-        return out
+        val res = PerfCatStorage.saveText(context, PerfCatStorage.SUB_JSON, fileName, root.toString(2), "application/json")
+        lastExportPublicPath = res.publicPath
+        return res.shareFile
     }
 
     fun exportCsv(s: RecordedSession): File = exportDetailedCsv(s)

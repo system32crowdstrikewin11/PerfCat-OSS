@@ -38,6 +38,18 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("ov_fps_pill", false)
         set(v) = prefs.edit().putBoolean("ov_fps_pill", v).apply()
 
+    var overlayBugPill: Boolean
+        get() = prefs.getBoolean("ov_bug_pill", false)
+        set(v) = prefs.edit().putBoolean("ov_bug_pill", v).apply()
+
+    var bugRecordApi: Boolean
+        get() = prefs.getBoolean("bug_rec_api", true)
+        set(v) = prefs.edit().putBoolean("bug_rec_api", v).apply()
+
+    var bugRecordFps: Boolean
+        get() = prefs.getBoolean("bug_rec_fps", true)
+        set(v) = prefs.edit().putBoolean("bug_rec_fps", v).apply()
+
     var overlayTemp: Boolean
         get() = prefs.getBoolean("ov_temp", false)
         set(v) = prefs.edit().putBoolean("ov_temp", v).apply()
@@ -206,7 +218,7 @@ class PrefsStore(context: Context) {
     }
 
     fun anyOverlayEnabled(): Boolean =
-        overlayClassical || overlayAfterburner || overlayPcHud || overlayProcess || overlayProcessMgr || overlayThread || overlayMini || overlayFpsPill || overlayTemp
+        overlayClassical || overlayAfterburner || overlayPcHud || overlayProcess || overlayProcessMgr || overlayThread || overlayMini || overlayFpsPill || overlayBugPill || overlayTemp
 
     fun disableAllOverlays() {
         prefs.edit()
@@ -218,6 +230,7 @@ class PrefsStore(context: Context) {
             .putBoolean("ov_thread", false)
             .putBoolean("ov_mini", false)
             .putBoolean("ov_fps_pill", false)
+            .putBoolean("ov_bug_pill", false)
             .putBoolean("ov_temp", false)
             .apply()
     }
