@@ -37,6 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -71,6 +72,7 @@ class OverlayService : Service() {
 
     private var bugPillView: View? = null
     private var bugPillText: TextView? = null
+    private var bugPillResetJob: Job? = null
 
     private var procView: View? = null
     private var procText: TextView? = null
@@ -413,20 +415,29 @@ class OverlayService : Service() {
         }
 
         if (p.overlayBugPill && bugPillView == null) {
+            val brState = com.perfcat.app.root.BugRecorder.state.value
             val tv = TextView(this).apply {
                 setTextColor(Color.WHITE)
                 textSize = 9.5f
                 typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-                setBackgroundResource(R.drawable.bg_fps_pill_idle)
+                setBackgroundResource(
+                    if (brState.capturing) R.drawable.bg_fps_pill_rec else R.drawable.bg_fps_pill_idle
+                )
                 setPadding(dp(9f), dp(4f), dp(9f), dp(4f))
-                text = bugPillIdleLabel()
+                text = if (brState.capturing) {
+                    "● ${brState.progressPercent}% ${brState.progressText}"
+                } else {
+                    bugPillIdleLabel()
+                }
             }
             val lp = overlayParams("bug_pill", dp(20f), dp(286f))
             attachDraggable(tv, lp, "bug_pill") { triggerBugCaptureFromPill() }
             if (safeAddView(tv, lp)) { bugPillView = tv; bugPillText = tv }
         } else if (!p.overlayBugPill && bugPillView != null) {
+            bugPillResetJob?.cancel(); bugPillResetJob = null
             safeRemove(bugPillView); bugPillView = null; bugPillText = null
-        } else if (bugPillText != null && !com.perfcat.app.root.BugRecorder.state.value.capturing) {
+        } else if (bugPillText != null && !com.perfcat.app.root.BugRecorder.state.value.capturing && bugPillResetJob?.isActive != true) {
+            bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_idle)
             bugPillText?.text = bugPillIdleLabel()
         }
 
@@ -550,30 +561,55 @@ class OverlayService : Service() {
 
     private fun triggerBugCaptureFromPill() {
         val br = com.perfcat.app.root.BugRecorder
-        if (br.state.value.capturing) {
-            Toast.makeText(this, "Bug capture already in progress...", Toast.LENGTH_SHORT).show()
+        val cur = br.state.value
+        if (cur.capturing) {
+            Toast.makeText(
+                this,
+                "Logging in progress (${cur.progressPercent}% · ${cur.progressText}) — wait for 100% DONE",
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
+        bugPillResetJob?.cancel()
+        bugPillResetJob = null
         val p = app.prefs
         val wantApi = p.bugRecordApi || !p.bugRecordFps
         val wantFps = p.bugRecordFps
         bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_rec)
-        bugPillText?.text = "● LOGGING"
+        bugPillText?.text = "● 0% INIT"
         br.captureAsync(
             context = this,
             captureApi = wantApi,
             captureFps = wantFps,
-            onProgress = { status ->
+            onProgress = { pct, status ->
                 scope.launch {
-                    bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_rec)
-                    bugPillText?.text = "● $status"
+                    if (pct >= 100) {
+                        bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_done)
+                        bugPillText?.text = "✓ DONE 100%"
+                    } else {
+                        bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_rec)
+                        bugPillText?.text = "● ${pct}% $status"
+                    }
                 }
             },
             onComplete = { ok, msg, _ ->
                 scope.launch {
-                    bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_idle)
-                    bugPillText?.text = bugPillIdleLabel()
-                    Toast.makeText(this@OverlayService, msg, if (ok) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+                    bugPillResetJob?.cancel()
+                    if (ok) {
+                        bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_done)
+                        bugPillText?.text = "✓ DONE 100%"
+                    } else {
+                        bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_rec)
+                        bugPillText?.text = "✗ FAILED"
+                    }
+                    Toast.makeText(this@OverlayService, msg, Toast.LENGTH_LONG).show()
+                    bugPillResetJob = scope.launch {
+                        delay(if (ok) 4500L else 3500L)
+                        if (!br.state.value.capturing) {
+                            bugPillText?.setBackgroundResource(R.drawable.bg_fps_pill_idle)
+                            bugPillText?.text = bugPillIdleLabel()
+                        }
+                    }
                 }
             }
         )
@@ -708,6 +744,7 @@ class OverlayService : Service() {
         safeRemove(classicalView); classicalView = null; clsRingsHolder = null
         safeRemove(tempView); tempView = null
         safeRemove(fpsPillView); fpsPillView = null
+        bugPillResetJob?.cancel(); bugPillResetJob = null
         safeRemove(bugPillView); bugPillView = null; bugPillText = null
         safeRemove(procView); procView = null
         safeRemove(threadView); threadView = null

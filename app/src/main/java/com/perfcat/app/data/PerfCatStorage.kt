@@ -56,7 +56,13 @@ object PerfCatStorage {
         mimeType: String = "text/plain"
     ): ExportOutcome {
         val staged = prepareStagedFile(context, subdir, fileName)
-        staged.writeText(content)
+        val tmpStaged = File(staged.parentFile, "$fileName.tmp")
+        tmpStaged.writeText(content)
+        if (staged.exists()) staged.delete()
+        if (!tmpStaged.renameTo(staged)) {
+            staged.writeText(content)
+            tmpStaged.delete()
+        }
         return publishStagedFile(context, subdir, fileName, staged, mimeType)
     }
 
@@ -71,28 +77,39 @@ object PerfCatStorage {
         val targetFile = File(targetDir, fileName)
         val targetDisplay = publicDisplayPath(subdir, fileName)
 
-        // 1. Direct Java write (works on API <= 29 or when MANAGE_EXTERNAL_STORAGE is granted)
+        // 1. Direct atomic Java write (works on API <= 29 or when MANAGE_EXTERNAL_STORAGE is granted)
         try {
             if (!targetDir.exists()) targetDir.mkdirs()
             if (targetDir.isDirectory && targetDir.canWrite()) {
+                val tmpTarget = File(targetDir, "$fileName.tmp")
                 stagedFile.inputStream().use { inp ->
-                    targetFile.outputStream().use { out -> inp.copyTo(out) }
+                    tmpTarget.outputStream().use { out -> inp.copyTo(out) }
                 }
-                if (targetFile.exists() && targetFile.length() > 0L) {
-                    if (subdir == SUB_PHOTOS) indexMediaFile(context, targetFile, mimeType)
-                    return ExportOutcome(stagedFile, targetDisplay, true)
+                if (tmpTarget.exists() && tmpTarget.length() > 0L) {
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!tmpTarget.renameTo(targetFile)) {
+                        tmpTarget.copyTo(targetFile, overwrite = true)
+                        tmpTarget.delete()
+                    }
+                    if (targetFile.exists() && targetFile.length() > 0L) {
+                        if (subdir == SUB_PHOTOS) indexMediaFile(context, targetFile, mimeType)
+                        return ExportOutcome(stagedFile, targetDisplay, true)
+                    }
+                } else {
+                    tmpTarget.delete()
                 }
             }
         } catch (_: Throwable) {}
 
-        // 2. Privileged copy via Root / Shizuku / ADB shell straight into /sdcard/PerfCat/<subdir>/
+        // 2. Privileged atomic copy via Root / Shizuku / ADB shell straight into /sdcard/PerfCat/<subdir>/
         if (RootShell.hasPrivilegedAccess()) {
             try {
                 val escSrc = stagedFile.absolutePath.replace("'", "'\\''")
                 val escDir = "/sdcard/$ROOT_DIR_NAME/$subdir".replace("'", "'\\''")
                 val escDst = targetDisplay.replace("'", "'\\''")
+                val escTmp = "$targetDisplay.tmp".replace("'", "'\\''")
                 val (rc, _) = RootShell.execWithExitCode(
-                    "mkdir -p '$escDir' && cp -f '$escSrc' '$escDst' && chmod 0664 '$escDst' 2>/dev/null; [ -s '$escDst' ]"
+                    "mkdir -p '$escDir' && cp -f '$escSrc' '$escTmp' && chmod 0664 '$escTmp' 2>/dev/null && mv -f '$escTmp' '$escDst' && [ -s '$escDst' ]"
                 )
                 if (rc == 0) {
                     if (subdir == SUB_PHOTOS) indexMediaFile(context, targetFile, mimeType)

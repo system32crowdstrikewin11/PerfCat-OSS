@@ -1648,6 +1648,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     var bugApiOn by remember { mutableStateOf(prefs.bugRecordApi) }
     var bugFpsOn by remember { mutableStateOf(prefs.bugRecordFps) }
     var bugLogsCount by remember { mutableIntStateOf(0) }
+    var latestBugLogBadge by remember { mutableStateOf("") }
     val bugRecState by com.perfcat.app.root.BugRecorder.state.collectAsState()
     var uiRendererPref by remember { mutableStateOf(prefs.uiRendererBackend) }
     var uiRendererAuto by remember { mutableStateOf(prefs.uiRendererAutoApply) }
@@ -1658,10 +1659,14 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
     var manualUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var probeText by remember { mutableStateOf(SettingsProbeCache.lastText ?: "Running live hardware probe...") }
 
-    LaunchedEffect(bugRecState.lastSavedPath) {
-        bugLogsCount = withContext(Dispatchers.IO) {
-            com.perfcat.app.data.PerfCatStorage.listBugLogs(context).size
+    LaunchedEffect(bugRecState.lastSavedPath, bugRecState.lastCompletedAtMs) {
+        val (cnt, badge) = withContext(Dispatchers.IO) {
+            val logs = com.perfcat.app.data.PerfCatStorage.listBugLogs(context)
+            val topBadge = logs.firstOrNull()?.let { com.perfcat.app.root.BugRecorder.verifyLogBadge(it) }.orEmpty()
+            logs.size to topBadge
         }
+        bugLogsCount = cnt
+        latestBugLogBadge = badge
     }
 
     LaunchedEffect(prefMode, shizuku.serviceBound) {
@@ -2102,6 +2107,89 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                         prefs.bugRecordFps = on
                         if (bugPillOn && Settings.canDrawOverlays(context)) com.perfcat.app.service.OverlayService.sync(context)
                     }
+                    val stColor = when (bugRecState.status) {
+                        com.perfcat.app.root.BugCaptureStatus.CAPTURING -> Color(0xFFF59E0B)
+                        com.perfcat.app.root.BugCaptureStatus.DONE -> Color(0xFF22C55E)
+                        com.perfcat.app.root.BugCaptureStatus.FAILED -> Color(0xFFEF4444)
+                        com.perfcat.app.root.BugCaptureStatus.IDLE -> {
+                            if (latestBugLogBadge.startsWith("COMPLETE")) Color(0xFF22C55E)
+                            else if (latestBugLogBadge.startsWith("INCOMPLETE")) Color(0xFFEF4444)
+                            else MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        }
+                    }
+                    val stBadge = when (bugRecState.status) {
+                        com.perfcat.app.root.BugCaptureStatus.CAPTURING -> "${bugRecState.progressPercent}% (${bugRecState.progressText})"
+                        com.perfcat.app.root.BugCaptureStatus.DONE -> "DONE 100%"
+                        com.perfcat.app.root.BugCaptureStatus.FAILED -> "FAILED (${bugRecState.progressPercent}%)"
+                        com.perfcat.app.root.BugCaptureStatus.IDLE -> latestBugLogBadge.ifBlank { "IDLE" }
+                    }
+                    val stSummary = when (bugRecState.status) {
+                        com.perfcat.app.root.BugCaptureStatus.CAPTURING ->
+                            "${bugRecState.statusDetail.ifBlank { "Capturing diagnostic log..." }} · Wait for 100% DONE before sharing"
+                        com.perfcat.app.root.BugCaptureStatus.DONE ->
+                            "Logging complete (100%) — verified full log ready to share"
+                        com.perfcat.app.root.BugCaptureStatus.FAILED ->
+                            bugRecState.statusDetail.ifBlank { "Capture failed — partial log was not published" }
+                        com.perfcat.app.root.BugCaptureStatus.IDLE ->
+                            if (bugLogsCount > 0) "Latest log verified: ${latestBugLogBadge.ifBlank { "Ready" }}"
+                            else "Tap the floating Bug Pill in-game to record a complete 100% log"
+                    }
+                    val barFrac = when (bugRecState.status) {
+                        com.perfcat.app.root.BugCaptureStatus.CAPTURING -> (bugRecState.progressPercent / 100f).coerceIn(0.03f, 1f)
+                        com.perfcat.app.root.BugCaptureStatus.DONE -> 1f
+                        com.perfcat.app.root.BugCaptureStatus.FAILED -> (bugRecState.progressPercent / 100f).coerceIn(0.05f, 1f)
+                        com.perfcat.app.root.BugCaptureStatus.IDLE -> if (latestBugLogBadge.startsWith("COMPLETE")) 1f else 0f
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.05f))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Logging Status",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MiuixTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = stBadge,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = stColor
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f))
+                        ) {
+                            if (barFrac > 0f) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(barFrac)
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(stColor)
+                                )
+                            }
+                        }
+                        Text(
+                            text = stSummary,
+                            fontSize = 11.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                        )
+                    }
                     MiuixValueRow(
                         title = "Export Folders",
                         value = "$bugLogsCount log${if (bugLogsCount == 1) "" else "s"}",
@@ -2113,17 +2201,24 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                         modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp, top = 4.dp)
                     ) {
                         PillButton(
-                            text = "Share Latest Bug Log",
-                            active = bugLogsCount > 0,
+                            text = if (bugRecState.capturing) "Logging ${bugRecState.progressPercent}%..." else "Share Latest Bug Log",
+                            active = bugLogsCount > 0 && !bugRecState.capturing,
                             accentColor = Color(0xFFA855F7),
-                            enabled = bugLogsCount > 0,
+                            enabled = bugLogsCount > 0 && !bugRecState.capturing,
                             modifier = Modifier.weight(1f)
                         ) {
+                            if (com.perfcat.app.root.BugRecorder.state.value.capturing) {
+                                Toast.makeText(context, "Wait for logging to reach 100% DONE before sharing", Toast.LENGTH_SHORT).show()
+                                return@PillButton
+                            }
                             scope.launch(Dispatchers.IO) {
                                 val latest = com.perfcat.app.data.PerfCatStorage.listBugLogs(context).firstOrNull()
+                                val complete = latest != null && com.perfcat.app.root.BugRecorder.isLogFileComplete(latest)
                                 withContext(Dispatchers.Main) {
                                     if (latest == null) {
                                         Toast.makeText(context, "No bug logs recorded yet", Toast.LENGTH_SHORT).show()
+                                    } else if (!complete) {
+                                        Toast.makeText(context, "Latest log is incomplete/truncated — record a full 100% log first", Toast.LENGTH_LONG).show()
                                     } else {
                                         try {
                                             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", latest)
@@ -2143,13 +2238,14 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                         }
                         PillButton(
                             text = "Clear",
-                            enabled = bugLogsCount > 0,
+                            enabled = bugLogsCount > 0 && !bugRecState.capturing,
                             modifier = Modifier.weight(0.45f)
                         ) {
                             scope.launch(Dispatchers.IO) {
                                 val removed = com.perfcat.app.data.PerfCatStorage.clearBugLogs(context)
                                 withContext(Dispatchers.Main) {
                                     bugLogsCount = 0
+                                    latestBugLogBadge = ""
                                     Toast.makeText(context, "Cleared $removed bug log(s)", Toast.LENGTH_SHORT).show()
                                 }
                             }
@@ -2178,7 +2274,7 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.5.12", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.5.13", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Check for Updates",
                         value = if (checkingUpdate) "Checking..." else "GitHub",
