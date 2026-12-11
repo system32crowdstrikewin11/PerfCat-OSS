@@ -13,10 +13,10 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Sleek ColorOS Game Booster / HyperBoost style floating telemetry pill:
- * - Fully rounded dark translucent capsule (slightly see-through obsidian black)
- * - Clean modern sans-serif labels (#ECEFF4) paired with signature ColorOS emerald green values (#26D07C)
- * - Tabular numerals + fixed-slot measurements for zero horizontal jitter
+ * Native ColorOS Game Booster / HyperBoost style floating telemetry pill:
+ * - Plush, borderless smoky dark-charcoal capsule (W/H ~6.1, ~68% default opacity)
+ * - Medium-weight geometric off-white labels (#DCE2EC) + regular-weight wide calm emerald digits (#38BD74)
+ * - Balanced compact spacing with zero dead trailing gap on 2-digit values
  * - Respects live Overlay Size, Text Size, Background Opacity, and per-stat visibility toggles
  * - Tap overlay to cycle 3 styles:
  *     0 = Classic ColorOS (FPS · GPU % · CPU %)
@@ -28,41 +28,46 @@ class ColorOsOverlayView(context: Context) : View(context) {
     private data class MetricSlot(
         val label: String,
         val value: String,
-        val sampleValue: String
+        val minSample: String
     )
 
     private val density = resources.displayMetrics.density
     private val scaledDensity = resources.displayMetrics.scaledDensity
 
-    private val labelTypeface: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-    private val valueTypeface: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val labelTypeface: Typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    private val valueTypeface: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+
+    private val outerFeatherPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(30, 18, 22, 29)
+    }
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(198, 14, 17, 22)
-    }
-
-    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 0.65f * density
-        color = Color.argb(28, 255, 255, 255)
+        color = Color.argb(174, 22, 26, 33)
     }
 
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = labelTypeface
         style = Paint.Style.FILL
-        color = Color.parseColor("#ECEFF4")
+        color = Color.parseColor("#DCE2EC")
+        textScaleX = 1.04f
+        letterSpacing = 0.02f
     }
 
     private val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = valueTypeface
         style = Paint.Style.FILL
-        color = Color.parseColor("#26D07C")
+        color = Color.parseColor("#38BD74")
+        textScaleX = 1.06f
+        letterSpacing = 0.01f
         fontFeatureSettings = "tnum"
     }
 
+    private val featherRect = RectF()
     private val pillRect = RectF()
     private var snapshot: LiveTelemetry = LiveTelemetry()
+    private var lastDesiredW: Int = 0
 
     private var uiScale = 1.0f
     private var textScale = 1.0f
@@ -76,15 +81,17 @@ class ColorOsOverlayView(context: Context) : View(context) {
     var displayStyle: Int = 0
         set(value) {
             field = value.coerceIn(0, 2)
+            lastDesiredW = 0
             requestLayout()
             invalidate()
         }
 
-    private val textSizePx get() = 12.6f * scaledDensity * uiScale * textScale
-    private val padH get() = 16f * density * uiScale
-    private val padV get() = 7.5f * density * uiScale
-    private val labelValGap get() = 5.5f * density * uiScale
-    private val itemGap get() = 17f * density * uiScale
+    private val textSizePx get() = 13.0f * scaledDensity * uiScale * textScale
+    private val featherPx get() = 1.0f * density * uiScale
+    private val padH get() = 21.5f * density * uiScale
+    private val padV get() = 11.2f * density * uiScale
+    private val labelValGap get() = 5.0f * density * uiScale
+    private val itemGap get() = 15.5f * density * uiScale
 
     fun applyCustomization(prefs: PrefsStore) {
         uiScale = prefs.overlayScale
@@ -96,26 +103,34 @@ class ColorOsOverlayView(context: Context) : View(context) {
         showBat = prefs.ovShowBat
         displayStyle = prefs.colorOsStyle
 
-        // Slightly see-through obsidian black (~78% opacity at default 88% slider)
-        val alpha = if (bgAlphaPct == 0) 0 else ((bgAlphaPct * 225) / 100).coerceIn(20, 240)
-        bgPaint.color = Color.argb(alpha, 14, 17, 22)
-        borderPaint.color = Color.argb((alpha / 7).coerceIn(0, 34), 255, 255, 255)
-        borderPaint.strokeWidth = 0.65f * density * uiScale
+        // Native ColorOS smoky translucent charcoal (~68% opacity at default 88% slider, borderless)
+        val alpha = when {
+            bgAlphaPct == 0 -> 0
+            bgAlphaPct <= 88 -> ((bgAlphaPct * 198) / 100).coerceIn(20, 176)
+            else -> (176 + ((bgAlphaPct - 88) * 60) / 12).coerceIn(176, 236)
+        }
+        bgPaint.color = Color.argb(alpha, 22, 26, 33)
+        outerFeatherPaint.color = Color.argb((alpha * 0.18f).roundToInt().coerceIn(0, 40), 14, 18, 24)
 
-        if (alpha < 50) {
-            labelPaint.setShadowLayer(2.5f * density, 0f, 1f * density, Color.argb(210, 0, 0, 0))
-            valuePaint.setShadowLayer(2.5f * density, 0f, 1f * density, Color.argb(210, 0, 0, 0))
+        if (alpha < 45) {
+            labelPaint.setShadowLayer(2.4f * density, 0f, 1f * density, Color.argb(200, 0, 0, 0))
+            valuePaint.setShadowLayer(2.4f * density, 0f, 1f * density, Color.argb(200, 0, 0, 0))
         } else {
             labelPaint.clearShadowLayer()
             valuePaint.clearShadowLayer()
         }
 
+        lastDesiredW = 0
         requestLayout()
         invalidate()
     }
 
     fun updateTelemetry(s: LiveTelemetry) {
         snapshot = s
+        val neededW = computeDesiredWidth(buildSlots())
+        if (lastDesiredW != 0 && abs(neededW - lastDesiredW) > (2f * density)) {
+            requestLayout()
+        }
         invalidate()
     }
 
@@ -142,25 +157,25 @@ class ColorOsOverlayView(context: Context) : View(context) {
 
         return when (displayStyle) {
             1 -> buildList {
-                add(MetricSlot("FPS", fpsText, "120"))
-                add(MetricSlot("GPU", "${gpuPct}%", "100%"))
-                add(MetricSlot("CPU", "${cpuPct}%", "100%"))
-                add(MetricSlot("TEMP", tempText, "99°C"))
-                if (showBat) add(MetricSlot("PWR", pwrText, "19.9W"))
+                add(MetricSlot("FPS", fpsText, "88"))
+                add(MetricSlot("GPU", "${gpuPct}%", "88%"))
+                add(MetricSlot("CPU", "${cpuPct}%", "88%"))
+                add(MetricSlot("TEMP", tempText, "88°C"))
+                if (showBat) add(MetricSlot("PWR", pwrText, "9.9W"))
             }
             2 -> listOf(
-                MetricSlot("FPS", fpsText, "120"),
-                MetricSlot("TEMP", tempText, "99°C")
+                MetricSlot("FPS", fpsText, "88"),
+                MetricSlot("TEMP", tempText, "88°C")
             )
             else -> {
                 val out = ArrayList<MetricSlot>(3)
-                if (showFps) out.add(MetricSlot("FPS", fpsText, "120"))
-                if (showGpu) out.add(MetricSlot("GPU", "${gpuPct}%", "100%"))
-                if (showCpu) out.add(MetricSlot("CPU", "${cpuPct}%", "100%"))
+                if (showFps) out.add(MetricSlot("FPS", fpsText, "88"))
+                if (showGpu) out.add(MetricSlot("GPU", "${gpuPct}%", "88%"))
+                if (showCpu) out.add(MetricSlot("CPU", "${cpuPct}%", "88%"))
                 if (out.isEmpty()) {
-                    out.add(MetricSlot("FPS", fpsText, "120"))
-                    out.add(MetricSlot("GPU", "${gpuPct}%", "100%"))
-                    out.add(MetricSlot("CPU", "${cpuPct}%", "100%"))
+                    out.add(MetricSlot("FPS", fpsText, "88"))
+                    out.add(MetricSlot("GPU", "${gpuPct}%", "88%"))
+                    out.add(MetricSlot("CPU", "${cpuPct}%", "88%"))
                 }
                 out
             }
@@ -169,24 +184,29 @@ class ColorOsOverlayView(context: Context) : View(context) {
 
     private fun slotWidth(slot: MetricSlot): Float {
         val lblW = labelPaint.measureText(slot.label)
-        val valW = maxOf(valuePaint.measureText(slot.sampleValue), valuePaint.measureText(slot.value))
+        val valW = maxOf(valuePaint.measureText(slot.minSample), valuePaint.measureText(slot.value))
         return lblW + labelValGap + valW
     }
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+    private fun computeDesiredWidth(slots: List<MetricSlot>): Int {
         val ts = textSizePx
         labelPaint.textSize = ts
         valuePaint.textSize = ts
-        val slots = buildSlots()
         var contentW = 0f
         for (i in slots.indices) {
             contentW += slotWidth(slots[i])
             if (i < slots.lastIndex) contentW += itemGap
         }
-        val fm = valuePaint.fontMetrics
+        return (padH * 2f + contentW + featherPx * 2f).roundToInt().coerceAtLeast((72f * density).toInt())
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val slots = buildSlots()
+        val w = computeDesiredWidth(slots)
+        lastDesiredW = w
+        val fm = labelPaint.fontMetrics
         val textH = fm.descent - fm.ascent
-        val w = (padH * 2f + contentW).roundToInt().coerceAtLeast((64f * density).toInt())
-        val h = (padV * 2f + textH).roundToInt().coerceAtLeast((24f * density).toInt())
+        val h = (padV * 2f + textH + featherPx * 2f).roundToInt().coerceAtLeast((30f * density).toInt())
         setMeasuredDimension(w, h)
     }
 
@@ -197,26 +217,32 @@ class ColorOsOverlayView(context: Context) : View(context) {
 
         val w = width.toFloat()
         val h = height.toFloat()
-        val radius = h / 2f
+        val f = featherPx
 
         if (bgAlphaPct > 0) {
-            val inset = borderPaint.strokeWidth / 2f
-            pillRect.set(inset, inset, w - inset, h - inset)
-            canvas.drawRoundRect(pillRect, radius, radius, bgPaint)
-            if (Color.alpha(borderPaint.color) > 0) {
-                canvas.drawRoundRect(pillRect, radius, radius, borderPaint)
+            if (Color.alpha(outerFeatherPaint.color) > 0) {
+                featherRect.set(0f, 0f, w, h)
+                canvas.drawRoundRect(featherRect, h / 2f, h / 2f, outerFeatherPaint)
             }
+            pillRect.set(f, f, w - f, h - f)
+            val innerRad = (h - 2f * f) / 2f
+            canvas.drawRoundRect(pillRect, innerRad, innerRad, bgPaint)
         }
 
-        val fm = valuePaint.fontMetrics
+        val fm = labelPaint.fontMetrics
         val baselineY = h / 2f - (fm.ascent + fm.descent) / 2f
         val slots = buildSlots()
 
-        var x = padH
+        var totalContentW = 0f
+        for (i in slots.indices) {
+            totalContentW += slotWidth(slots[i])
+            if (i < slots.lastIndex) totalContentW += itemGap
+        }
+        var x = ((w - totalContentW) / 2f).coerceAtLeast(padH + f)
         for (i in slots.indices) {
             val slot = slots[i]
             val lblW = labelPaint.measureText(slot.label)
-            val valSlotW = maxOf(valuePaint.measureText(slot.sampleValue), valuePaint.measureText(slot.value))
+            val valSlotW = maxOf(valuePaint.measureText(slot.minSample), valuePaint.measureText(slot.value))
 
             canvas.drawText(slot.label, x, baselineY, labelPaint)
             canvas.drawText(slot.value, x + lblW + labelValGap, baselineY, valuePaint)
