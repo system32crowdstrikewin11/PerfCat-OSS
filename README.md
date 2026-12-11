@@ -33,6 +33,7 @@
   <a href="https://system32crowdstrikewin11.github.io/PerfCat-OSS/"><b>Web CSV Analyzer</b></a> ·
   <a href="#features"><b>Features</b></a> ·
   <a href="#privilege-tiers"><b>Privilege Tiers</b></a> ·
+  <a href="#reporting-bugs"><b>Report Bugs</b></a> ·
   <a href="#building-from-source"><b>Build Guide</b></a> ·
   <a href="docs/DUCHAMP.md"><b>Duchamp Extras</b></a>
 </p>
@@ -43,13 +44,15 @@
 
 ### Monitoring, FPS Analytics & Overlays
 - **Live Hardware Dashboard** — Real-time RAM & ZRAM/Swap rings, GPU clock/load/EGL renderer, per-core CPU load histograms & frequencies, battery wattage/voltage/temperature, uptime, DDR/UFS clocks (including Qualcomm `/sys/devices/system/cpu/bus_dcvs/DDR/cur_freq` & MediaTek DVFSRC), and an opt-in offline/online SoC graphic database with custom crop & zoom.
-- **8 Customizable Floating Overlays** —
+- **10 Customizable Floating Overlays** —
   - **MSI Afterburner / RTSS OSD**: Custom Canvas renderer with bundled RTSS condensed font (`rtss_afterburner.ttf`), color-coded `GPU`, `CPU`, `SOC`, `BAT`, `RAM`, `DDR`, `FPS`, `0.1% Low`, and `OGL`/`VK` or viewport rows, plus tap-to-cycle styles (**Dark Box** → **Dark Box + Frametime Graph** → **Transparent OSD**).
-  - **Classical Monitor**, **Mini Monitor**, **Temperature Monitor**, **PC HUD**, **FPS Recorder Pill**, **Process Monitor**, and **Thread Monitor**, with adjustable size, font scale, background opacity, and per-stat visibility toggles.
-- **Synchronized FPS Recorder & Universal Log Importer** — Samples FPS and full system telemetry on a synchronized **1.0 s (1 Hz)** cycle (**500 ms / 2 Hz** in Precision Mode) using `SurfaceFlinger --latency` → `--timestats` → `gfxinfo` (or `Choreographer` in Basic Mode). Saves sessions with **AVG / MIN / MAX / 5% Low / 0.1% Low / Smoothness** KPIs, 8 dynamic chip-scaled charts, 1080p PNG report export, and CSV/JSON exports. Supports **in-app multi-file import** of **Scene CSV**, **PerfCat Detailed CSV/JSON** (current & legacy), raw `sess_*.json` backups, and **FPS Meter CSV** logs directly inside **FrameRate Stats**.
+  - **ColorOS Game Pill** *(ColorOS Game Booster Style)*: Sleek borderless, smoky translucent dark-charcoal capsule with medium-weight off-white labels and calm emerald green (`#38BD74`) tabular numerals for zero horizontal jitter. Tap the pill to cycle 3 layouts (**Classic** `FPS · GPU % · CPU %` → **Extended** `FPS · GPU % · CPU % · Temp °C · Power W` → **Compact** `FPS · Temp °C`), with full support for Overlay Size, Text Size, Background Opacity, and per-stat toggles across Basic, ADB, Shizuku, and Root modes.
+  - **PC Stack HUD (Mobile)**, **Classical Monitor**, **Process Manager HUD**, **Process Monitor (Compact)**, **Thread Monitor**, **Mini Monitor**, **FPS Recorder Pill**, and **Temperature Monitor**, all with live size, font scale, background opacity, and per-stat visibility controls.
+- **Synchronized FPS Recorder, Unified Exports & Universal Log Importer** — Samples FPS and full system telemetry on a synchronized **1.0 s (1 Hz)** cycle (**500 ms / 2 Hz** in Precision Mode) using `SurfaceFlinger --latency` → `--timestats` → `gfxinfo` (or `Choreographer` in Basic Mode). Saves sessions with **AVG / MIN / MAX / 5% Low / 0.1% Low / Smoothness** KPIs and 8 dynamic chip-scaled charts, exporting atomically to `/sdcard/PerfCat/{Photos, CSV, JSON, Logs}/` (with MediaStore fallback in Basic mode). Supports **in-app multi-file import** of **Scene CSV**, **PerfCat Detailed CSV/JSON** (current & legacy), raw `sess_*.json` backups, and **FPS Meter CSV** logs directly inside **FrameRate Stats**.
 - **Companion Web CSV Analyzer** — Drag and drop PerfCat `*_detailed.csv`, `*_summary.csv`, or `.json` files into [**PerfCat Web Analyzer**](https://system32crowdstrikewin11.github.io/PerfCat-OSS/) (100% local in-browser, zero uploads) for synchronized 8-chart scrubbing, side-by-side session comparison, raw table inspection, and PNG export.
 
 ### System Toolbox, Diagnostics & Terminal
+- **API & FPS Misdetection Bug Recorder** *(Settings → Bug Recorder, Root / Shizuku / ADB)* — Dedicated in-game **Floating Bug Recorder Pill** with independent **API Misdetection Logger** (`dumpsys gpu`, `gfxinfo`, HWUI props, `/proc/<pid>/maps`, GPU/sync_file FDs, launcher logs & `FpsTracker` decision traces) and **FPS Misdetection Logger** (5-tick SurfaceFlinger `--list`, ranked candidate layers, `--latency` timestamps, `--timestats`, `gfxinfo framestats`, and `Output Layer` crops). Shows live **`0% → 100%`** capture progress (`● XX% <stage>`) on the pill and turns green (**`✓ DONE 100%`**) on completion, backed by atomic `.tmp` writes, a `COMPLETE (100%)` footer check, and a Settings progress bar + share guard that prevents sending incomplete/half logs.
 - **System Toolbox** — Dedicated modal utilities for everyday power-user tasks:
   - **Saved Wi-Fi Passwords** *(Root)*: Parses Android 11–16 `/data/misc/apexdata/com.android.wifi/WifiConfigStore.xml`, legacy `WifiConfigStore.xml`, and `wpa_supplicant.conf` with 1-tap password copy.
   - **DPI & Resolution Adjustment** *(Root / Shizuku / ADB)*: `HD / FHD / 2K / 4K / RESTORE` aspect-ratio templates and custom W×H/DPI protected by a **30-second auto-revert safety screen**, live touch-alignment overlay (`pointer_location`), and a detached OS-level watchdog that automatically restores native resolution & DPI on timeout or cancel.
@@ -81,8 +84,9 @@
 | CPU clocks & load | ⚠️ Clocks if readable; freq-scaled load | ✅ `/proc/stat` or `cpuinfo` | ✅ Exact `/proc/stat` + clocks |
 | GPU clock, load & thermal sensors | ⚠️ Readable sysfs only | ⚠️ SELinux-dependent (`thermalservice` fallback) | ✅ Full sysfs / devfreq |
 | DDR & UFS live clocks | ❌ | ⚠️ Kernel-dependent | ✅ Devfreq / DVFSRC / `bus_dcvs` |
-| Floating Overlays | ✅ 6 monitors *(RTSS, Classical, Mini, Temp, PC HUD, FPS Pill)* | ✅ All 8 monitors | ✅ All 8 monitors |
-| FPS Recorder, Scene/PerfCat CSV Import & Web Export | ✅ Choreographer + CSV/JSON Import | ✅ SurfaceFlinger + OGL/VK + Import | ✅ SurfaceFlinger + OGL/VK + Import |
+| Floating Overlays | ✅ 7 monitors *(RTSS, ColorOS Game Pill, PC Stack HUD, Classical, Mini, Temp, FPS Pill)* | ✅ All 10 monitors | ✅ All 10 monitors |
+| FPS Recorder, Scene/PerfCat CSV Import & `/sdcard/PerfCat/` Export | ✅ Choreographer + CSV/JSON Import | ✅ SurfaceFlinger + OGL/VK + Import | ✅ SurfaceFlinger + OGL/VK + Import |
+| API & FPS Misdetection Bug Recorder Pill *(Settings)* | ❌ | ✅ SurfaceFlinger + `dumpsys gpu/gfxinfo` | ✅ Full (`/proc/<pid>/maps` + GPU FDs + `dumpsys`) |
 | Interactive PTY Terminal & In-App Updater | ✅ Local PTY (`sh` / `bash`) + Updater | ✅ UID 2000 shell + local PTY | ✅ Root PTY (`bash` / BusyBox `ash`) |
 | DPI & Resolution (30s Safety Guard) & Force DEX2OAT | ❌ | ✅ `wm size/density` + `cmd package compile` | ✅ + OS-level auto-revert watchdog |
 | Activities Launcher, Process Inspector, Refresh & Freezer | ⚠️ Browse + exported intents | ✅ Privileged launch, inspect, `am force-stop`, freeze | ✅ + `SIGKILL (-9)` & full `/proc` stats |
@@ -107,6 +111,28 @@
 - **Non-root SELinux restrictions (Basic / Shizuku / ADB):** Some stock ROMs restrict non-root reads to `/sys/class/kgsl/*`, `/sys/class/devfreq/*`, or `/sys/class/thermal/thermal_zone*`. PerfCat falls back where possible (`thermalservice`, `cpuinfo`, `BatteryManager`) and reports `N/A` or `0` instead of faking numbers. Use **Settings & Probe → Re-run Hardware Probe** to inspect available nodes on your kernel.
 - **Basic Mode FPS:** Uses Android `Choreographer` (UI VSync pace) rather than SurfaceFlinger game render timestamps.
 - **OEM / Driver Restrictions:** Some OEMs enforce per-app refresh policies over global settings keys, certain Wi-Fi firmwares lock hardware MAC addresses in NVRAM, and writable DDR/UFS devfreq or MTK `fpsgo`/`ttj` nodes depend on kernel support.
+
+---
+
+## Reporting Bugs
+
+If PerfCat misdetects a game's **Graphics API** (e.g., reports `OpenGL ES` instead of `Vulkan` / desktop `OpenGL`), shows **wrong / `0` / doubled FPS**, or misses hardware sensors, please submit a report on [**GitHub Issues**](https://github.com/system32crowdstrikewin11/PerfCat-OSS/issues/new) with a verified diagnostic log:
+
+### Capturing an API / FPS Misdetection Log
+1. Open **Settings → Bug Recorder** *(requires **Root**, **Shizuku**, or **USB/Wireless ADB** mode)*.
+2. Enable **API Misdetection Logger**, **FPS Misdetection Logger**, or both, then toggle **Floating Bug Recorder Pill** ON.
+3. Launch the affected game or app and wait until you are in **active gameplay / 3D rendering** (avoid splash screens or static menus), then tap the floating **`BUG`** pill.
+4. **Wait for `100% DONE`:** The pill displays live stage progress (`● XX% <stage>`) and turns green (**`✓ DONE 100%`**) once all capture stages and integrity checks complete.
+   > **Important:** Do not exit the app or share a log before it reaches **`100% DONE`** — partial/half logs are incomplete and automatically blocked from sharing.
+5. Return to **Settings → Bug Recorder**, confirm **Logging Status** reads **`COMPLETE (100%)`**, and tap **Share Latest Bug Log** — or pick the `.txt` file directly from `/sdcard/PerfCat/Logs/`.
+
+### Submitting on GitHub Issues
+Open a [**New Issue**](https://github.com/system32crowdstrikewin11/PerfCat-OSS/issues/new) and attach the verified `.txt` log file (drag-and-drop it into the issue description) along with:
+- **PerfCat Version & Privilege Mode** (e.g., `v7.5.15`, Root / Shizuku / Wireless ADB).
+- **Device, SoC, ROM & Android Version** (e.g., POCO X6 Pro · Dimensity 8300-Ultra · Android 16).
+- **Target App / Game** (name + package ID, and renderer/emulator details if applicable).
+- **Expected vs. Actual Result** (e.g., *"Game renders with Vulkan, PerfCat shows OpenGL ES"* or *"Actual FPS is 60, PerfCat reads 0 / 120"*).
+- **For sensor / hardware issues:** Copy the output of **Settings → Hardware & Sysfs Node Probe → Re-run Hardware Probe** into the issue.
 
 ---
 
