@@ -82,6 +82,7 @@ class OverlayService : Service() {
 
     private var afterburnerView: AfterburnerOverlayView? = null
     private var pcHudView: PcHudOverlayView? = null
+    private var colorOsView: ColorOsOverlayView? = null
     private var procMgrView: ProcessManagerOverlayView? = null
 
     private val screenReceiver = object : BroadcastReceiver() {
@@ -304,7 +305,7 @@ class OverlayService : Service() {
 
     private fun syncOverlays() {
         val p = app.prefs
-        app.repository.includeFps = p.overlayMini || p.overlayClassical || p.overlayAfterburner || p.overlayPcHud || p.overlayFpsPill || p.overlayBugPill
+        app.repository.includeFps = p.overlayMini || p.overlayClassical || p.overlayAfterburner || p.overlayPcHud || p.overlayColorOs || p.overlayFpsPill || p.overlayBugPill
         app.repository.includeThreads = p.overlayThread
 
         if (p.overlayMini && miniView == null) {
@@ -515,6 +516,25 @@ class OverlayService : Service() {
             safeRemove(pcHudView); pcHudView = null
         }
 
+        if (p.overlayColorOs && colorOsView == null) {
+            val cos = ColorOsOverlayView(this).apply {
+                displayStyle = p.colorOsStyle
+                applyCustomization(p)
+            }
+            val lp = overlayParams("coloros", dp(20f), dp(46f))
+            attachDraggable(cos, lp, "coloros") {
+                val next = (app.prefs.colorOsStyle + 1) % 3
+                app.prefs.colorOsStyle = next
+                cos.displayStyle = next
+                Toast.makeText(this, "ColorOS HUD: ${cos.styleLabel()}", Toast.LENGTH_SHORT).show()
+            }
+            if (safeAddView(cos, lp)) {
+                colorOsView = cos
+            }
+        } else if (!p.overlayColorOs && colorOsView != null) {
+            safeRemove(colorOsView); colorOsView = null
+        }
+
         if (p.overlayProcessMgr && procMgrView == null) {
             val pmv = ProcessManagerOverlayView(this).apply {
                 applyCustomization(p)
@@ -539,6 +559,7 @@ class OverlayService : Service() {
         val bgAlpha = ((p.overlayBgAlphaPct * 255) / 100).coerceIn(0, 255)
         afterburnerView?.applyCustomization(p)
         pcHudView?.applyCustomization(p)
+        colorOsView?.applyCustomization(p)
         procMgrView?.applyCustomization(p)
         miniText?.let { it.textSize = (8.5f * tScale).coerceIn(6.5f, 16f); it.background?.alpha = bgAlpha }
         tempText?.let { it.textSize = (8.0f * tScale).coerceIn(6.5f, 15f); it.background?.alpha = bgAlpha }
@@ -732,11 +753,12 @@ class OverlayService : Service() {
 
         afterburnerView?.updateTelemetry(s)
         pcHudView?.updateTelemetry(s)
+        colorOsView?.updateTelemetry(s)
         procMgrView?.updateTelemetry(s)
     }
 
     private fun setAllVisibility(vis: Int) {
-        listOfNotNull(miniView, classicalView, afterburnerView, pcHudView, procMgrView, tempView, fpsPillView, bugPillView, procView, threadView).forEach { it.visibility = vis }
+        listOfNotNull(miniView, classicalView, afterburnerView, pcHudView, colorOsView, procMgrView, tempView, fpsPillView, bugPillView, procView, threadView).forEach { it.visibility = vis }
     }
 
     private fun removeAllOverlays() {
@@ -750,6 +772,7 @@ class OverlayService : Service() {
         safeRemove(threadView); threadView = null
         safeRemove(afterburnerView); afterburnerView = null
         safeRemove(pcHudView); pcHudView = null
+        safeRemove(colorOsView); colorOsView = null
         safeRemove(procMgrView); procMgrView = null
     }
 

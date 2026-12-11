@@ -71,6 +71,7 @@ fun MonitorsScreen(onBack: () -> Unit) {
     var classical by remember { mutableStateOf(prefs.overlayClassical) }
     var afterburner by remember { mutableStateOf(prefs.overlayAfterburner) }
     var pcHud by remember { mutableStateOf(prefs.overlayPcHud) }
+    var colorOs by remember { mutableStateOf(prefs.overlayColorOs) }
     var proc by remember { mutableStateOf(prefs.overlayProcess) }
     var procMgr by remember { mutableStateOf(prefs.overlayProcessMgr) }
     var thread by remember { mutableStateOf(prefs.overlayThread) }
@@ -128,7 +129,7 @@ fun MonitorsScreen(onBack: () -> Unit) {
             trailing = {
                 PillButton(text = "Hide All") {
                     prefs.disableAllOverlays()
-                    classical = false; afterburner = false; pcHud = false; proc = false; procMgr = false; thread = false; mini = false; fpsPill = false; bugPill = false; temp = false
+                    classical = false; afterburner = false; pcHud = false; colorOs = false; proc = false; procMgr = false; thread = false; mini = false; fpsPill = false; bugPill = false; temp = false
                     OverlayService.sync(context)
                 }
             }
@@ -163,7 +164,7 @@ fun MonitorsScreen(onBack: () -> Unit) {
                             Text(text = "Basic Mode Active (Choreographer FPS)", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF38BDF8))
                             Spacer(modifier = Modifier.height(3.dp))
                             Text(
-                                text = "MSI Afterburner OSD, PC Stack HUD, Classical, Mini, Temperature & FPS Recorder Pill all work without root or Shizuku. Process & Thread monitors require Shizuku or Root.",
+                                text = "MSI Afterburner OSD, ColorOS Game Pill, PC Stack HUD, Classical, Mini, Temperature & FPS Recorder Pill all work without root or Shizuku. Process & Thread monitors require Shizuku or Root.",
                                 fontSize = 12.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary
                             )
                         }
@@ -176,6 +177,9 @@ fun MonitorsScreen(onBack: () -> Unit) {
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     MonitorRow(PcIcon.CHART, Color(0xFFFF7800), "MSI Afterburner OSD", "RTSS style with 0.1% Low, OpenGLES/Vulkan & graph · tap to cycle style", afterburner) { v ->
                         afterburner = v; prefs.overlayAfterburner = v; ensureOverlayAndSync(v)
+                    }
+                    MonitorRow(PcIcon.FPS_PILL, Color(0xFF26D07C), "ColorOS Game Pill", "Sleek translucent dark capsule: FPS, GPU % & CPU % · tap to cycle style", colorOs) { v ->
+                        colorOs = v; prefs.overlayColorOs = v; ensureOverlayAndSync(v)
                     }
                     MonitorRow(PcIcon.CHIP, Color(0xFF10B981), "PC Stack HUD (Mobile)", "Vertical desktop-style panel: GPU, SoC/CPU, Power, 0.1% Low & bar graph", pcHud) { v ->
                         pcHud = v; prefs.overlayPcHud = v; ensureOverlayAndSync(v)

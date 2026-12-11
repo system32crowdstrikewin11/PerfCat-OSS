@@ -67,6 +67,15 @@ class PrefsStore(context: Context) {
         get() = prefs.getBoolean("ov_pc_hud", false)
         set(v) = prefs.edit().putBoolean("ov_pc_hud", v).apply()
 
+    var overlayColorOs: Boolean
+        get() = prefs.getBoolean("ov_coloros", false)
+        set(v) = prefs.edit().putBoolean("ov_coloros", v).apply()
+
+    /** 0 = Classic (FPS/GPU/CPU), 1 = Extended (+Temp/W), 2 = Compact (FPS/Temp) */
+    var colorOsStyle: Int
+        get() = prefs.getInt("ov_coloros_style", 0).coerceIn(0, 2)
+        set(v) = prefs.edit().putInt("ov_coloros_style", v.coerceIn(0, 2)).apply()
+
     // ---- Overlay Customization (Size, Text Scale, Background Opacity, Per-Stat Toggles) ----
     var overlayScale: Float
         get() = prefs.getFloat("ov_scale", 1.0f).coerceIn(0.70f, 1.60f)
@@ -218,13 +227,14 @@ class PrefsStore(context: Context) {
     }
 
     fun anyOverlayEnabled(): Boolean =
-        overlayClassical || overlayAfterburner || overlayPcHud || overlayProcess || overlayProcessMgr || overlayThread || overlayMini || overlayFpsPill || overlayBugPill || overlayTemp
+        overlayClassical || overlayAfterburner || overlayPcHud || overlayColorOs || overlayProcess || overlayProcessMgr || overlayThread || overlayMini || overlayFpsPill || overlayBugPill || overlayTemp
 
     fun disableAllOverlays() {
         prefs.edit()
             .putBoolean("ov_classical", false)
             .putBoolean("ov_afterburner", false)
             .putBoolean("ov_pc_hud", false)
+            .putBoolean("ov_coloros", false)
             .putBoolean("ov_process", false)
             .putBoolean("ov_process_mgr", false)
             .putBoolean("ov_thread", false)
