@@ -38,3 +38,15 @@ target_compile_options(perfcat_pty PRIVATE
 target_link_options(perfcat_pty PRIVATE
     ${PERFCAT_COMMON_LINK_OPTS}
 )
+
+add_library(perfcat_mali SHARED perfcat_mali.c)
+
+target_compile_options(perfcat_mali PRIVATE
+    -Os
+    -fdata-sections
+    -ffunction-sections
+)
+
+target_link_options(perfcat_mali PRIVATE
+    ${PERFCAT_COMMON_LINK_OPTS}
+)

@@ -14,6 +14,9 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <stdint.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -776,6 +779,181 @@ static void emit_live_gpufreq_v1(void) {
     if (!g_gpu_gov[0] && (freq_khz > 0 || g_gpufreq_opp[0])) puts("gov=mtk_gpufreq");
 }
 
+
+/* ---- Clean-room /dev/mali0 CSF hardware counter & clock fallback (non-root / ADB / Shizuku) ---- */
+#define MALI_KBASE_TYPE 0x80
+#define MALI_HWCNT_TYPE 0xBE
+#define MALI_RING_BUFS  4
+
+typedef struct { uint16_t major; uint16_t minor; } MaliVerCheck;
+typedef struct { uint32_t create_flags; } MaliSetFlags;
+typedef struct { uint64_t buffer; uint32_t size; uint32_t flags; } MaliGpuProps;
+typedef struct { uint32_t buffer_count, fe_bm, shader_bm, tiler_bm, mmu_l2_bm; } MaliReaderSetup;
+typedef union {
+    struct { uint32_t request_flags; uint32_t pad[7]; } in;
+    struct { uint64_t sec; uint32_t nsec; uint32_t pad; uint64_t timestamp; uint64_t cycles; } out;
+} MaliTimeInfo;
+typedef struct { uint64_t top; uint64_t shader_cores; } MaliRdCycles;
+typedef struct { uint64_t timestamp; uint32_t event_id; uint32_t buffer_idx; MaliRdCycles cycles; } MaliRdMeta;
+
+#define MALI_IOCTL_VER_CSF   _IOWR(MALI_KBASE_TYPE, 52, MaliVerCheck)
+#define MALI_IOCTL_SET_FLAGS _IOW(MALI_KBASE_TYPE, 1, MaliSetFlags)
+#define MALI_IOCTL_GPUPROPS  _IOW(MALI_KBASE_TYPE, 3, MaliGpuProps)
+#define MALI_IOCTL_HWCNT     _IOW(MALI_KBASE_TYPE, 8, MaliReaderSetup)
+#define MALI_IOCTL_TIMEINFO  _IOWR(MALI_KBASE_TYPE, 50, MaliTimeInfo)
+
+#define MALI_RD_HWVER    _IOR(MALI_HWCNT_TYPE, 0x00, uint32_t)
+#define MALI_RD_BUFSIZE  _IOR(MALI_HWCNT_TYPE, 0x01, uint32_t)
+#define MALI_RD_DUMP     _IOW(MALI_HWCNT_TYPE, 0x10, uint32_t)
+#define MALI_RD_GET_BUF  _IOR(MALI_HWCNT_TYPE, 0x20, MaliRdMeta)
+#define MALI_RD_PUT_BUF  _IOW(MALI_HWCNT_TYPE, 0x21, MaliRdMeta)
+
+#define MALI_TI_MONOTONIC (1u << 0)
+#define MALI_TI_CYCLES    (1u << 2)
+
+static int      g_mali_csf_init = 0; /* 0 = untried, 1 = active, -1 = unsupported */
+static int      g_mali_fd       = -1;
+static int      g_mali_rfd      = -1;
+static uint8_t *g_mali_map      = NULL;
+static uint32_t g_mali_buf_sz   = 0;
+static double   g_mali_max_mhz  = 0.0;
+static double   g_mali_last_mhz = 0.0;
+static uint64_t g_mali_prev_ts  = 0;
+
+static void mali_csf_close(void) {
+    if (g_mali_map && g_mali_buf_sz > 0) {
+        munmap(g_mali_map, (size_t)g_mali_buf_sz * MALI_RING_BUFS);
+        g_mali_map = NULL;
+    }
+    if (g_mali_rfd >= 0) { close(g_mali_rfd); g_mali_rfd = -1; }
+    if (g_mali_fd >= 0)  { close(g_mali_fd);  g_mali_fd  = -1; }
+    g_mali_buf_sz = 0;
+}
+
+static uint64_t mali_csf_read_max_khz(int fd) {
+    MaliGpuProps props = {0, 0, 0};
+    int need = ioctl(fd, MALI_IOCTL_GPUPROPS, &props);
+    if (need <= 0 || need > 65536) return 0;
+    uint8_t *buf = (uint8_t *)malloc((size_t)need);
+    if (!buf) return 0;
+    props.buffer = (uint64_t)(uintptr_t)buf;
+    props.size = (uint32_t)need;
+    int got = ioctl(fd, MALI_IOCTL_GPUPROPS, &props);
+    uint64_t khz = 0;
+    for (int off = 0; off + 4 <= got;) {
+        uint32_t key = 0;
+        memcpy(&key, buf + off, 4);
+        off += 4;
+        int sz = 1 << (key & 3u);
+        if (off + sz > got) break;
+        uint64_t val = 0;
+        memcpy(&val, buf + off, (size_t)sz);
+        off += sz;
+        if ((key >> 2) == 6u) khz = val; /* KBASE_GPUPROP_GPU_FREQ_KHZ_MAX */
+    }
+    free(buf);
+    return khz;
+}
+
+static int mali_csf_try_open(void) {
+    if (g_mali_csf_init != 0) return g_mali_csf_init == 1;
+    g_mali_csf_init = -1;
+
+    g_mali_fd = open("/dev/mali0", O_RDWR | O_CLOEXEC);
+    if (g_mali_fd < 0) return 0;
+
+    /* Restrict strictly to CSF Mali GPUs (G310/G510/G610/G615/G710/G715/G720+) */
+    MaliVerCheck vc = {1, 20};
+    if (ioctl(g_mali_fd, MALI_IOCTL_VER_CSF, &vc) != 0) { mali_csf_close(); return 0; }
+
+    MaliSetFlags sf = {0};
+    if (ioctl(g_mali_fd, MALI_IOCTL_SET_FLAGS, &sf) != 0) { mali_csf_close(); return 0; }
+
+    uint64_t max_khz = mali_csf_read_max_khz(g_mali_fd);
+    if (max_khz < 50000ULL) { mali_csf_close(); return 0; }
+    g_mali_max_mhz = (double)max_khz / 1000.0;
+
+    MaliReaderSetup setup = {MALI_RING_BUFS, 0xffffffffu, 0, 0, 0};
+    g_mali_rfd = ioctl(g_mali_fd, MALI_IOCTL_HWCNT, &setup);
+    if (g_mali_rfd < 0) { mali_csf_close(); return 0; }
+
+    uint32_t hwver = 0;
+    if (ioctl(g_mali_rfd, MALI_RD_HWVER, &hwver) != 0 || hwver != 5u ||
+        ioctl(g_mali_rfd, MALI_RD_BUFSIZE, &g_mali_buf_sz) != 0 || g_mali_buf_sz < 256u) {
+        mali_csf_close();
+        return 0;
+    }
+
+    void *m = mmap(NULL, (size_t)g_mali_buf_sz * MALI_RING_BUFS, PROT_READ, MAP_PRIVATE, g_mali_rfd, 0);
+    if (m == MAP_FAILED) { mali_csf_close(); return 0; }
+    g_mali_map = (uint8_t *)m;
+    g_mali_csf_init = 1;
+    return 1;
+}
+
+static double mali_csf_sample_clock_mhz(int fd, double max_mhz) {
+    double best = -1.0;
+    for (int i = 0; i < 4; i++) {
+        if (i > 0) usleep(2000);
+        MaliTimeInfo a, b;
+        memset(&a, 0, sizeof(a));
+        memset(&b, 0, sizeof(b));
+        a.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
+        b.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
+        if (ioctl(fd, MALI_IOCTL_TIMEINFO, &a) != 0) continue;
+        usleep(1000);
+        if (ioctl(fd, MALI_IOCTL_TIMEINFO, &b) != 0) continue;
+        double dt_ns = (double)(b.out.sec - a.out.sec) * 1e9 + ((double)b.out.nsec - (double)a.out.nsec);
+        if (dt_ns <= 0.0 || b.out.cycles <= a.out.cycles) continue;
+        double mhz = ((double)(b.out.cycles - a.out.cycles) / dt_ns) * 1000.0;
+        if (mhz >= 50.0 && mhz <= max_mhz * 1.05 && mhz > best) best = mhz;
+    }
+    return best;
+}
+
+static void emit_mali_csf_fallback(int need_cur, int need_max, int need_load) {
+    if (!need_cur && !need_max && !need_load) return;
+    if (!mali_csf_try_open()) return;
+
+    int load_pct = -1;
+    if (need_load) {
+        if (ioctl(g_mali_rfd, MALI_RD_DUMP, 0) == 0) {
+            MaliRdMeta meta;
+            memset(&meta, 0, sizeof(meta));
+            if (ioctl(g_mali_rfd, MALI_RD_GET_BUF, &meta) == 0 && meta.buffer_idx < MALI_RING_BUFS) {
+                const uint32_t *vals = (const uint32_t *)(g_mali_map + (size_t)meta.buffer_idx * g_mali_buf_sz);
+                uint64_t active_cyc = vals[4]; /* CSF FE GPU_ACTIVE */
+                ioctl(g_mali_rfd, MALI_RD_PUT_BUF, &meta);
+
+                double clk = mali_csf_sample_clock_mhz(g_mali_fd, g_mali_max_mhz);
+                if (clk > 0.0) g_mali_last_mhz = clk;
+                if (g_mali_prev_ts != 0 && meta.timestamp > g_mali_prev_ts) {
+                    double sec = (double)(meta.timestamp - g_mali_prev_ts) / 1e9;
+                    double ref_mhz = (g_mali_last_mhz > 0.0) ? g_mali_last_mhz : g_mali_max_mhz;
+                    double pct = ((double)active_cyc / (ref_mhz * 1e6 * sec)) * 100.0;
+                    if (pct < 0.0) pct = 0.0;
+                    if (pct > 100.0) pct = 100.0;
+                    load_pct = (int)(pct + 0.5);
+                }
+                g_mali_prev_ts = meta.timestamp;
+            }
+        }
+    } else if (need_cur) {
+        double clk = mali_csf_sample_clock_mhz(g_mali_fd, g_mali_max_mhz);
+        if (clk > 0.0) g_mali_last_mhz = clk;
+    }
+
+    if (need_cur && g_mali_last_mhz > 0.0) {
+        printf("cur=%llu\n", (unsigned long long)(g_mali_last_mhz * 1000.0 + 0.5));
+    }
+    if (need_max && g_mali_max_mhz > 0.0) {
+        printf("max=%llu\n", (unsigned long long)(g_mali_max_mhz * 1000.0 + 0.5));
+    }
+    if (need_load && load_pct >= 0) {
+        printf("load=%d\n", load_pct);
+    }
+}
+
 static void emit_live_pvr_status(void) {
     if (!g_pvr_status[0]) return;
     if (g_gpu_load[0] && g_gpu_cur[0]) return;
@@ -972,6 +1150,11 @@ static void handle_telem(void) {
     emit_live_gpufreqv2();
     emit_live_gpufreq_v1();
     emit_live_pvr_status();
+    emit_mali_csf_fallback(
+        !g_gpu_cur[0] && !g_gpufreq_st[0] && !g_gpufreq_v1[0],
+        !g_gpu_max[0] && !g_gpufreq_v1[0],
+        !g_gpu_load[0] && !g_gpu_load_alt[0]
+    );
     emit_kv_file("pp", "/sys/class/misc/mali0/device/power_policy");
 
     puts("@@SUBSYS@@");

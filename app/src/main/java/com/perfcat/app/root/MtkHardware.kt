@@ -630,9 +630,19 @@ object MtkHardware {
             cpuTotalPct = if (onlineCores.isNotEmpty()) onlineCores.map { it.usagePercent }.average().toInt().coerceIn(0, 100) else 0
         }
 
-        // 4. Optional world-readable GPU clock/load & thermal zones
-        val gpuMhz = normalizeFreqToMhz(readFileDirect(gpuCurPath).toLongOrNull() ?: 0L)
-        val gpuLoad = readFileDirect(gpuLoadPath).takeIf { it.isNotEmpty() }?.let { parseGpuLoadValue(it) } ?: 0
+        // 4. Optional world-readable GPU clock/load + unprivileged /dev/mali0 CSF fallback
+        var gpuMhz = normalizeFreqToMhz(readFileDirect(gpuCurPath).toLongOrNull() ?: 0L)
+        var gpuMaxMhz = 0
+        var gpuLoad = readFileDirect(gpuLoadPath).takeIf { it.isNotEmpty() }?.let { parseGpuLoadValue(it) } ?: 0
+        var basicGpuVendor = "basic"
+        if (gpuMhz <= 0 || gpuLoad <= 0) {
+            MaliCsfCounters.sample()?.let { m ->
+                if (gpuMhz <= 0 && m.curMhz > 0) gpuMhz = m.curMhz
+                if (gpuMaxMhz <= 0 && m.maxMhz > 0) gpuMaxMhz = m.maxMhz
+                if (gpuLoad <= 0 && m.loadPct >= 0) gpuLoad = m.loadPct
+                basicGpuVendor = "mtk_mali"
+            }
+        }
 
         val cpuC = parseTempC(readFileDirect(tzCpuPath))
         val gpuC = parseTempC(readFileDirect(tzGpuPath))
@@ -648,10 +658,10 @@ object MtkHardware {
             dirtyKb = dirty,
             cpuTotalPct = cpuTotalPct,
             cores = cores,
-            gpuVendor = "basic",
+            gpuVendor = basicGpuVendor,
             gpuFreqMhz = gpuMhz,
             gpuMinMhz = 0,
-            gpuMaxMhz = 0,
+            gpuMaxMhz = gpuMaxMhz,
             gpuLoadPct = gpuLoad,
             gpuGovernor = "basic",
             gpuPowerPolicy = "—",
@@ -974,8 +984,9 @@ object MtkHardware {
             cpuTotalPct = if (fbTotal > 0) fbTotal else (coresList.map { it.usagePercent }.average().toInt().coerceIn(0, 100))
         }
 
-        val effectiveGpuMhz: Int
-        val effectiveGpuLoad: Int
+        var effectiveGpuMhz: Int
+        var effectiveGpuLoad: Int
+        var effectiveGpuMax = gpuMax
         val liveBestGpuMhz = when {
             gpuFreqV2 > 0 -> gpuFreqV2
             gpuCur > 0 -> gpuCur
@@ -987,6 +998,13 @@ object MtkHardware {
         } else {
             effectiveGpuLoad = gpuLoadPct
             effectiveGpuMhz = liveBestGpuMhz
+        }
+        if ((effectiveGpuMhz <= 0 || effectiveGpuLoad <= 0) && (DeviceCaps.isShizukuMode() || DeviceCaps.isAdbMode())) {
+            MaliCsfCounters.sample()?.let { m ->
+                if (effectiveGpuMhz <= 0 && m.curMhz > 0) effectiveGpuMhz = m.curMhz
+                if (effectiveGpuMax <= 0 && m.maxMhz > 0) effectiveGpuMax = m.maxMhz
+                if (effectiveGpuLoad <= 0 && m.loadPct >= 0) effectiveGpuLoad = m.loadPct
+            }
         }
 
         val effectiveDdrMhz = if (ddrLiveMhz > 0) ddrLiveMhz else ddrDevfreqMhz
@@ -1046,7 +1064,7 @@ object MtkHardware {
             gpuVendor = parsedVendor,
             gpuFreqMhz = effectiveGpuMhz,
             gpuMinMhz = gpuMin,
-            gpuMaxMhz = gpuMax,
+            gpuMaxMhz = effectiveGpuMax,
             gpuLoadPct = effectiveGpuLoad,
             gpuGovernor = gpuGov,
             gpuPowerPolicy = gpuPp,
