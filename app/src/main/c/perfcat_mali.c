@@ -1,6 +1,6 @@
 /*
  * perfcat_mali.c - Clean-room MIT JNI reader for Arm Mali CSF GPUs via /dev/mali0.
- * Provides unprivileged GPU usage (%) and live/max clock (MHz) for Basic / ADB / Shizuku modes.
+ * Provides unprivileged GPU usage (%) and responsive live/max clock (MHz).
  */
 #include <fcntl.h>
 #include <jni.h>
@@ -49,6 +49,7 @@ typedef struct {
     double max_mhz;
     double last_mhz;
     uint64_t prev_ts;
+    int miss_cnt;
 } MaliCtx;
 
 static void destroy_ctx(MaliCtx *c) {
@@ -86,20 +87,25 @@ static uint64_t read_max_khz(int fd) {
 
 static double sample_clock_mhz(int fd, double max_mhz) {
     double best = -1.0;
-    for (int i = 0; i < 4; i++) {
-        if (i > 0) usleep(2000);
+    int valid_hits = 0;
+    for (int i = 0; i < 10; i++) {
+        if (i > 0) usleep(1500);
         MaliTimeInfo a, b;
         memset(&a, 0, sizeof(a));
         memset(&b, 0, sizeof(b));
         a.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
         b.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
         if (ioctl(fd, MALI_IOCTL_TIMEINFO, &a) != 0) continue;
-        usleep(1000);
+        usleep(500);
         if (ioctl(fd, MALI_IOCTL_TIMEINFO, &b) != 0) continue;
         double dt_ns = (double)(b.out.sec - a.out.sec) * 1e9 + ((double)b.out.nsec - (double)a.out.nsec);
         if (dt_ns <= 0.0 || b.out.cycles <= a.out.cycles) continue;
         double mhz = ((double)(b.out.cycles - a.out.cycles) / dt_ns) * 1000.0;
-        if (mhz >= 50.0 && mhz <= max_mhz * 1.05 && mhz > best) best = mhz;
+        if (mhz >= 50.0 && mhz <= max_mhz * 1.05) {
+            if (mhz > best) best = mhz;
+            valid_hits++;
+            if (valid_hits >= 2 && best >= max_mhz * 0.25) break;
+        }
     }
     return best;
 }
@@ -157,23 +163,40 @@ Java_com_perfcat_app_root_MaliCsfCounters_nativeSample(JNIEnv *env, jclass cls, 
     uint64_t active_cyc = vals[4];
     ioctl(c->rfd, MALI_RD_PUT_BUF, &meta);
 
+    double interval_sec = 0.0;
+    if (c->prev_ts != 0 && meta.timestamp > c->prev_ts) {
+        interval_sec = (double)(meta.timestamp - c->prev_ts) / 1e9;
+    }
+    c->prev_ts = meta.timestamp;
+
     double clk = sample_clock_mhz(c->fd, c->max_mhz);
-    if (clk > 0.0) c->last_mhz = clk;
+    double floor_mhz = (interval_sec > 0.05 && active_cyc > 0) ? ((double)active_cyc / (interval_sec * 1e6)) : 0.0;
+    if (floor_mhz > c->max_mhz) floor_mhz = c->max_mhz;
+
+    if (clk > 0.0) {
+        c->last_mhz = (floor_mhz > clk) ? floor_mhz : clk;
+        c->miss_cnt = 0;
+    } else if (active_cyc > 0) {
+        c->miss_cnt++;
+        if (floor_mhz > c->last_mhz) c->last_mhz = floor_mhz;
+        else if (c->miss_cnt > 3 && floor_mhz >= 50.0) c->last_mhz = floor_mhz;
+    } else {
+        c->miss_cnt++;
+        if (c->miss_cnt >= 2) c->last_mhz = 0.0;
+    }
 
     jint res[3];
     res[0] = -1;
-    res[1] = (clk > 0.0) ? (jint)(clk + 0.5) : -1;
+    res[1] = (c->last_mhz > 0.0) ? (jint)(c->last_mhz + 0.5) : -1;
     res[2] = (jint)(c->max_mhz + 0.5);
 
-    if (c->prev_ts != 0 && meta.timestamp > c->prev_ts) {
-        double sec = (double)(meta.timestamp - c->prev_ts) / 1e9;
+    if (interval_sec > 0.05) {
         double ref_mhz = (c->last_mhz > 0.0) ? c->last_mhz : c->max_mhz;
-        double pct = ((double)active_cyc / (ref_mhz * 1e6 * sec)) * 100.0;
+        double pct = ((double)active_cyc / (ref_mhz * 1e6 * interval_sec)) * 100.0;
         if (pct < 0.0) pct = 0.0;
         if (pct > 100.0) pct = 100.0;
         res[0] = (jint)(pct + 0.5);
     }
-    c->prev_ts = meta.timestamp;
     (*env)->SetIntArrayRegion(env, out, 0, 3, res);
     return JNI_TRUE;
 }

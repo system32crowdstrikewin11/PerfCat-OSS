@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION_NAME: '7.5.16'
+  VERSION_NAME: '7.5.17'
 
 jobs:
   build:

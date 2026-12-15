@@ -999,7 +999,7 @@ object MtkHardware {
             effectiveGpuLoad = gpuLoadPct
             effectiveGpuMhz = liveBestGpuMhz
         }
-        if ((effectiveGpuMhz <= 0 || effectiveGpuLoad <= 0) && (DeviceCaps.isShizukuMode() || DeviceCaps.isAdbMode())) {
+        if (effectiveGpuMhz <= 0 && effectiveGpuLoad <= 0 && (DeviceCaps.isShizukuMode() || DeviceCaps.isAdbMode())) {
             MaliCsfCounters.sample()?.let { m ->
                 if (effectiveGpuMhz <= 0 && m.curMhz > 0) effectiveGpuMhz = m.curMhz
                 if (effectiveGpuMax <= 0 && m.maxMhz > 0) effectiveGpuMax = m.maxMhz

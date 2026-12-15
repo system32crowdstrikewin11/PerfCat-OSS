@@ -891,22 +891,31 @@ static int mali_csf_try_open(void) {
     return 1;
 }
 
+static int      g_mali_miss_cnt = 0;
+
 static double mali_csf_sample_clock_mhz(int fd, double max_mhz) {
     double best = -1.0;
-    for (int i = 0; i < 4; i++) {
-        if (i > 0) usleep(2000);
+    int valid_hits = 0;
+    /* Sweep up to ~18ms (a full 60Hz frame) with sharp 500us windows so we catch
+     * active GPU draw bursts cleanly; early-exit in ~2ms once we have 2 solid hits. */
+    for (int i = 0; i < 10; i++) {
+        if (i > 0) usleep(1500);
         MaliTimeInfo a, b;
         memset(&a, 0, sizeof(a));
         memset(&b, 0, sizeof(b));
         a.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
         b.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
         if (ioctl(fd, MALI_IOCTL_TIMEINFO, &a) != 0) continue;
-        usleep(1000);
+        usleep(500);
         if (ioctl(fd, MALI_IOCTL_TIMEINFO, &b) != 0) continue;
         double dt_ns = (double)(b.out.sec - a.out.sec) * 1e9 + ((double)b.out.nsec - (double)a.out.nsec);
         if (dt_ns <= 0.0 || b.out.cycles <= a.out.cycles) continue;
         double mhz = ((double)(b.out.cycles - a.out.cycles) / dt_ns) * 1000.0;
-        if (mhz >= 50.0 && mhz <= max_mhz * 1.05 && mhz > best) best = mhz;
+        if (mhz >= 50.0 && mhz <= max_mhz * 1.05) {
+            if (mhz > best) best = mhz;
+            valid_hits++;
+            if (valid_hits >= 2 && best >= max_mhz * 0.25) break;
+        }
     }
     return best;
 }
@@ -916,31 +925,48 @@ static void emit_mali_csf_fallback(int need_cur, int need_max, int need_load) {
     if (!mali_csf_try_open()) return;
 
     int load_pct = -1;
-    if (need_load) {
+    uint64_t active_cyc = 0;
+    double interval_sec = 0.0;
+
+    if (need_load || need_cur) {
         if (ioctl(g_mali_rfd, MALI_RD_DUMP, 0) == 0) {
             MaliRdMeta meta;
             memset(&meta, 0, sizeof(meta));
             if (ioctl(g_mali_rfd, MALI_RD_GET_BUF, &meta) == 0 && meta.buffer_idx < MALI_RING_BUFS) {
                 const uint32_t *vals = (const uint32_t *)(g_mali_map + (size_t)meta.buffer_idx * g_mali_buf_sz);
-                uint64_t active_cyc = vals[4]; /* CSF FE GPU_ACTIVE */
+                active_cyc = vals[4]; /* CSF FE GPU_ACTIVE */
                 ioctl(g_mali_rfd, MALI_RD_PUT_BUF, &meta);
 
-                double clk = mali_csf_sample_clock_mhz(g_mali_fd, g_mali_max_mhz);
-                if (clk > 0.0) g_mali_last_mhz = clk;
                 if (g_mali_prev_ts != 0 && meta.timestamp > g_mali_prev_ts) {
-                    double sec = (double)(meta.timestamp - g_mali_prev_ts) / 1e9;
-                    double ref_mhz = (g_mali_last_mhz > 0.0) ? g_mali_last_mhz : g_mali_max_mhz;
-                    double pct = ((double)active_cyc / (ref_mhz * 1e6 * sec)) * 100.0;
-                    if (pct < 0.0) pct = 0.0;
-                    if (pct > 100.0) pct = 100.0;
-                    load_pct = (int)(pct + 0.5);
+                    interval_sec = (double)(meta.timestamp - g_mali_prev_ts) / 1e9;
                 }
                 g_mali_prev_ts = meta.timestamp;
             }
         }
-    } else if (need_cur) {
-        double clk = mali_csf_sample_clock_mhz(g_mali_fd, g_mali_max_mhz);
-        if (clk > 0.0) g_mali_last_mhz = clk;
+    }
+
+    double clk = (need_cur || need_load) ? mali_csf_sample_clock_mhz(g_mali_fd, g_mali_max_mhz) : -1.0;
+    double floor_mhz = (interval_sec > 0.05 && active_cyc > 0) ? ((double)active_cyc / (interval_sec * 1e6)) : 0.0;
+    if (floor_mhz > g_mali_max_mhz) floor_mhz = g_mali_max_mhz;
+
+    if (clk > 0.0) {
+        g_mali_last_mhz = (floor_mhz > clk) ? floor_mhz : clk;
+        g_mali_miss_cnt = 0;
+    } else if (active_cyc > 0) {
+        g_mali_miss_cnt++;
+        if (floor_mhz > g_mali_last_mhz) g_mali_last_mhz = floor_mhz;
+        else if (g_mali_miss_cnt > 3 && floor_mhz >= 50.0) g_mali_last_mhz = floor_mhz;
+    } else {
+        g_mali_miss_cnt++;
+        if (g_mali_miss_cnt >= 2) g_mali_last_mhz = 0.0;
+    }
+
+    if (need_load && interval_sec > 0.05) {
+        double ref_mhz = (g_mali_last_mhz > 0.0) ? g_mali_last_mhz : g_mali_max_mhz;
+        double pct = ((double)active_cyc / (ref_mhz * 1e6 * interval_sec)) * 100.0;
+        if (pct < 0.0) pct = 0.0;
+        if (pct > 100.0) pct = 100.0;
+        load_pct = (int)(pct + 0.5);
     }
 
     if (need_cur && g_mali_last_mhz > 0.0) {
