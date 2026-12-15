@@ -895,26 +895,39 @@ static int      g_mali_miss_cnt = 0;
 
 static double mali_csf_sample_clock_mhz(int fd, double max_mhz) {
     double best = -1.0;
-    int valid_hits = 0;
-    /* Sweep up to ~18ms (a full 60Hz frame) with sharp 500us windows so we catch
-     * active GPU draw bursts cleanly; early-exit in ~2ms once we have 2 solid hits. */
-    for (int i = 0; i < 10; i++) {
-        if (i > 0) usleep(1500);
+    double prev_mhz = -1.0;
+    int steady_hits = 0;
+    /* Sweep up to ~16ms with tight 150us windows to avoid straddling power-gate gaps.
+     * Discard scheduler-stretched windows (>400us). Early-exit once 3 consecutive
+     * windows agree within +-5% (continuous active GPU clock). */
+    for (int i = 0; i < 12; i++) {
+        if (i > 0) usleep(1200);
         MaliTimeInfo a, b;
         memset(&a, 0, sizeof(a));
         memset(&b, 0, sizeof(b));
         a.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
         b.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
         if (ioctl(fd, MALI_IOCTL_TIMEINFO, &a) != 0) continue;
-        usleep(500);
+        usleep(150);
         if (ioctl(fd, MALI_IOCTL_TIMEINFO, &b) != 0) continue;
         double dt_ns = (double)(b.out.sec - a.out.sec) * 1e9 + ((double)b.out.nsec - (double)a.out.nsec);
-        if (dt_ns <= 0.0 || b.out.cycles <= a.out.cycles) continue;
+        if (dt_ns <= 80000.0 || dt_ns > 400000.0 || b.out.cycles <= a.out.cycles) continue;
         double mhz = ((double)(b.out.cycles - a.out.cycles) / dt_ns) * 1000.0;
         if (mhz >= 50.0 && mhz <= max_mhz * 1.05) {
             if (mhz > best) best = mhz;
-            valid_hits++;
-            if (valid_hits >= 2 && best >= max_mhz * 0.25) break;
+            if (prev_mhz > 0.0) {
+                double diff = (mhz > prev_mhz) ? (mhz - prev_mhz) : (prev_mhz - mhz);
+                if (diff <= prev_mhz * 0.05) {
+                    steady_hits++;
+                    if (steady_hits >= 2) break;
+                } else {
+                    steady_hits = 0;
+                }
+            }
+            prev_mhz = mhz;
+        } else {
+            steady_hits = 0;
+            prev_mhz = -1.0;
         }
     }
     return best;
@@ -954,11 +967,15 @@ static void emit_mali_csf_fallback(int need_cur, int need_max, int need_load) {
         g_mali_miss_cnt = 0;
     } else if (active_cyc > 0) {
         g_mali_miss_cnt++;
-        if (floor_mhz > g_mali_last_mhz) g_mali_last_mhz = floor_mhz;
-        else if (g_mali_miss_cnt > 3 && floor_mhz >= 50.0) g_mali_last_mhz = floor_mhz;
+        /* Hold at most 1 tick on a missed burst so clock drops don't linger */
+        if (floor_mhz > g_mali_last_mhz) {
+            g_mali_last_mhz = floor_mhz;
+        } else if (g_mali_miss_cnt >= 2) {
+            g_mali_last_mhz = (floor_mhz >= 50.0) ? floor_mhz : 0.0;
+        }
     } else {
         g_mali_miss_cnt++;
-        if (g_mali_miss_cnt >= 2) g_mali_last_mhz = 0.0;
+        g_mali_last_mhz = 0.0;
     }
 
     if (need_load && interval_sec > 0.05) {

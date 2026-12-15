@@ -1,6 +1,6 @@
 /*
  * perfcat_mali.c - Clean-room MIT JNI reader for Arm Mali CSF GPUs via /dev/mali0.
- * Provides unprivileged GPU usage (%) and responsive live/max clock (MHz).
+ * Provides unprivileged GPU usage (%) and jitter-filtered live/max clock (MHz).
  */
 #include <fcntl.h>
 #include <jni.h>
@@ -87,24 +87,36 @@ static uint64_t read_max_khz(int fd) {
 
 static double sample_clock_mhz(int fd, double max_mhz) {
     double best = -1.0;
-    int valid_hits = 0;
-    for (int i = 0; i < 10; i++) {
-        if (i > 0) usleep(1500);
+    double prev_mhz = -1.0;
+    int steady_hits = 0;
+    for (int i = 0; i < 12; i++) {
+        if (i > 0) usleep(1200);
         MaliTimeInfo a, b;
         memset(&a, 0, sizeof(a));
         memset(&b, 0, sizeof(b));
         a.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
         b.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
         if (ioctl(fd, MALI_IOCTL_TIMEINFO, &a) != 0) continue;
-        usleep(500);
+        usleep(150);
         if (ioctl(fd, MALI_IOCTL_TIMEINFO, &b) != 0) continue;
         double dt_ns = (double)(b.out.sec - a.out.sec) * 1e9 + ((double)b.out.nsec - (double)a.out.nsec);
-        if (dt_ns <= 0.0 || b.out.cycles <= a.out.cycles) continue;
+        if (dt_ns <= 80000.0 || dt_ns > 400000.0 || b.out.cycles <= a.out.cycles) continue;
         double mhz = ((double)(b.out.cycles - a.out.cycles) / dt_ns) * 1000.0;
         if (mhz >= 50.0 && mhz <= max_mhz * 1.05) {
             if (mhz > best) best = mhz;
-            valid_hits++;
-            if (valid_hits >= 2 && best >= max_mhz * 0.25) break;
+            if (prev_mhz > 0.0) {
+                double diff = (mhz > prev_mhz) ? (mhz - prev_mhz) : (prev_mhz - mhz);
+                if (diff <= prev_mhz * 0.05) {
+                    steady_hits++;
+                    if (steady_hits >= 2) break;
+                } else {
+                    steady_hits = 0;
+                }
+            }
+            prev_mhz = mhz;
+        } else {
+            steady_hits = 0;
+            prev_mhz = -1.0;
         }
     }
     return best;
@@ -178,11 +190,14 @@ Java_com_perfcat_app_root_MaliCsfCounters_nativeSample(JNIEnv *env, jclass cls, 
         c->miss_cnt = 0;
     } else if (active_cyc > 0) {
         c->miss_cnt++;
-        if (floor_mhz > c->last_mhz) c->last_mhz = floor_mhz;
-        else if (c->miss_cnt > 3 && floor_mhz >= 50.0) c->last_mhz = floor_mhz;
+        if (floor_mhz > c->last_mhz) {
+            c->last_mhz = floor_mhz;
+        } else if (c->miss_cnt >= 2) {
+            c->last_mhz = (floor_mhz >= 50.0) ? floor_mhz : 0.0;
+        }
     } else {
         c->miss_cnt++;
-        if (c->miss_cnt >= 2) c->last_mhz = 0.0;
+        c->last_mhz = 0.0;
     }
 
     jint res[3];
