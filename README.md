@@ -110,6 +110,7 @@
 
 - **Non-root SELinux restrictions (Basic / Shizuku / ADB):** Some stock ROMs restrict non-root reads to `/sys/class/kgsl/*`, `/sys/class/devfreq/*`, or `/sys/class/thermal/thermal_zone*`. PerfCat falls back where possible (`thermalservice`, `cpuinfo`, `BatteryManager`) and reports `N/A` or `0` instead of faking numbers. Use **Settings & Probe → Re-run Hardware Probe** to inspect available nodes on your kernel.
 - **Basic Mode FPS:** Uses Android `Choreographer` (UI VSync pace) rather than SurfaceFlinger game render timestamps.
+- **Non-root Mali CSF GPU Clock (Basic / Shizuku / ADB):** When sysfs/procfs GPU nodes are SELinux-blocked, PerfCat reads `/dev/mali0` hardware counters on Mali CSF GPUs (`G310`–`G720`+). GPU load `%` is measured continuously in hardware, while live GPU `MHz` is estimated from cycle counters — accurate under sustained 3D gaming load, though light/idle clocks may fluctuate due to GPU power-gating. Root mode reads exact kernel `gpufreqv2`/sysfs clocks.
 - **OEM / Driver Restrictions:** Some OEMs enforce per-app refresh policies over global settings keys, certain Wi-Fi firmwares lock hardware MAC addresses in NVRAM, and writable DDR/UFS devfreq or MTK `fpsgo`/`ttj` nodes depend on kernel support.
 
 ---

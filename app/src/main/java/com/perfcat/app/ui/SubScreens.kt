@@ -2268,13 +2268,21 @@ fun SettingsScreen(onBack: () -> Unit, onOpenAdbSetup: () -> Unit = {}) {
                         Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.06f)).padding(12.dp)) {
                             Text(text = probeText, fontSize = 11.sp, color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.9f))
                         }
+                        if (live.privilegeMode != PrivilegeMode.ROOT) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Note (Non-Root Mali CSF): GPU load % is read continuously from /dev/mali0 hardware counters, while live GPU MHz is estimated from cycle counters (accurate under sustained 3D load; light/idle clocks may fluctuate). Root mode reads exact kernel sysfs clocks.",
+                                fontSize = 11.sp,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+                            )
+                        }
                     }
                 }
             }
             item(key = "about_perfcat") {
                 SmallTitle(text = "About")
                 Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    MiuixValueRow("PerfCat", "v7.5.18", summary = "Performance monitor & hardware tuner")
+                    MiuixValueRow("PerfCat", "v7.5.19", summary = "Performance monitor & hardware tuner")
                     MiuixValueRow(
                         title = "Check for Updates",
                         value = if (checkingUpdate) "Checking..." else "GitHub",

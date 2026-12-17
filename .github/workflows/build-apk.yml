@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  VERSION_NAME: '7.5.18'
+  VERSION_NAME: '7.5.19'
 
 jobs:
   build:
@@ -238,11 +238,98 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout (for RELEASE_NOTES.md)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
       - name: Download APK artifacts
         uses: actions/download-artifact@v4
         with:
           name: PerfCat-APK-${{ github.sha }}
           path: dist
+
+      - name: Assemble release notes (What's New / Fixed + template)
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+          from pathlib import Path
+
+          tag = os.environ["TAG_NAME"].strip()
+          sha = os.environ["COMMIT_SHA"].strip()
+          ver_no_v = tag.lstrip("vV")
+
+          notes = ""
+          rn_file = Path("RELEASE_NOTES.md")
+          if rn_file.exists():
+              raw = rn_file.read_text(encoding="utf-8")
+              raw = re.sub(r"<!--.*?-->", "", raw, flags=re.S)
+              sections = list(re.finditer(r"^##\s+([^\n]+)\s*$", raw, flags=re.M))
+              matched_body = ""
+              for idx, m in enumerate(sections):
+                  heading = m.group(1).strip()
+                  start = m.end()
+                  end = sections[idx + 1].start() if idx + 1 < len(sections) else len(raw)
+                  if heading in (tag, ver_no_v, f"v{ver_no_v}"):
+                      matched_body = raw[start:end].strip()
+                      break
+              if not matched_body and sections:
+                  s0 = sections[0]
+                  end0 = sections[1].start() if len(sections) > 1 else len(raw)
+                  matched_body = raw[s0.end():end0].strip()
+              notes = matched_body
+
+          if not notes:
+              res = subprocess.run(
+                  ["git", "tag", "-l", "--format=%(contents)", tag],
+                  capture_output=True, text=True
+              )
+              tag_msg = res.stdout.strip()
+              if tag_msg:
+                  notes = f"### What's New\n{tag_msg}"
+              else:
+                  cmsg = subprocess.run(
+                      ["git", "log", "-1", "--pretty=%B"],
+                      capture_output=True, text=True
+                  ).stdout.strip()
+                  notes = f"### What's New\n- {cmsg}" if cmsg else ""
+
+          template_lines = [
+              f"**PerfCat {tag}** — Universal Android performance monitoring, FPS & frametime analytics, floating overlays, interactive PTY terminal, and hardware tuning suite.",
+              "",
+              "Works across **MediaTek, Qualcomm, Samsung Exynos/Xclipse, Google Tensor, and PowerVR** devices in **Basic**, **USB/Wireless ADB**, **Shizuku**, and **Root** modes.",
+              "",
+              f"Built automatically from `{sha}` by GitHub Actions.",
+              "",
+              "- **Separate per-architecture release APKs** (pick the one matching your device — no bloated universal bundle):",
+              "  - `PerfCat-*-arm64-v8a-release.apk` (64-bit ARM — most modern Android phones)",
+              "  - `PerfCat-*-armeabi-v7a-release.apk` (32-bit ARM)",
+              "  - `PerfCat-*-x86_64-release.apk` (64-bit x86 / emulators / Chromebooks)",
+              "- Corresponding `*-debug.apk` builds are also attached.",
+              "- `SHA256SUMS.txt` — SHA-256 checksums for all attached APKs.",
+              "- **Companion Web CSV Analyzer:** https://system32crowdstrikewin11.github.io/PerfCat-OSS/",
+              "- **Device-Specific Extras (Duchamp):** see `docs/DUCHAMP.md`",
+              "",
+              "Credits:",
+              "- FPS monitoring backend — https://github.com/rdevz-ph/FPS-Meter-Android",
+              "- MediaTek tooling — https://github.com/Chandan977808/Duchamp-Essential",
+              "- Interactive PTY terminal (Apache 2.0) — https://github.com/termux/termux-app",
+          ]
+          template = "\n".join(template_lines)
+
+          parts = []
+          if notes:
+              parts.append(notes.strip())
+              parts.append("---")
+          parts.append(template)
+          body = "\n\n".join(parts) + "\n"
+          Path("release_body.md").write_text(body, encoding="utf-8")
+          print("=== Assembled release_body.md ===")
+          print(body)
+          PY
 
       - name: Create release
         uses: softprops/action-gh-release@v2
@@ -253,23 +340,4 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: dist/*
-          body: |
-            **PerfCat ${{ github.ref_name }}** — Universal Android performance monitoring, FPS & frametime analytics, floating overlays, interactive PTY terminal, and hardware tuning suite.
-
-            Works across **MediaTek, Qualcomm, Samsung Exynos/Xclipse, Google Tensor, and PowerVR** devices in **Basic**, **USB/Wireless ADB**, **Shizuku**, and **Root** modes.
-
-            Built automatically from `${{ github.sha }}` by GitHub Actions.
-
-            - **Separate per-architecture release APKs** (pick the one matching your device — no bloated universal bundle):
-              - `PerfCat-*-arm64-v8a-release.apk` (64-bit ARM — most modern Android phones)
-              - `PerfCat-*-armeabi-v7a-release.apk` (32-bit ARM)
-              - `PerfCat-*-x86_64-release.apk` (64-bit x86 / emulators / Chromebooks)
-            - Corresponding `*-debug.apk` builds are also attached.
-            - `SHA256SUMS.txt` — SHA-256 checksums for all attached APKs.
-            - **Companion Web CSV Analyzer:** https://system32crowdstrikewin11.github.io/PerfCat-OSS/
-            - **Device-Specific Extras (Duchamp):** see `docs/DUCHAMP.md`
-
-            Credits:
-            - FPS monitoring backend — https://github.com/rdevz-ph/FPS-Meter-Android
-            - MediaTek tooling — https://github.com/Chandan977808/Duchamp-Essential
-            - Interactive PTY terminal (Apache 2.0) — https://github.com/termux/termux-app
+          body_path: release_body.md

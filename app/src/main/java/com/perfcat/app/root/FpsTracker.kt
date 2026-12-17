@@ -963,7 +963,18 @@ object FpsTracker {
         }
 
         var fps: Float = when {
-            deltaFrames >= 5L && elapsedSec in 0.35..2.5 -> (deltaFrames / elapsedSec).toFloat()
+            deltaFrames >= 5L && elapsedSec in 0.35..2.5 -> {
+                val instFps = (deltaFrames / elapsedSec).toFloat()
+                if (tsWindow.size >= 2) {
+                    val prev = tsWindow[tsWindow.size - 2]
+                    val prevFps = if (prev.elapsedSec > 0.1) (prev.deltaFrames / prev.elapsedSec).toFloat() else instFps
+                    val recentSpan = prev.elapsedSec + elapsedSec
+                    val diff = kotlin.math.abs(instFps - prevFps)
+                    if (recentSpan in 0.7..3.5 && diff <= maxOf(14.0f, prevFps * 0.40f)) {
+                        ((prev.deltaFrames + deltaFrames) / recentSpan).toFloat()
+                    } else instFps
+                } else instFps
+            }
             deltaFrames > 0L && elapsedSec in 0.35..2.5 -> {
                 val totalFrames = tsWindow.sumOf { it.deltaFrames }
                 val spanSec = tsWindow.sumOf { it.elapsedSec }.coerceAtLeast(elapsedSec)

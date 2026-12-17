@@ -1874,6 +1874,7 @@ object MtkHardware {
                 appendLine("GL Renderer    : $glRenderer ($glVersion)")
                 appendLine("Direct GPU Cur : ${gpuCurPath ?: "Blocked by SELinux (needs Shizuku/Root)"}")
                 appendLine("Direct GPU Load: ${gpuLoadPath ?: "Blocked by SELinux (needs Shizuku/Root)"}")
+                appendLine("Mali CSF Note  : /dev/mali0 hardware counters give accurate GPU load %; live MHz is cycle-estimated (best under sustained 3D load; Root reads exact sysfs).")
                 appendLine("Direct TZ CPU  : ${tzCpuPath ?: "Blocked by SELinux (needs Shizuku/Root)"}")
                 appendLine("Direct TZ GPU  : ${tzGpuPath ?: "Blocked by SELinux (needs Shizuku/Root)"}")
                 append("Tip            : Start Shizuku or grant Root for SurfaceFlinger game FPS, VK/OGL & full sysfs.")
@@ -1900,6 +1901,7 @@ object MtkHardware {
             echo "GPU v1 OPP : ${gpufreqV1OppPath ?: "NONE"}"
             echo "PVR Status : ${pvrStatusPath ?: "NONE"}"
             echo "GPU Load   : ${gpuLoadPath ?: "NONE"} = ${'$'}(cat ${gpuLoadPath ?: "/dev/null"} 2>/dev/null)"
+            ${if (mode != PrivilegeMode.ROOT) "echo 'Mali CSF   : Non-root GPU MHz is cycle-estimated via /dev/mali0 (accurate under sustained load; light/idle may fluctuate; Root reads exact sysfs).'" else ""}
             [ -r /sys/class/drm/card0/device/gpu_busy_percent ] && echo "DRM Busy   : ${'$'}(cat /sys/class/drm/card0/device/gpu_busy_percent 2>/dev/null)%"
             [ -d /sys/class/kgsl/kgsl-3d0 ] && echo "KGSL Test  : clk=${'$'}(cat /sys/class/kgsl/kgsl-3d0/gpuclk 2>&1 | head -n 1) | busy=${'$'}(cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage 2>&1 | head -n 1)"
             echo "DDR Devfreq: ${ddrDevfreqDir ?: "NONE"}"

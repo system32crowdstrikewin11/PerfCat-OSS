@@ -893,44 +893,65 @@ static int mali_csf_try_open(void) {
 
 static int      g_mali_miss_cnt = 0;
 
+static double mali_csf_pair_mhz(const MaliTimeInfo *x, const MaliTimeInfo *y, double max_mhz) {
+    double dt_ns = (double)(y->out.sec - x->out.sec) * 1e9 + ((double)y->out.nsec - (double)x->out.nsec);
+    if (dt_ns < 140000.0 || dt_ns > 550000.0 || y->out.cycles <= x->out.cycles) return -1.0;
+    double mhz = ((double)(y->out.cycles - x->out.cycles) / dt_ns) * 1000.0;
+    return (mhz >= 50.0 && mhz <= max_mhz * 1.05) ? mhz : -1.0;
+}
+
 static double mali_csf_sample_clock_mhz(int fd, double max_mhz) {
-    double best = -1.0;
-    double prev_mhz = -1.0;
-    int steady_hits = 0;
-    /* Sweep up to ~16ms with tight 150us windows to avoid straddling power-gate gaps.
-     * Discard scheduler-stretched windows (>400us). Early-exit once 3 consecutive
-     * windows agree within +-5% (continuous active GPU clock). */
-    for (int i = 0; i < 12; i++) {
-        if (i > 0) usleep(1200);
-        MaliTimeInfo a, b;
+    double verified[6];
+    int vcnt = 0;
+    double unverified_best = -1.0;
+
+    /* Contiguous back-to-back pair check (a -> 250us -> b -> 250us -> c):
+     * If both halves agree within +-5%, the GPU was 100% continuously awake
+     * across 500us (no power-gating inside either half). Taking the median of
+     * verified pairs avoids both power-gate under-reads and 1-shot spike over-reads. */
+    for (int i = 0; i < 14; i++) {
+        if (i > 0) usleep(1100);
+        MaliTimeInfo a, b, c;
         memset(&a, 0, sizeof(a));
         memset(&b, 0, sizeof(b));
+        memset(&c, 0, sizeof(c));
         a.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
         b.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
+        c.in.request_flags = MALI_TI_MONOTONIC | MALI_TI_CYCLES;
         if (ioctl(fd, MALI_IOCTL_TIMEINFO, &a) != 0) continue;
-        usleep(150);
+        usleep(250);
         if (ioctl(fd, MALI_IOCTL_TIMEINFO, &b) != 0) continue;
-        double dt_ns = (double)(b.out.sec - a.out.sec) * 1e9 + ((double)b.out.nsec - (double)a.out.nsec);
-        if (dt_ns <= 80000.0 || dt_ns > 400000.0 || b.out.cycles <= a.out.cycles) continue;
-        double mhz = ((double)(b.out.cycles - a.out.cycles) / dt_ns) * 1000.0;
-        if (mhz >= 50.0 && mhz <= max_mhz * 1.05) {
-            if (mhz > best) best = mhz;
-            if (prev_mhz > 0.0) {
-                double diff = (mhz > prev_mhz) ? (mhz - prev_mhz) : (prev_mhz - mhz);
-                if (diff <= prev_mhz * 0.05) {
-                    steady_hits++;
-                    if (steady_hits >= 2) break;
-                } else {
-                    steady_hits = 0;
-                }
+        usleep(250);
+        if (ioctl(fd, MALI_IOCTL_TIMEINFO, &c) != 0) continue;
+
+        double m1 = mali_csf_pair_mhz(&a, &b, max_mhz);
+        double m2 = mali_csf_pair_mhz(&b, &c, max_mhz);
+        if (m1 > unverified_best) unverified_best = m1;
+        if (m2 > unverified_best) unverified_best = m2;
+
+        if (m1 > 0.0 && m2 > 0.0) {
+            double diff = (m1 > m2) ? (m1 - m2) : (m2 - m1);
+            double avg = 0.5 * (m1 + m2);
+            if (diff <= avg * 0.05 && vcnt < 6) {
+                verified[vcnt++] = avg;
+                if (vcnt >= 3) break;
             }
-            prev_mhz = mhz;
-        } else {
-            steady_hits = 0;
-            prev_mhz = -1.0;
         }
     }
-    return best;
+
+    if (vcnt > 0) {
+        for (int i = 1; i < vcnt; i++) {
+            double key = verified[i];
+            int j = i - 1;
+            while (j >= 0 && verified[j] > key) {
+                verified[j + 1] = verified[j];
+                j--;
+            }
+            verified[j + 1] = key;
+        }
+        return verified[vcnt / 2];
+    }
+    return unverified_best;
 }
 
 static void emit_mali_csf_fallback(int need_cur, int need_max, int need_load) {
