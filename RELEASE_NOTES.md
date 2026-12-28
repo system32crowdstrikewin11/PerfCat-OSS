@@ -5,6 +5,18 @@ GitHub Actions automatically extracts the matching tag section and prepends it
 above the standard PerfCat release template (and PerfCat's in-app updater shows it first).
 -->
 
+## v7.5.21
+
+### What's New
+- **Responsive Multi-Resolution & Landscape UI:** PerfCat's header, Overview dashboard, Menu tiles, bottom navigation bar, and shared controls now adapt dynamically across narrow phones (`320–360 dp`), large system font scales, wide tablets, and landscape screens.
+- **Full-Width SoC Chip Banner:** Redesigned the Overview CPU card with a dedicated full-width chipset header showing the complete marketing name (e.g., `Dimensity 6080` / `6020`), SoC topology/process node, live CPU temp, and total load without truncation.
+- **Expanded Legacy GPU Temperature Discovery:** Added automatic fallback discovery for older Mali, MediaTek, Exynos, Google Tensor, Kirin, and Rockchip/Amlogic GPU thermal sensors across `/sys/devices/virtual/thermal/thermal_zone*`, `/sys/class/hwmon/hwmon*/temp*_input`, `/sys/devices/platform/*.tmu/*temp*`, and `/proc/mtktz/mtktsgpu`.
+
+### What's Fixed
+- **Top Header `R/O/O/T` Vertical Wrap:** Fixed the privilege badge (`ROOT` / `SHIZUKU` / `ADB` / `BASIC`) wrapping letter-by-letter vertically on narrower resolutions and larger font scales; compact screens now cleanly stack the badge under `PerfCat` with tighter action chips.
+- **Fixed-Height Card Clipping:** Replaced hardcoded `.height(104.dp)` (Overview bottom stats row) and `.height(82.dp)` (Menu tiles) with `IntrinsicSize.Min` equal-height rows so text never clips at high DPI or large font scales.
+- **Missing GPU Temps on Older Mali Devices:** Thermal zone discovery now validates readable positive temperatures (skipping unreadable or `-127000` sentinel zones), matches all `gpu`, `gpu1`/`gpu2`/`gpu-*`, `mtktsgpu`, `g3d` (Exynos/Tensor), `gpu-thermal`/`gpu_thermal`, `mali`, and `mfg` zones, and parses labeled/multi-token thermal files cleanly.
+
 ## v7.5.20
 
 ### What's New

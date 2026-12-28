@@ -15,7 +15,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,9 +48,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -393,105 +397,168 @@ private fun PerfCatRootShell(
         // NEVER tears down or cold-recomposes Overview/Menu/Tuner/Power!
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .statusBarsPadding()
-                        .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 8.dp)
                 ) {
-                    var logoTapCount by remember { mutableIntStateOf(0) }
-                    var lastLogoTapMs by remember { mutableStateOf(0L) }
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_perfcat_logo),
-                        contentDescription = "PerfCat",
+                    val compactHeader = maxWidth < 400.dp
+                    val iconBtnSize = if (compactHeader) 31.dp else 34.dp
+                    val iconGlyphSize = if (compactHeader) 16.dp else 18.dp
+                    val itemGap = if (compactHeader) 5.dp else 6.dp
+                    val (badgeText, badgeCol) = when {
+                        liveSnap.boomerPreset == PcSimulator.PRESET_GTX1050 -> "GTX 1050" to Color(0xFF22E858)
+                        liveSnap.boomerModeActive -> "BOOMER PC" to Color(0xFFFF7800)
+                        liveSnap.privilegeMode == PrivilegeMode.ROOT -> "ROOT" to Color(0xFF22C55E)
+                        liveSnap.privilegeMode == PrivilegeMode.SHIZUKU -> "SHIZUKU" to Color(0xFF38BDF8)
+                        liveSnap.privilegeMode == PrivilegeMode.ADB -> "ADB" to Color(0xFF14B8A6)
+                        else -> "BASIC" to Color(0xFFEAB308)
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                val now = System.currentTimeMillis()
-                                if (now - lastLogoTapMs > 2500L) logoTapCount = 0
-                                lastLogoTapMs = now
-                                logoTapCount++
-                                if (logoTapCount in 5..6) {
-                                    val left = 7 - logoTapCount
-                                    Toast.makeText(context, "$left more tap${if (left == 1) "" else "s"} for Boomer PC Mode...", Toast.LENGTH_SHORT).show()
-                                } else if (logoTapCount >= 7) {
-                                    logoTapCount = 0
-                                    val nextPreset = (prefs.boomerPcPreset + 1) % 3
-                                    prefs.boomerPcPreset = nextPreset
-                                    PerfCatApp.instance.repository.triggerImmediateRefresh()
-                                    if (prefs.anyOverlayEnabled() && Settings.canDrawOverlays(context)) {
-                                        OverlayService.sync(context)
+                            .fillMaxWidth()
+                            .padding(
+                                start = if (compactHeader) 10.dp else 14.dp,
+                                end = if (compactHeader) 10.dp else 12.dp,
+                                top = if (compactHeader) 8.dp else 10.dp,
+                                bottom = if (compactHeader) 6.dp else 8.dp
+                            )
+                    ) {
+                        var logoTapCount by remember { mutableIntStateOf(0) }
+                        var lastLogoTapMs by remember { mutableStateOf(0L) }
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_perfcat_logo),
+                            contentDescription = "PerfCat",
+                            modifier = Modifier
+                                .size(if (compactHeader) 28.dp else 30.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastLogoTapMs > 2500L) logoTapCount = 0
+                                    lastLogoTapMs = now
+                                    logoTapCount++
+                                    if (logoTapCount in 5..6) {
+                                        val left = 7 - logoTapCount
+                                        Toast.makeText(context, "$left more tap${if (left == 1) "" else "s"} for Boomer PC Mode...", Toast.LENGTH_SHORT).show()
+                                    } else if (logoTapCount >= 7) {
+                                        logoTapCount = 0
+                                        val nextPreset = (prefs.boomerPcPreset + 1) % 3
+                                        prefs.boomerPcPreset = nextPreset
+                                        PerfCatApp.instance.repository.triggerImmediateRefresh()
+                                        if (prefs.anyOverlayEnabled() && Settings.canDrawOverlays(context)) {
+                                            OverlayService.sync(context)
+                                        }
+                                        val msg = when (nextPreset) {
+                                            PcSimulator.PRESET_GTX1050 -> "PC Sim ON: GTX 1050 2GB + Core i5-6500 (DX11 1080p)"
+                                            PcSimulator.PRESET_8800GT -> "Retro Boomer PC ON: GeForce 8800 GT + Pentium 4 HT (DX9)"
+                                            else -> "PC Sim OFF — back to real mobile silicon"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                     }
-                                    val msg = when (nextPreset) {
-                                        PcSimulator.PRESET_GTX1050 -> "PC Sim ON: GTX 1050 2GB + Core i5-6500 (DX11 1080p)"
-                                        PcSimulator.PRESET_8800GT -> "Retro Boomer PC ON: GeForce 8800 GT + Pentium 4 HT (DX9)"
-                                        else -> "PC Sim OFF — back to real mobile silicon"
+                                }
+                        )
+                        Spacer(modifier = Modifier.width(if (compactHeader) 7.dp else 8.dp))
+                        if (compactHeader) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "PerfCat",
+                                    fontSize = 17.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(badgeCol.copy(alpha = 0.16f))
+                                            .clickable { subStack.add(SubScreen.Settings) }
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = badgeText,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = badgeCol,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    if (daemonRunning) {
+                                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF22C55E)))
+                                    }
                                 }
                             }
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "PerfCat",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MiuixTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        val (badgeText, badgeCol) = when {
-                            liveSnap.boomerPreset == PcSimulator.PRESET_GTX1050 -> "GTX 1050" to Color(0xFF22E858)
-                            liveSnap.boomerModeActive -> "BOOMER PC" to Color(0xFFFF7800)
-                            liveSnap.privilegeMode == PrivilegeMode.ROOT -> "ROOT" to Color(0xFF22C55E)
-                            liveSnap.privilegeMode == PrivilegeMode.SHIZUKU -> "SHIZUKU" to Color(0xFF38BDF8)
-                            liveSnap.privilegeMode == PrivilegeMode.ADB -> "ADB" to Color(0xFF14B8A6)
-                            else -> "BASIC" to Color(0xFFEAB308)
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "PerfCat",
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MiuixTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(badgeCol.copy(alpha = 0.16f))
+                                        .clickable { subStack.add(SubScreen.Settings) }
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = badgeText,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = badgeCol,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                                if (daemonRunning) {
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF22C55E)))
+                                }
+                            }
                         }
+                        if (isRecording) {
+                            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFEF4444)))
+                            Spacer(modifier = Modifier.width(itemGap))
+                        }
+                        HeaderActionChip("Monitors", compact = compactHeader) { subStack.add(SubScreen.Monitors) }
+                        Spacer(modifier = Modifier.width(itemGap))
+                        HeaderActionChip("FPS", compact = compactHeader) { subStack.add(SubScreen.Sessions) }
+                        Spacer(modifier = Modifier.width(itemGap))
                         Box(
+                            contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(badgeCol.copy(alpha = 0.16f))
-                                .clickable { subStack.add(SubScreen.Settings) }
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                .size(iconBtnSize)
+                                .clip(CircleShape)
+                                .background(Color(0xFF8CCCE0))
+                                .clickable { showPowerMenu = true }
                         ) {
-                            Text(text = badgeText, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = badgeCol)
+                            PerfCatIcon(PcIcon.POWER_BTN, Color(0xFF0A3240), size = iconGlyphSize)
                         }
-                        if (daemonRunning) {
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF22C55E)))
+                        Spacer(modifier = Modifier.width(itemGap))
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(iconBtnSize)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                                .clickable { subStack.add(SubScreen.Settings) }
+                        ) {
+                            PerfCatIcon(PcIcon.SETTINGS, MiuixTheme.colorScheme.onSurface, size = iconGlyphSize)
                         }
-                    }
-                    if (isRecording) {
-                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFEF4444)))
-                        Spacer(modifier = Modifier.width(6.dp))
-                    }
-                    HeaderActionChip("Monitors") { subStack.add(SubScreen.Monitors) }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    HeaderActionChip("FPS") { subStack.add(SubScreen.Sessions) }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF8CCCE0))
-                            .clickable { showPowerMenu = true }
-                    ) {
-                        PerfCatIcon(PcIcon.POWER_BTN, Color(0xFF0A3240), size = 18.dp)
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                            .clickable { subStack.add(SubScreen.Settings) }
-                    ) {
-                        PerfCatIcon(PcIcon.SETTINGS, MiuixTheme.colorScheme.onSurface, size = 18.dp)
                     }
                 }
 
@@ -580,53 +647,106 @@ private fun PerfCatRootShell(
 }
 
 @Composable
-private fun HeaderActionChip(label: String, onClick: () -> Unit) {
+private fun HeaderActionChip(label: String, compact: Boolean = false, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp)
+            .padding(horizontal = if (compact) 8.dp else 11.dp, vertical = if (compact) 6.dp else 7.dp)
     ) {
-        Text(text = label, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
+        Text(
+            text = label,
+            fontSize = if (compact) 11.5.sp else 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
 @Composable
 private fun PerfCatBottomBar(selectedIndex: Int, onSelect: (Int) -> Unit) {
+    val cfg = LocalConfiguration.current
+    val isLandscapeShort = cfg.screenHeightDp < 500
+    val isNarrow = cfg.screenWidthDp < 360
     val tabs = listOf(
         PcIcon.MENU to "Menu",
         PcIcon.OVERVIEW to "Overview",
         PcIcon.TUNER to "Tuner",
         PcIcon.POWER to "Power"
     )
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.07f))
-            .padding(5.dp)
+            .padding(
+                horizontal = if (isNarrow) 8.dp else 12.dp,
+                vertical = if (isLandscapeShort) 4.dp else 8.dp
+            )
     ) {
-        tabs.forEachIndexed { idx, (icon, label) ->
-            val selected = idx == selectedIndex
-            val bg by animateColorAsState(if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent, label = "tabBg")
-            val fg by animateColorAsState(if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary, label = "tabFg")
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(bg)
-                    .clickable { onSelect(idx) }
-                    .padding(vertical = 7.dp)
-            ) {
-                PerfCatIcon(icon = icon, tint = fg, size = 18.dp)
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(text = label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = fg)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(if (isNarrow) 4.dp else 6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 560.dp)
+                .clip(RoundedCornerShape(if (isLandscapeShort) 16.dp else 20.dp))
+                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.07f))
+                .padding(if (isLandscapeShort) 4.dp else 5.dp)
+        ) {
+            tabs.forEachIndexed { idx, (icon, label) ->
+                val selected = idx == selectedIndex
+                val bg by animateColorAsState(if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent, label = "tabBg")
+                val fg by animateColorAsState(if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceVariantSummary, label = "tabFg")
+                if (isLandscapeShort) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(bg)
+                            .clickable { onSelect(idx) }
+                            .padding(vertical = 6.dp, horizontal = 4.dp)
+                    ) {
+                        PerfCatIcon(icon = icon, tint = fg, size = 16.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = label,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = fg,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(bg)
+                            .clickable { onSelect(idx) }
+                            .padding(vertical = 7.dp)
+                    ) {
+                        PerfCatIcon(icon = icon, tint = fg, size = if (isNarrow) 16.dp else 18.dp)
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = label,
+                            fontSize = if (isNarrow) 10.sp else 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = fg,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }

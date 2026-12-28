@@ -595,6 +595,188 @@ static void probe_gpu(void) {
     if (!g_gpu_load_alt[0]) scan_platform_file("kgsl", "kgsl/kgsl-3d0/gpubusy", g_gpu_load_alt, sizeof(g_gpu_load_alt));
 }
 
+
+static int parse_temp_milli(const char *raw, long long *out_val) {
+    if (!raw || !raw[0]) return 0;
+    const char *p = strchr(raw, '=');
+    if (!p) p = strchr(raw, ':');
+    p = p ? (p + 1) : raw;
+    while (*p) {
+        while (*p && !isdigit((unsigned char)*p) && *p != '-') p++;
+        if (!*p) break;
+        if (*p == '-' && !isdigit((unsigned char)p[1])) { p++; continue; }
+        char *end = NULL;
+        long long v = strtoll(p, &end, 10);
+        if (!end || end == p) { p++; continue; }
+        double c = (v > 1000LL || v < -1000LL) ? ((double)v / 1000.0)
+                 : (v > 150LL || v < -150LL)   ? ((double)v / 10.0)
+                                               : (double)v;
+        if (c >= 1.0 && c <= 135.0) {
+            if (out_val) *out_val = v;
+            return 1;
+        }
+        p = end;
+    }
+    return 0;
+}
+
+static int file_has_valid_temp(const char *path) {
+    char buf[256];
+    if (read_small_file(path, buf, sizeof(buf)) <= 0) return 0;
+    return parse_temp_milli(buf, NULL);
+}
+
+static int is_gpu_zone_name(const char *low) {
+    if (!low || !low[0]) return 0;
+    if (strstr(low, "step") != NULL) return 0;
+    return strstr(low, "mtktsgpu") != NULL ||
+           strstr(low, "gpu-thermal") != NULL ||
+           strstr(low, "gpu_thermal") != NULL ||
+           strstr(low, "gpu") != NULL ||
+           strstr(low, "g3d") != NULL ||
+           strstr(low, "mali") != NULL ||
+           strstr(low, "mfg") != NULL ||
+           strstr(low, "pvr") != NULL ||
+           strstr(low, "rgx") != NULL;
+}
+
+static void scan_thermal_dir(const char *base_dir, char *cpu_fb, size_t cpu_fb_cap) {
+    DIR *td = opendir(base_dir);
+    if (!td) return;
+    struct dirent *de;
+    char path[320], tbuf[128], low[128], tpath[320];
+    while ((de = readdir(td)) != NULL) {
+        if (strncmp(de->d_name, "thermal_zone", 12) != 0) continue;
+        snprintf(path, sizeof(path), "%.160s/%.120s/type", base_dir, de->d_name);
+        if (read_small_file(path, tbuf, sizeof(tbuf)) <= 0) continue;
+        first_line(tbuf);
+        to_lower_copy(tbuf, low, sizeof(low));
+        snprintf(tpath, sizeof(tpath), "%.160s/%.120s/temp", base_dir, de->d_name);
+        if (!file_has_valid_temp(tpath)) continue;
+
+        if (!g_tz_cpu[0] && (strstr(low, "cpu_big") || strstr(low, "prime") ||
+            strcmp(low, "cpu-0") == 0 || strcmp(low, "big") == 0 || strstr(low, "big_therm") ||
+            strstr(low, "cpuss-0") || strstr(low, "cpu-0-0") || strstr(low, "mtktscpu") ||
+            strstr(low, "tsens_max") || strstr(low, "soc_therm"))) {
+            snprintf(g_tz_cpu, sizeof(g_tz_cpu), "%.255s", tpath);
+        } else if (!cpu_fb[0] && (strstr(low, "cpu") || strcmp(low, "mid") == 0 || strcmp(low, "little") == 0) && !strstr(low, "step")) {
+            snprintf(cpu_fb, cpu_fb_cap, "%.255s", tpath);
+        }
+        if (!g_tz_gpu[0] && is_gpu_zone_name(low)) {
+            snprintf(g_tz_gpu, sizeof(g_tz_gpu), "%.255s", tpath);
+        }
+        if (!g_tz_ddr[0] && (strstr(low, "ddr") || strstr(low, "dram"))) {
+            snprintf(g_tz_ddr, sizeof(g_tz_ddr), "%.255s", tpath);
+        }
+        if (!g_tz_soc[0] && (strstr(low, "soc_max") || strstr(low, "soc_thermal") || strstr(low, "soc_therm") ||
+            strstr(low, "ap_ntc") || strstr(low, "mtktsap") || strstr(low, "mtktsabb") || strstr(low, "tsallts") ||
+            strstr(low, "xo-therm") || strstr(low, "quiet_therm") || strstr(low, "system_h") || strstr(low, "skin"))) {
+            snprintf(g_tz_soc, sizeof(g_tz_soc), "%.255s", tpath);
+        }
+    }
+    closedir(td);
+}
+
+static void scan_hwmon_gpu_temp(void) {
+    if (g_tz_gpu[0]) return;
+    DIR *hd = opendir("/sys/class/hwmon");
+    if (!hd) return;
+    struct dirent *hde;
+    char hdir[280], npath[320], nbuf[128], nlow[128];
+    while ((hde = readdir(hd)) != NULL && !g_tz_gpu[0]) {
+        if (strncmp(hde->d_name, "hwmon", 5) != 0) continue;
+        snprintf(hdir, sizeof(hdir), "/sys/class/hwmon/%.120s", hde->d_name);
+        nlow[0] = '\0';
+        snprintf(npath, sizeof(npath), "%.250s/name", hdir);
+        if (read_small_file(npath, nbuf, sizeof(nbuf)) > 0) {
+            first_line(nbuf);
+            to_lower_copy(nbuf, nlow, sizeof(nlow));
+        }
+        int name_is_gpu = is_gpu_zone_name(nlow);
+        DIR *sub = opendir(hdir);
+        if (!sub) continue;
+        struct dirent *sde;
+        char tpath[352], lpath[352], lbuf[128], llow[128];
+        while ((sde = readdir(sub)) != NULL && !g_tz_gpu[0]) {
+            if (strncmp(sde->d_name, "temp", 4) != 0) continue;
+            const char *suf = strstr(sde->d_name, "_input");
+            if (!suf || suf[6] != '\0') continue;
+            int label_is_gpu = name_is_gpu;
+            if (!label_is_gpu) {
+                size_t pref_len = (size_t)(suf - sde->d_name);
+                if (pref_len < 32) {
+                    snprintf(lpath, sizeof(lpath), "%.250s/%.*s_label", hdir, (int)pref_len, sde->d_name);
+                    if (read_small_file(lpath, lbuf, sizeof(lbuf)) > 0) {
+                        first_line(lbuf);
+                        to_lower_copy(lbuf, llow, sizeof(llow));
+                        label_is_gpu = is_gpu_zone_name(llow);
+                    }
+                }
+            }
+            if (!label_is_gpu) continue;
+            snprintf(tpath, sizeof(tpath), "%.250s/%.80s", hdir, sde->d_name);
+            if (file_has_valid_temp(tpath)) {
+                snprintf(g_tz_gpu, sizeof(g_tz_gpu), "%.255s", tpath);
+            }
+        }
+        closedir(sub);
+    }
+    closedir(hd);
+}
+
+static void scan_tmu_gpu_temp(void) {
+    if (g_tz_gpu[0]) return;
+    static const char *bases[] = { "/sys/devices/platform", "/sys/devices/platform/soc", NULL };
+    for (int b = 0; bases[b] && !g_tz_gpu[0]; b++) {
+        DIR *pd = opendir(bases[b]);
+        if (!pd) continue;
+        struct dirent *pde;
+        char dlow[256], tdir[320];
+        while ((pde = readdir(pd)) != NULL && !g_tz_gpu[0]) {
+            if (pde->d_name[0] == '.') continue;
+            to_lower_copy(pde->d_name, dlow, sizeof(dlow));
+            if (strstr(dlow, "tmu") == NULL) continue;
+            snprintf(tdir, sizeof(tdir), "%.180s/%.120s", bases[b], pde->d_name);
+            int dir_is_gpu = is_gpu_zone_name(dlow);
+            DIR *sub = opendir(tdir);
+            if (!sub) continue;
+            struct dirent *sde;
+            char flow[128], fpath[384];
+            char fb_temp[256] = "";
+            while ((sde = readdir(sub)) != NULL && !g_tz_gpu[0]) {
+                if (sde->d_name[0] == '.') continue;
+                to_lower_copy(sde->d_name, flow, sizeof(flow));
+                if (strstr(flow, "temp") == NULL) continue;
+                snprintf(fpath, sizeof(fpath), "%.260s/%.100s", tdir, sde->d_name);
+                if (!file_has_valid_temp(fpath)) continue;
+                if (dir_is_gpu || is_gpu_zone_name(flow)) {
+                    snprintf(g_tz_gpu, sizeof(g_tz_gpu), "%.255s", fpath);
+                } else if (!fb_temp[0] && (strcmp(flow, "curr_temp") == 0 || strcmp(flow, "temp") == 0)) {
+                    snprintf(fb_temp, sizeof(fb_temp), "%.255s", fpath);
+                }
+            }
+            closedir(sub);
+            if (!g_tz_gpu[0] && dir_is_gpu && fb_temp[0]) {
+                snprintf(g_tz_gpu, sizeof(g_tz_gpu), "%.255s", fb_temp);
+            }
+        }
+        closedir(pd);
+    }
+}
+
+static void emit_temp_kv(const char *key, const char *path) {
+    if (!path || !path[0]) return;
+    char buf[256];
+    if (read_small_file(path, buf, sizeof(buf)) <= 0) return;
+    long long v = 0;
+    if (parse_temp_milli(buf, &v)) {
+        printf("%s=%lld\n", key, v);
+    } else {
+        first_line(buf);
+        if (buf[0]) printf("%s=%s\n", key, buf);
+    }
+}
+
 static void probe_hardware(void) {
     if (g_probed) return;
     g_probed = 1;
@@ -681,42 +863,21 @@ static void probe_hardware(void) {
         }
     }
 
-    /* Thermal zones (MTK + Qualcomm + Exynos) */
-    DIR *td = opendir("/sys/class/thermal");
-    if (td) {
-        struct dirent *de;
-        char path[320], tbuf[128], low[128];
+    /* Thermal zones (MTK + Qualcomm + Exynos + Tensor + Kirin + Rockchip/Amlogic) */
+    {
         char cpu_fb[256] = "";
-        while ((de = readdir(td)) != NULL) {
-            if (strncmp(de->d_name, "thermal_zone", 12) != 0) continue;
-            snprintf(path, sizeof(path), "/sys/class/thermal/%.120s/type", de->d_name);
-            if (read_small_file(path, tbuf, sizeof(tbuf)) <= 0) continue;
-            first_line(tbuf);
-            to_lower_copy(tbuf, low, sizeof(low));
-            char tpath[256];
-            snprintf(tpath, sizeof(tpath), "/sys/class/thermal/%.120s/temp", de->d_name);
-
-            if (!g_tz_cpu[0] && (strstr(low, "cpu_big") || strstr(low, "prime") ||
-                strcmp(low, "cpu-0") == 0 || strcmp(low, "big") == 0 || strstr(low, "big_therm") ||
-                strstr(low, "cpuss-0") || strstr(low, "cpu-0-0") || strstr(low, "mtktscpu") ||
-                strstr(low, "tsens_max") || strstr(low, "soc_therm"))) {
-                snprintf(g_tz_cpu, sizeof(g_tz_cpu), "%s", tpath);
-            } else if (!cpu_fb[0] && (strstr(low, "cpu") || strcmp(low, "mid") == 0 || strcmp(low, "little") == 0) && !strstr(low, "step")) {
-                snprintf(cpu_fb, sizeof(cpu_fb), "%s", tpath);
-            }
-            if (!g_tz_gpu[0] && (strstr(low, "gpu") || strstr(low, "mali") || strstr(low, "mfg") || strcmp(low, "g3d") == 0 || strstr(low, "pvr") || strstr(low, "rgx")) && !strstr(low, "step")) {
-                snprintf(g_tz_gpu, sizeof(g_tz_gpu), "%s", tpath);
-            }
-            if (!g_tz_ddr[0] && (strstr(low, "ddr") || strstr(low, "dram"))) {
-                snprintf(g_tz_ddr, sizeof(g_tz_ddr), "%s", tpath);
-            }
-            if (!g_tz_soc[0] && (strstr(low, "soc_max") || strstr(low, "soc_thermal") || strstr(low, "soc_therm") ||
-                strstr(low, "ap_ntc") || strstr(low, "mtktsap") || strstr(low, "mtktsabb") || strstr(low, "tsallts") ||
-                strstr(low, "xo-therm") || strstr(low, "quiet_therm") || strstr(low, "system_h") || strstr(low, "skin"))) {
-                snprintf(g_tz_soc, sizeof(g_tz_soc), "%s", tpath);
-            }
+        scan_thermal_dir("/sys/class/thermal", cpu_fb, sizeof(cpu_fb));
+        if (!g_tz_gpu[0] || !g_tz_cpu[0]) {
+            scan_thermal_dir("/sys/devices/virtual/thermal", cpu_fb, sizeof(cpu_fb));
         }
-        closedir(td);
+        if (!g_tz_gpu[0] && file_has_valid_temp("/proc/mtktz/mtktsgpu")) {
+            snprintf(g_tz_gpu, sizeof(g_tz_gpu), "/proc/mtktz/mtktsgpu");
+        }
+        if (!g_tz_gpu[0]) scan_hwmon_gpu_temp();
+        if (!g_tz_gpu[0]) scan_tmu_gpu_temp();
+        if (!g_tz_cpu[0] && file_has_valid_temp("/proc/mtktz/mtktscpu")) {
+            snprintf(g_tz_cpu, sizeof(g_tz_cpu), "/proc/mtktz/mtktscpu");
+        }
         if (!g_tz_cpu[0] && cpu_fb[0]) snprintf(g_tz_cpu, sizeof(g_tz_cpu), "%s", cpu_fb);
         if (!g_tz_soc[0] && g_tz_cpu[0]) snprintf(g_tz_soc, sizeof(g_tz_soc), "%s", g_tz_cpu);
     }
@@ -1396,10 +1557,10 @@ static void handle_telem(void) {
     printf("st_mnt=%d\ncur_mnt=%d\n", st_mnt, cur_mnt);
 
     puts("@@THERM@@");
-    emit_kv_file("cpu", g_tz_cpu);
-    emit_kv_file("gpu", g_tz_gpu);
-    emit_kv_file("ddr", g_tz_ddr);
-    emit_kv_file("soc", g_tz_soc);
+    emit_temp_kv("cpu", g_tz_cpu);
+    emit_temp_kv("gpu", g_tz_gpu);
+    emit_temp_kv("ddr", g_tz_ddr);
+    emit_temp_kv("soc", g_tz_soc);
 }
 
 typedef struct {

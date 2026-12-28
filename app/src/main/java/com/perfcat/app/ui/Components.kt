@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -86,12 +87,14 @@ fun SubScreenHeader(
             Text(text = "‹", fontSize = 24.sp, fontWeight = FontWeight.Medium, color = MiuixTheme.colorScheme.onSurface)
         }
         Spacer(modifier = Modifier.width(12.dp))
+        val compactHdr = LocalConfiguration.current.screenWidthDp < 370
         Text(
             text = title,
-            fontSize = 19.sp,
+            fontSize = if (compactHdr) 17.sp else 19.sp,
             fontWeight = FontWeight.SemiBold,
             color = MiuixTheme.colorScheme.onSurface,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
@@ -111,6 +114,7 @@ fun PillButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val compact = LocalConfiguration.current.screenWidthDp < 380
     val bg = when {
         !enabled -> MiuixTheme.colorScheme.onSurface.copy(alpha = 0.05f)
         active -> accentColor
@@ -127,9 +131,17 @@ fun PillButton(
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp)
+            .padding(horizontal = if (compact) 7.dp else 12.dp, vertical = if (compact) 8.dp else 9.dp)
     ) {
-        Text(text = text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = text,
+            fontSize = if (compact) 11.5.sp else 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -164,14 +176,16 @@ fun MiuixValueRow(
             summary = summary,
             rightActions = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    val maxValW = (LocalConfiguration.current.screenWidthDp * 0.40f).coerceIn(110f, 220f).dp
                     Text(
                         text = value,
-                        fontSize = 13.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         color = valueColor,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 170.dp)
+                        modifier = Modifier.widthIn(max = maxValW)
                     )
                     if (onClick != null) Text(text = "›", fontSize = 19.sp, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
                 }
@@ -202,7 +216,7 @@ fun RingGauge(
                 drawArc(ringColor, -90f, sweep, false, topLeft, arcSize, style = Stroke(width = sw, cap = StrokeCap.Round))
             }
         }
-        Text(text = centerText, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = textColor)
+        Text(text = centerText, fontSize = (size.value * 0.155f).coerceIn(9.5f, 12.5f).sp, fontWeight = FontWeight.SemiBold, color = textColor, maxLines = 1, softWrap = false)
     }
 }
 

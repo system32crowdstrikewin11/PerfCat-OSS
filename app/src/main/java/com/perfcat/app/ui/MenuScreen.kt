@@ -4,7 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -56,13 +59,21 @@ fun MenuScreen(
     val duchampUnlocked = isRoot && DeviceCaps.isDuchamp
     val miThermalUnlocked = isRoot && DeviceCaps.isXiaomi
 
-    LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+    BoxWithConstraints(
+        contentAlignment = Alignment.TopCenter,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val compact = maxWidth < 380.dp
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().widthIn(max = 880.dp),
+            contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
         item(key = "menu_overlays") {
             SmallTitle(text = if (isBasic) "Overlays & FPS (Basic Mode Active)" else "Overlays & FPS Tools (Root & Shizuku)")
             MenuTileRow(
                 left = MenuTile(
                     PcIcon.OVERLAY, Color(0xFFEA580C), "Monitors",
-                    if (isBasic) "RTSS, Classical, FPS & Temp" else "8 live floating overlays",
+                    if (isBasic) "RTSS, ColorOS, Classical & FPS" else "10 live floating overlays",
                     enabled = true
                 ) { onOpenSub(SubScreen.Monitors) },
                 right = MenuTile(
@@ -232,6 +243,7 @@ fun MenuScreen(
                 ) { onOpenSub(SubScreen.KernelPanicLogs) }
             )
         }
+        }
     }
 }
 
@@ -246,42 +258,52 @@ private data class MenuTile(
 
 @Composable
 private fun MenuTileRow(left: MenuTile, right: MenuTile) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(82.dp)
-            .padding(horizontal = 12.dp, vertical = 4.dp)
-    ) {
-        MenuTileCard(tile = left, modifier = Modifier.weight(1f).fillMaxHeight())
-        MenuTileCard(tile = right, modifier = Modifier.weight(1f).fillMaxHeight())
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 380.dp
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .padding(horizontal = if (compact) 10.dp else 12.dp, vertical = 4.dp)
+        ) {
+            MenuTileCard(tile = left, compact = compact, modifier = Modifier.weight(1f).fillMaxHeight())
+            MenuTileCard(tile = right, compact = compact, modifier = Modifier.weight(1f).fillMaxHeight())
+        }
     }
 }
 
 @Composable
-private fun MenuTileCard(tile: MenuTile, modifier: Modifier) {
-    Card(modifier = modifier.alpha(if (tile.enabled) 1f else 0.55f)) {
+private fun MenuTileCard(tile: MenuTile, compact: Boolean = false, modifier: Modifier) {
+    Card(
+        modifier = modifier
+            .heightIn(min = if (compact) 70.dp else 78.dp)
+            .alpha(if (tile.enabled) 1f else 0.55f)
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(onClick = tile.onClick)
-                .padding(horizontal = 12.dp, vertical = 13.dp)
+                .padding(
+                    horizontal = if (compact) 9.dp else 12.dp,
+                    vertical = if (compact) 10.dp else 12.dp
+                )
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(if (compact) 30.dp else 34.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(tile.accent.copy(alpha = 0.16f))
             ) {
-                PerfCatIcon(tile.icon, tile.accent, size = 18.dp)
+                PerfCatIcon(tile.icon, tile.accent, size = if (compact) 16.dp else 18.dp)
             }
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(if (compact) 8.dp else 10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = tile.title,
-                    fontSize = 13.5.sp,
+                    fontSize = if (compact) 12.5.sp else 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MiuixTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -290,7 +312,7 @@ private fun MenuTileCard(tile: MenuTile, modifier: Modifier) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = tile.subtitle,
-                    fontSize = 11.sp,
+                    fontSize = if (compact) 10.sp else 11.sp,
                     color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis

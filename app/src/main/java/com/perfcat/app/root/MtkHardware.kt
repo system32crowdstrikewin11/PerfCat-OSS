@@ -303,9 +303,24 @@ object MtkHardware {
             )) appendLine("[ -r '$p' ] && echo '$p'")
             appendLine("ls /sys/devices/platform/*.mali/utilization /sys/devices/platform/soc/*.mali/utilization /sys/devices/platform/*.sgpu/utilization /sys/devices/platform/*.sgpu/gpu_busy /sys/devices/platform/*.pvr/utilization /sys/devices/platform/*.rgx/utilization /sys/devices/platform/*.pvr/gpu_busy /sys/devices/platform/*.rgx/gpu_busy 2>/dev/null")
             appendLine("echo '---TZ---'")
-            appendLine("for z in /sys/class/thermal/thermal_zone*; do")
+            appendLine("for z in /sys/class/thermal/thermal_zone* /sys/devices/virtual/thermal/thermal_zone*; do")
+            appendLine("  [ -r \"\$z/temp\" ] || continue")
             appendLine("  _t=\"\"; read -r _t < \"\$z/type\" 2>/dev/null")
-            appendLine("  [ -n \"\$_t\" ] && printf '%s=%s\\n' \"\$z/temp\" \"\$_t\"")
+            appendLine("  _v=\"\"; read -r _v < \"\$z/temp\" 2>/dev/null")
+            appendLine("  [ -n \"\$_t\" ] && [ -n \"\$_v\" ] && [ \"\$_v\" != \"-127000\" ] && [ \"\$_v\" != \"-274000\" ] && [ \"\$_v\" != \"0\" ] && printf '%s=%s\\n' \"\$z/temp\" \"\$_t\"")
+            appendLine("done")
+            appendLine("[ -r /proc/mtktz/mtktsgpu ] && echo '/proc/mtktz/mtktsgpu=mtktsgpu'")
+            appendLine("[ -r /proc/mtktz/mtktscpu ] && echo '/proc/mtktz/mtktscpu=mtktscpu'")
+            appendLine("for h in /sys/class/hwmon/hwmon*; do")
+            appendLine("  _hn=\"\"; read -r _hn < \"\$h/name\" 2>/dev/null")
+            appendLine("  for f in \"\$h\"/temp*_input; do")
+            appendLine("    [ -r \"\$f\" ] || continue")
+            appendLine("    _lf=\"\${f%_input}_label\"; _hl=\"\"; [ -r \"\$_lf\" ] && read -r _hl < \"\$_lf\" 2>/dev/null")
+            appendLine("    printf '%s=%s_%s\\n' \"\$f\" \"\${_hn:-hwmon}\" \"\${_hl:-temp}\"")
+            appendLine("  done")
+            appendLine("done")
+            appendLine("for f in /sys/devices/platform/*.tmu/*temp* /sys/devices/platform/soc/*.tmu/*temp*; do")
+            appendLine("  [ -r \"\$f\" ] && printf '%s=%s\\n' \"\$f\" \"\$f\"")
             appendLine("done")
         }
         val out = RootShell.exec(script)
@@ -344,7 +359,11 @@ object MtkHardware {
         }?.first ?: tzMap.firstOrNull { (_, t) ->
             (t.contains("cpu") || t == "mid" || t == "little") && !t.contains("step")
         }?.first
-        tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t.contains("mfg") || t == "g3d" || t.contains("pvr") || t.contains("rgx")) && !t.contains("step") }?.first
+        tzGpuPath = tzMap.firstOrNull { (_, t) ->
+            (t.contains("mtktsgpu") || t.contains("gpu-thermal") || t.contains("gpu_thermal") ||
+                t.contains("gpu") || t.contains("g3d") || t.contains("mali") || t.contains("mfg") ||
+                t.contains("pvr") || t.contains("rgx")) && !t.contains("step")
+        }?.first
         tzDdrPath = tzMap.firstOrNull { (_, t) -> t.contains("ddr") || t.contains("dram") }?.first
         tzSocPath = tzMap.firstOrNull { (_, t) ->
             t.contains("soc_max") || t.contains("soc_thermal") || t.contains("ap_ntc") || t.contains("mtktsap") || t.contains("mtktsabb") ||
@@ -414,13 +433,23 @@ object MtkHardware {
     }
 
     private fun parseTempC(raw: String?): Float {
-        val v = raw?.trim()?.toFloatOrNull() ?: return 0f
-        val c = when {
-            kotlin.math.abs(v) > 1000f -> v / 1000f
-            kotlin.math.abs(v) > 150f -> v / 10f
-            else -> v
+        if (raw.isNullOrBlank()) return 0f
+        fun normalize(v: Float): Float {
+            val c = when {
+                kotlin.math.abs(v) > 1000f -> v / 1000f
+                kotlin.math.abs(v) > 150f -> v / 10f
+                else -> v
+            }
+            return if (c in 1f..135f) c else 0f
         }
-        return if (c in -20f..135f) c else 0f
+        raw.trim().toFloatOrNull()?.let { return normalize(it) }
+        val body = raw.substringAfter('=', raw).substringAfter(':', raw)
+        for (m in Regex("-?\\d+(?:\\.\\d+)?").findAll(body)) {
+            val v = m.value.toFloatOrNull() ?: continue
+            val c = normalize(v)
+            if (c > 0f) return c
+        }
+        return 0f
     }
 
     @Volatile private var lastThermSvcMs = 0L
@@ -553,16 +582,41 @@ object MtkHardware {
             s.isNotEmpty() && !s.startsWith("-")
         }
 
-        // Probe directly readable thermal zones without root/Shizuku
+        // Probe directly readable thermal zones, hwmon, Exynos TMU & legacy MTK /proc/mtktz without root
         try {
-            val tzDir = File("/sys/class/thermal")
-            val zones = tzDir.listFiles { f -> f.name.startsWith("thermal_zone") } ?: emptyArray()
             val tzMap = mutableListOf<Pair<String, String>>()
-            for (z in zones) {
-                val t = readFileDirect(File(z, "type").absolutePath).lowercase()
-                val tp = File(z, "temp").absolutePath
-                if (t.isNotEmpty() && readFileDirect(tp).isNotEmpty()) {
-                    tzMap.add(tp to t)
+            for (dirPath in listOf("/sys/class/thermal", "/sys/devices/virtual/thermal")) {
+                val zones = File(dirPath).listFiles { f -> f.name.startsWith("thermal_zone") } ?: continue
+                for (z in zones) {
+                    val t = readFileDirect(File(z, "type").absolutePath).lowercase()
+                    val tp = File(z, "temp").absolutePath
+                    if (t.isNotEmpty() && parseTempC(readFileDirect(tp)) > 0f) {
+                        tzMap.add(tp to t)
+                    }
+                }
+            }
+            if (parseTempC(readFileDirect("/proc/mtktz/mtktsgpu")) > 0f) {
+                tzMap.add("/proc/mtktz/mtktsgpu" to "mtktsgpu")
+            }
+            if (parseTempC(readFileDirect("/proc/mtktz/mtktscpu")) > 0f) {
+                tzMap.add("/proc/mtktz/mtktscpu" to "mtktscpu")
+            }
+            File("/sys/class/hwmon").listFiles { f -> f.name.startsWith("hwmon") }?.forEach { h ->
+                val hName = readFileDirect(File(h, "name").absolutePath).lowercase()
+                h.listFiles { f -> f.name.startsWith("temp") && f.name.endsWith("_input") }?.forEach { inp ->
+                    if (parseTempC(readFileDirect(inp.absolutePath)) > 0f) {
+                        val lbl = readFileDirect(File(h, inp.name.removeSuffix("_input") + "_label").absolutePath).lowercase()
+                        tzMap.add(inp.absolutePath to "${hName}_${lbl}")
+                    }
+                }
+            }
+            for (plat in listOf("/sys/devices/platform", "/sys/devices/platform/soc")) {
+                File(plat).listFiles { f -> f.name.contains("tmu", ignoreCase = true) }?.forEach { tmu ->
+                    tmu.listFiles { f -> f.name.contains("temp", ignoreCase = true) }?.forEach { tf ->
+                        if (parseTempC(readFileDirect(tf.absolutePath)) > 0f) {
+                            tzMap.add(tf.absolutePath to "${tmu.name.lowercase()}_${tf.name.lowercase()}")
+                        }
+                    }
                 }
             }
             tzCpuPath = tzMap.firstOrNull { (_, t) ->
@@ -571,7 +625,11 @@ object MtkHardware {
             }?.first ?: tzMap.firstOrNull { (_, t) ->
                 (t.contains("cpu") || t == "mid" || t == "little") && !t.contains("step")
             }?.first
-            tzGpuPath = tzMap.firstOrNull { (_, t) -> (t.contains("gpu") || t.contains("mali") || t.contains("mfg") || t == "g3d" || t.contains("pvr") || t.contains("rgx")) && !t.contains("step") }?.first
+            tzGpuPath = tzMap.firstOrNull { (_, t) ->
+                (t.contains("mtktsgpu") || t.contains("gpu-thermal") || t.contains("gpu_thermal") ||
+                    t.contains("gpu") || t.contains("g3d") || t.contains("mali") || t.contains("mfg") ||
+                    t.contains("pvr") || t.contains("rgx")) && !t.contains("step")
+            }?.first
             tzDdrPath = tzMap.firstOrNull { (_, t) -> t.contains("ddr") || t.contains("dram") }?.first
             tzSocPath = tzMap.firstOrNull { (_, t) ->
                 t.contains("soc_max") || t.contains("soc_thermal") || t.contains("ap_ntc") || t.contains("mtktsap") || t.contains("mtktsabb") ||
