@@ -118,16 +118,20 @@ object ChipDatabase {
         "MT6891" to ChipSpec("MediaTek Dimensity 1100", "MediaTek", "6nm TSMC", "mediatek-dimensity-1100", listOf("dimensity", "1100")),
         "MT6889" to ChipSpec("MediaTek Dimensity 1000+", "MediaTek", "7nm TSMC", "mediatek-dimensity-1000-plus", listOf("dimensity", "1000")),
         "MT6886" to ChipSpec("MediaTek Dimensity 7200", "MediaTek", "4nm TSMC", "mediatek-dimensity-7200", listOf("dimensity", "7200")),
+        "MT6879" to ChipSpec("MediaTek Dimensity 7030", "MediaTek", "6nm TSMC", "mediatek-dimensity-7030", listOf("dimensity", "7030")),
         "MT6878" to ChipSpec("MediaTek Dimensity 7300", "MediaTek", "4nm TSMC", "mediatek-dimensity-7300", listOf("dimensity", "7300")),
-        "MT6877" to ChipSpec("MediaTek Dimensity 1080", "MediaTek", "6nm TSMC", "mediatek-dimensity-1080", listOf("dimensity", "1080")),
+        "MT6877" to ChipSpec("MediaTek Dimensity 7050", "MediaTek", "6nm TSMC", "mediatek-dimensity-7050", listOf("dimensity", "7050")),
         "MT6875" to ChipSpec("MediaTek Dimensity 820", "MediaTek", "7nm TSMC", "mediatek-dimensity-820", listOf("dimensity", "820")),
         "MT6873" to ChipSpec("MediaTek Dimensity 800", "MediaTek", "7nm TSMC", "mediatek-dimensity-800", listOf("dimensity", "800")),
         "MT6855" to ChipSpec("MediaTek Dimensity 7020", "MediaTek", "6nm TSMC", "mediatek-dimensity-7020", listOf("dimensity", "7020")),
         "MT6853" to ChipSpec("MediaTek Dimensity 720", "MediaTek", "7nm TSMC", "mediatek-dimensity-720", listOf("dimensity", "720")),
         "MT6835" to ChipSpec("MediaTek Dimensity 6300", "MediaTek", "6nm TSMC", "mediatek-dimensity-6300", listOf("dimensity", "6300")),
+        "MT6833P" to ChipSpec("MediaTek Dimensity 6080", "MediaTek", "6nm TSMC", "mediatek-dimensity-6080", listOf("dimensity", "6080")),
+        "MT6833GP" to ChipSpec("MediaTek Dimensity 6080", "MediaTek", "6nm TSMC", "mediatek-dimensity-6080", listOf("dimensity", "6080")),
         "MT6833" to ChipSpec("MediaTek Dimensity 700", "MediaTek", "7nm TSMC", "mediatek-dimensity-700", listOf("dimensity", "700")),
         // MediaTek Helio
         "MT6789" to ChipSpec("MediaTek Helio G99", "MediaTek", "6nm TSMC", "mediatek-helio-g99", listOf("helio", "g99")),
+        "MT8781" to ChipSpec("MediaTek Helio G99", "MediaTek", "6nm TSMC", "mediatek-helio-g99", listOf("helio", "g99")),
         "MT6785" to ChipSpec("MediaTek Helio G95", "MediaTek", "12nm TSMC", "mediatek-helio-g95", listOf("helio", "g95")),
         "MT6781" to ChipSpec("MediaTek Helio G96", "MediaTek", "12nm TSMC", "mediatek-helio-g96", listOf("helio", "g96")),
         "MT6769" to ChipSpec("MediaTek Helio G85", "MediaTek", "12nm TSMC", "mediatek-helio-g85", listOf("helio", "g85")),
@@ -223,6 +227,206 @@ object ChipDatabase {
             .ifBlank { full }
     }
 
+
+    private fun readSystemProp(prop: String): String {
+        return try {
+            val p = Runtime.getRuntime().exec(arrayOf("getprop", prop))
+            val out = p.inputStream.bufferedReader().use { it.readLine()?.trim().orEmpty() }
+            p.waitFor()
+            out
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun readFirstApiLevel(): Int {
+        val v = readSystemProp("ro.product.first_api_level").toIntOrNull()
+            ?: readSystemProp("ro.board.first_api_level").toIntOrNull()
+            ?: 0
+        return if (v > 0) v else Build.VERSION.SDK_INT
+    }
+
+    private fun resolveMediaTekRebrand(code: String): ChipSpec? {
+        if (!code.startsWith("MT")) return null
+        val maxCpuMhz = try { com.perfcat.app.root.MtkHardware.readAdvertisedMaxCpuMhz() } catch (_: Throwable) { 0 }
+        val maxGpuMhz = try { com.perfcat.app.root.MtkHardware.readAdvertisedMaxGpuMhz() } catch (_: Throwable) { 0 }
+        val firstApi = readFirstApiLevel()
+
+        // MT6833 family: Dimensity 700 (2.2GHz 7nm) vs 6020 (2.2GHz 2023+) vs 810 (2.4GHz 6nm 2021) vs 6080 (2.4GHz 6nm 2023+)
+        if (code.startsWith("MT6833")) {
+            val isHighBin = code.startsWith("MT6833P") || code.startsWith("MT6833GP") ||
+                code.contains("PNZA") || maxCpuMhz >= 2350
+            if (isHighBin) {
+                return if (code.startsWith("MT6833GP") || firstApi >= 33) {
+                    ChipSpec("MediaTek Dimensity 6080", "MediaTek", "6nm TSMC", "mediatek-dimensity-6080", listOf("dimensity", "6080"))
+                } else {
+                    ChipSpec("MediaTek Dimensity 810", "MediaTek", "6nm TSMC", "mediatek-dimensity-810", listOf("dimensity", "810"))
+                }
+            }
+            if (code.contains("/NZA") || code.contains("-NZA") || firstApi >= 33) {
+                return ChipSpec("MediaTek Dimensity 6020", "MediaTek", "7nm TSMC", "mediatek-dimensity-6020", listOf("dimensity", "6020"))
+            }
+            return ChipSpec("MediaTek Dimensity 700", "MediaTek", "7nm TSMC", "mediatek-dimensity-700", listOf("dimensity", "700"))
+        }
+
+        // MT6835 / MT8755 family: Dimensity 6100+ (2.2GHz) vs 6300 (2.4GHz) vs 6400 (2.5GHz)
+        if (code.startsWith("MT6835") || code.startsWith("MT8755")) {
+            return when {
+                code.contains("TTZB") || maxCpuMhz >= 2450 ->
+                    ChipSpec("MediaTek Dimensity 6400", "MediaTek", "6nm TSMC", "mediatek-dimensity-6400", listOf("dimensity", "6400"))
+                code.startsWith("MT6835T") || code.contains("/TZB") || code.contains("-TZB") || maxCpuMhz >= 2300 ->
+                    ChipSpec("MediaTek Dimensity 6300", "MediaTek", "6nm TSMC", "mediatek-dimensity-6300", listOf("dimensity", "6300"))
+                else ->
+                    ChipSpec("MediaTek Dimensity 6100+", "MediaTek", "6nm TSMC", "mediatek-dimensity-6100-plus", listOf("dimensity", "6100"))
+            }
+        }
+
+        // MT6855 family: Dimensity 930 (2.2GHz) vs 7020 (2.2GHz 2023+) vs 7025 (2.5GHz)
+        if (code.startsWith("MT6855")) {
+            return when {
+                code.contains("ATZA") || maxCpuMhz >= 2400 ->
+                    ChipSpec("MediaTek Dimensity 7025", "MediaTek", "6nm TSMC", "mediatek-dimensity-7025", listOf("dimensity", "7025"))
+                firstApi >= 33 ->
+                    ChipSpec("MediaTek Dimensity 7020", "MediaTek", "6nm TSMC", "mediatek-dimensity-7020", listOf("dimensity", "7020"))
+                else ->
+                    ChipSpec("MediaTek Dimensity 930", "MediaTek", "6nm TSMC", "mediatek-dimensity-930", listOf("dimensity", "930"))
+            }
+        }
+
+        // MT6877 family: Dimensity 900 (2.4GHz) vs 920 (2.5GHz) vs 1080 (2.6GHz 2022) vs 7050 (2.6GHz 2023+)
+        if (code.startsWith("MT6877")) {
+            return when {
+                code.contains("TTZA") || maxCpuMhz >= 2550 -> {
+                    if (firstApi >= 33) ChipSpec("MediaTek Dimensity 7050", "MediaTek", "6nm TSMC", "mediatek-dimensity-7050", listOf("dimensity", "7050"))
+                    else ChipSpec("MediaTek Dimensity 1080", "MediaTek", "6nm TSMC", "mediatek-dimensity-1080", listOf("dimensity", "1080"))
+                }
+                code.contains("/TZA") || code.contains("-TZA") || maxCpuMhz >= 2450 ->
+                    ChipSpec("MediaTek Dimensity 920", "MediaTek", "6nm TSMC", "mediatek-dimensity-920", listOf("dimensity", "920"))
+                else ->
+                    ChipSpec("MediaTek Dimensity 900", "MediaTek", "6nm TSMC", "mediatek-dimensity-900", listOf("dimensity", "900"))
+            }
+        }
+
+        // MT6878 family: Dimensity 7300 (2.5GHz / ~1047MHz GPU) vs 7400 (2.6GHz / ~1300MHz GPU)
+        if (code.startsWith("MT6878")) {
+            return if (maxCpuMhz >= 2550 || maxGpuMhz >= 1200) {
+                ChipSpec("MediaTek Dimensity 7400", "MediaTek", "4nm TSMC", "mediatek-dimensity-7400", listOf("dimensity", "7400"))
+            } else {
+                ChipSpec("MediaTek Dimensity 7300", "MediaTek", "4nm TSMC", "mediatek-dimensity-7300", listOf("dimensity", "7300"))
+            }
+        }
+
+        // MT6879 family: Dimensity 1050 vs 7030
+        if (code.startsWith("MT6879")) {
+            return if (firstApi >= 33) {
+                ChipSpec("MediaTek Dimensity 7030", "MediaTek", "6nm TSMC", "mediatek-dimensity-7030", listOf("dimensity", "7030"))
+            } else {
+                ChipSpec("MediaTek Dimensity 1050", "MediaTek", "6nm TSMC", "mediatek-dimensity-1050", listOf("dimensity", "1050"))
+            }
+        }
+
+        // MT6853 family: Dimensity 720 (2.0GHz) vs 800U (2.4GHz)
+        if (code.startsWith("MT6853")) {
+            return if (code.startsWith("MT6853T") || maxCpuMhz >= 2300) {
+                ChipSpec("MediaTek Dimensity 800U", "MediaTek", "7nm TSMC", "mediatek-dimensity-800u", listOf("dimensity", "800u"))
+            } else {
+                ChipSpec("MediaTek Dimensity 720", "MediaTek", "7nm TSMC", "mediatek-dimensity-720", listOf("dimensity", "720"))
+            }
+        }
+
+        // MT6891 family: Dimensity 1100 vs 8020
+        if (code.startsWith("MT6891")) {
+            return if (code.contains("Z_Z") || firstApi >= 33) {
+                ChipSpec("MediaTek Dimensity 8020", "MediaTek", "6nm TSMC", "mediatek-dimensity-8020", listOf("dimensity", "8020"))
+            } else {
+                ChipSpec("MediaTek Dimensity 1100", "MediaTek", "6nm TSMC", "mediatek-dimensity-1100", listOf("dimensity", "1100"))
+            }
+        }
+
+        // MT6893 family: Dimensity 1200 vs 1300 vs 8050
+        if (code.startsWith("MT6893")) {
+            return when {
+                code.contains("Z_T") || firstApi >= 33 ->
+                    ChipSpec("MediaTek Dimensity 8050", "MediaTek", "6nm TSMC", "mediatek-dimensity-8050", listOf("dimensity", "8050"))
+                firstApi == 31 || firstApi == 32 ->
+                    ChipSpec("MediaTek Dimensity 1300", "MediaTek", "6nm TSMC", "mediatek-dimensity-1300", listOf("dimensity", "1300"))
+                else ->
+                    ChipSpec("MediaTek Dimensity 1200", "MediaTek", "6nm TSMC", "mediatek-dimensity-1200", listOf("dimensity", "1200"))
+            }
+        }
+
+        // MT6895 family: Dimensity 8000 (2.75GHz) vs 8100 (2.85GHz)
+        if (code.startsWith("MT6895")) {
+            return if (maxCpuMhz in 2650..2800) {
+                ChipSpec("MediaTek Dimensity 8000", "MediaTek", "5nm TSMC", "mediatek-dimensity-8000", listOf("dimensity", "8000"))
+            } else {
+                ChipSpec("MediaTek Dimensity 8100", "MediaTek", "5nm TSMC", "mediatek-dimensity-8100", listOf("dimensity", "8100"))
+            }
+        }
+
+        // MT6899 family: Dimensity 8400 (3.25GHz) vs 8450 (3.4GHz)
+        if (code.startsWith("MT6899")) {
+            return if (maxCpuMhz >= 3350) {
+                ChipSpec("MediaTek Dimensity 8450", "MediaTek", "4nm TSMC", "mediatek-dimensity-8450", listOf("dimensity", "8450"))
+            } else {
+                ChipSpec("MediaTek Dimensity 8400", "MediaTek", "4nm TSMC", "mediatek-dimensity-8400", listOf("dimensity", "8400"))
+            }
+        }
+
+        // Flagship Dimensity 9000+ / 9200+ / 9300+ / 9400+
+        if (code.startsWith("MT6983") && (code.startsWith("MT6983W") || maxCpuMhz >= 3150)) {
+            return ChipSpec("MediaTek Dimensity 9000+", "MediaTek", "4nm TSMC", "mediatek-dimensity-9000-plus", listOf("dimensity", "9000"))
+        }
+        if (code.startsWith("MT6985") && (code.startsWith("MT6985W") || maxCpuMhz >= 3250)) {
+            return ChipSpec("MediaTek Dimensity 9200+", "MediaTek", "4nm TSMC", "mediatek-dimensity-9200-plus", listOf("dimensity", "9200"))
+        }
+        if (code.startsWith("MT6989") && (code.startsWith("MT6989W") || maxCpuMhz >= 3350)) {
+            return ChipSpec("MediaTek Dimensity 9300+", "MediaTek", "4nm TSMC", "mediatek-dimensity-9300-plus", listOf("dimensity", "9300"))
+        }
+        if (code.startsWith("MT6991") && maxCpuMhz >= 3700) {
+            return ChipSpec("MediaTek Dimensity 9400+", "MediaTek", "3nm TSMC", "mediatek-dimensity-9400-plus", listOf("dimensity", "9400"))
+        }
+
+        // MT6789 / MT8781 family: Helio G99 vs G100 vs G200
+        if (code.startsWith("MT6789") || code.startsWith("MT8781")) {
+            return when {
+                maxGpuMhz >= 1050 && firstApi >= 35 ->
+                    ChipSpec("MediaTek Helio G200", "MediaTek", "6nm TSMC", "mediatek-helio-g200", listOf("helio", "g200"))
+                code.startsWith("MT6789H") || code.startsWith("MT6789I") || code.startsWith("MT6789J") || firstApi >= 34 ->
+                    ChipSpec("MediaTek Helio G100", "MediaTek", "6nm TSMC", "mediatek-helio-g100", listOf("helio", "g100"))
+                else ->
+                    ChipSpec("MediaTek Helio G99", "MediaTek", "6nm TSMC", "mediatek-helio-g99", listOf("helio", "g99"))
+            }
+        }
+
+        // MT6769 family: Helio G70 vs G80 vs G85 vs G88 vs G81
+        if (code.startsWith("MT6769")) {
+            return when {
+                code.startsWith("MT6769H") ->
+                    ChipSpec("MediaTek Helio G88", "MediaTek", "12nm TSMC", "mediatek-helio-g88", listOf("helio", "g88"))
+                code.contains("/CU") || code.contains("-CU") ->
+                    ChipSpec("MediaTek Helio G80", "MediaTek", "12nm TSMC", "mediatek-helio-g80", listOf("helio", "g80"))
+                code.contains("/CB") || code.contains("/CT") ->
+                    ChipSpec("MediaTek Helio G70", "MediaTek", "12nm TSMC", "mediatek-helio-g70", listOf("helio", "g70"))
+                firstApi >= 34 ->
+                    ChipSpec("MediaTek Helio G81", "MediaTek", "12nm TSMC", "mediatek-helio-g81", listOf("helio", "g81"))
+                else ->
+                    ChipSpec("MediaTek Helio G85", "MediaTek", "12nm TSMC", "mediatek-helio-g85", listOf("helio", "g85"))
+            }
+        }
+
+        // MT6785 family: Helio G90T vs G95
+        if (code.startsWith("MT6785")) {
+            return if (code.startsWith("MT6785T")) {
+                ChipSpec("MediaTek Helio G90T", "MediaTek", "12nm TSMC", "mediatek-helio-g90t", listOf("helio", "g90t"))
+            } else {
+                ChipSpec("MediaTek Helio G95", "MediaTek", "12nm TSMC", "mediatek-helio-g95", listOf("helio", "g95"))
+            }
+        }
+
+        return null
+    }
+
     private fun lookupOfflineSpec(code: String): ChipSpec {
         if (code.contains("I5-6500") || code.contains("INTEL CORE I5")) {
             return ChipSpec("Intel Core i5-6500", "Intel", "14nm Skylake", "", listOf("intel", "i5", "6500"))
@@ -231,7 +435,12 @@ object ChipDatabase {
             return ChipSpec("Intel Pentium 4 HT", "Intel", "90nm Prescott", "", listOf("pentium", "4"))
         }
 
-        val exact = SOC_TABLE[code] ?: SOC_TABLE.entries.firstOrNull { (k, _) -> code.startsWith(k) }?.value
+        // Handle shared-silicon MediaTek rebrands (Dimensity 6080/810/6020/700, 6100+/6300/6400, 7050/1080/920/900, etc.)
+        resolveMediaTekRebrand(code)?.let { return it }
+
+        // Exact match first, then longest-prefix match so variant suffixes never get shadowed by shorter base keys
+        val exact = SOC_TABLE[code]
+            ?: SOC_TABLE.entries.filter { (k, _) -> code.startsWith(k) }.maxByOrNull { it.key.length }?.value
         if (exact != null) {
             if (code.startsWith("MT6897") && DeviceCaps.isDuchamp) {
                 return exact.copy(marketingName = "MediaTek Dimensity 8300-Ultra")

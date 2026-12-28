@@ -5,6 +5,17 @@ GitHub Actions automatically extracts the matching tag section and prepends it
 above the standard PerfCat release template (and PerfCat's in-app updater shows it first).
 -->
 
+## v7.5.20
+
+### What's New
+- **Smart MediaTek Rebrand Chipset Detection:** Disambiguates shared-silicon MediaTek rebrands using exact `ro.soc.model` suffixes, advertised CPU/GPU max clocks, and launch API level (`ro.product.first_api_level`) — fixing **Dimensity 6080** showing as Dimensity 700 and properly distinguishing **Dimensity 6020 / 6080 / 6100+ / 6300 / 6400 / 7020 / 7025 / 7030 / 7050 / 7400 / 8000 / 8020 / 8050 / 8450 / 9000+–9400+** and **Helio G70 / G80 / G85 / G88 / G81 / G90T / G95 / G99 / G100 / G200**.
+- **Legacy Mali `gpuinfo` Detection:** Reads `/sys/class/misc/mali0/device/gpuinfo` in the native engine, Hardware Probe, and Basic Mode as a GPU model fallback.
+
+### What's Fixed
+- **Older Mali GPU Clock & Load Discovery (Root / ADB / Shizuku / Basic):** Added full probing for `/sys/class/misc/mali0/device/devfreq/*/cur_freq`, `/sys/class/misc/mali0/device/cur_freq`, `/sys/devices/platform/*.mali/{clock,cur_freq,utilization}`, `/sys/class/devfreq/*.mali` & `*.gpu`, `/proc/gpufreq/gpufreq_opp_freq` (read fallback), and `/proc/mali/utilization`.
+- **Multi-Token & Unit-Suffixed GPU Clock Parsing:** Fixed `0 MHz` readings when `/sys/kernel/ged/hal/current_freqency` outputs space-separated numbers (e.g., `850000 0`) or `/sys/class/misc/mali0/device/clock` includes units/labels (e.g., `450Mhz`).
+- **Stub `0` / `-1` Node Fallback:** Native C engine now keeps a secondary GPU clock fallback (`g_gpu_cur_alt`) and skips dead `0` devfreq stubs or `-1` `gpu_loading` stubs instead of locking onto them.
+
 ## v7.5.19
 
 ### What's New

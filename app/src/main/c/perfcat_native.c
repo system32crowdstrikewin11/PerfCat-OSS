@@ -27,14 +27,17 @@
 static char g_gpu_vendor[32]   = "unknown"; /* mtk_mali | qcom_kgsl | exynos | powervr | devfreq */
 static char g_mali_dir[320]    = "";
 static char g_gpu_cur[320]     = "";
+static char g_gpu_cur_alt[320] = "";
 static char g_gpu_min[320]     = "";
 static char g_gpu_max[320]     = "";
 static char g_gpu_gov[320]     = "";
 static char g_gpu_load[320]    = "";
 static char g_gpu_load_alt[320]= ""; /* e.g. kgsl gpubusy ("busy total") */
+static char g_gpu_info[160]    = "";
 static char g_gpufreq_st[128]  = "";
 static char g_gpufreq_v1[128]  = "";
 static char g_gpufreq_opp[128] = "";
+static char g_gpufreq_opp_freq[128] = "";
 static unsigned long long g_v1_min_khz = 0;
 static unsigned long long g_v1_max_khz = 0;
 static char g_pvr_status[128]  = "";
@@ -183,6 +186,77 @@ static void scan_platform_file(const char *substr, const char *leaf, char *out, 
             }
         }
         closedir(d);
+    }
+}
+
+
+static void scan_mali0_devfreq(char *dir_out, size_t dir_cap, char *cur_out, size_t cur_cap) {
+    DIR *d = opendir("/sys/class/misc/mali0/device/devfreq");
+    if (!d) return;
+    struct dirent *de;
+    char dpath[320], cpath[384];
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        snprintf(dpath, sizeof(dpath), "/sys/class/misc/mali0/device/devfreq/%.180s", de->d_name);
+        if (!dir_exists(dpath)) continue;
+        if (!dir_out[0]) snprintf(dir_out, dir_cap, "%s", dpath);
+        if (!cur_out[0]) {
+            snprintf(cpath, sizeof(cpath), "%.290s/cur_freq", dpath);
+            if (file_readable(cpath)) snprintf(cur_out, cur_cap, "%.319s", cpath);
+        }
+        if (dir_out[0] && cur_out[0]) break;
+    }
+    closedir(d);
+}
+
+static unsigned long long parse_first_freq_val(const char *raw) {
+    if (!raw || !raw[0]) return 0;
+    const char *p = strchr(raw, '=');
+    if (!p) p = strchr(raw, ':');
+    p = p ? (p + 1) : raw;
+    while (*p) {
+        while (*p && !isdigit((unsigned char)*p)) p++;
+        if (!*p) break;
+        char *end = NULL;
+        unsigned long long v = strtoull(p, &end, 10);
+        if (v >= 50ULL) return v;
+        if (!end || end == p) break;
+        p = end;
+    }
+    return 0;
+}
+
+static int file_has_valid_freq(const char *path) {
+    char buf[128];
+    if (read_small_file(path, buf, sizeof(buf)) <= 0) return 0;
+    first_line(buf);
+    return parse_first_freq_val(buf) >= 50ULL;
+}
+
+static int file_has_valid_load(const char *path) {
+    char buf[128];
+    if (read_small_file(path, buf, sizeof(buf)) <= 0) return 0;
+    first_line(buf);
+    if (!buf[0]) return 0;
+    /* Skip stub "-1" values returned by disabled /sys/module/ged/parameters/gpu_loading */
+    if (buf[0] == '-' && isdigit((unsigned char)buf[1])) return 0;
+    for (const char *p = buf; *p; p++) {
+        if (isdigit((unsigned char)*p)) return 1;
+    }
+    return 0;
+}
+
+static void pick_gpu_cur_candidate(const char *path) {
+    if (!path || !path[0] || !file_readable(path)) return;
+    if (g_gpu_cur[0] && strcmp(g_gpu_cur, path) == 0) return;
+    if (g_gpu_cur_alt[0] && strcmp(g_gpu_cur_alt, path) == 0) return;
+    if (!g_gpu_cur[0]) {
+        snprintf(g_gpu_cur, sizeof(g_gpu_cur), "%s", path);
+    } else if (!file_has_valid_freq(g_gpu_cur) && file_has_valid_freq(path)) {
+        if (!g_gpu_cur_alt[0]) snprintf(g_gpu_cur_alt, sizeof(g_gpu_cur_alt), "%s", g_gpu_cur);
+        snprintf(g_gpu_cur, sizeof(g_gpu_cur), "%s", path);
+    } else if (!g_gpu_cur_alt[0]) {
+        snprintf(g_gpu_cur_alt, sizeof(g_gpu_cur_alt), "%s", path);
     }
 }
 
@@ -395,6 +469,15 @@ static void probe_gpu(void) {
     scan_devfreq_match("pvr",     g_mali_dir, sizeof(g_mali_dir));
     scan_devfreq_match("rgx",     g_mali_dir, sizeof(g_mali_dir));
     scan_devfreq_match("gpu",     g_mali_dir, sizeof(g_mali_dir));
+    {
+        char m0_cur[320] = "";
+        scan_mali0_devfreq(g_mali_dir, sizeof(g_mali_dir), m0_cur, sizeof(m0_cur));
+        if (m0_cur[0]) pick_gpu_cur_candidate(m0_cur);
+    }
+
+    if (read_small_file("/sys/class/misc/mali0/device/gpuinfo", g_gpu_info, sizeof(g_gpu_info)) > 0) {
+        first_line(g_gpu_info);
+    }
 
     static const char *pvr_st_cands[] = {
         "/sys/kernel/debug/pvr/status",
@@ -419,11 +502,14 @@ static void probe_gpu(void) {
         snprintf(g_gpufreq_opp, sizeof(g_gpufreq_opp), "/proc/gpufreq/gpufreq_opp_dump");
         parse_gpufreq_v1_opp_bounds();
     }
+    if (file_readable("/proc/gpufreq/gpufreq_opp_freq")) {
+        snprintf(g_gpufreq_opp_freq, sizeof(g_gpufreq_opp_freq), "/proc/gpufreq/gpufreq_opp_freq");
+    }
 
     if (file_readable("/proc/gpufreqv2/gpufreq_status")) {
         snprintf(g_gpufreq_st, sizeof(g_gpufreq_st), "/proc/gpufreqv2/gpufreq_status");
         snprintf(g_gpu_vendor, sizeof(g_gpu_vendor), is_pvr ? "powervr" : "mtk_mali");
-    } else if (g_gpufreq_v1[0] || g_gpufreq_opp[0] || dir_exists("/sys/kernel/ged/hal") || dir_exists("/sys/kernel/debug/ged/hal")) {
+    } else if (g_gpufreq_v1[0] || g_gpufreq_opp[0] || g_gpufreq_opp_freq[0] || dir_exists("/sys/kernel/ged/hal") || dir_exists("/sys/kernel/debug/ged/hal")) {
         snprintf(g_gpu_vendor, sizeof(g_gpu_vendor), is_pvr ? "powervr" : "mtk_mali");
     } else if (strstr(g_mali_dir, "kgsl") != NULL) {
         snprintf(g_gpu_vendor, sizeof(g_gpu_vendor), "qcom_kgsl");
@@ -431,44 +517,50 @@ static void probe_gpu(void) {
         snprintf(g_gpu_vendor, sizeof(g_gpu_vendor), "powervr");
     } else if (dir_exists("/sys/kernel/gpu") || strstr(g_mali_dir, "sgpu") != NULL) {
         snprintf(g_gpu_vendor, sizeof(g_gpu_vendor), "exynos");
-    } else if (g_mali_dir[0]) {
-        snprintf(g_gpu_vendor, sizeof(g_gpu_vendor), "devfreq");
+    } else if (g_mali_dir[0] || g_gpu_info[0]) {
+        snprintf(g_gpu_vendor, sizeof(g_gpu_vendor), g_gpu_info[0] ? "mtk_mali" : "devfreq");
     }
 
-    if (file_readable("/sys/kernel/gpu/gpu_clock")) snprintf(g_gpu_cur, sizeof(g_gpu_cur), "/sys/kernel/gpu/gpu_clock");
+    if (file_readable("/sys/kernel/gpu/gpu_clock")) pick_gpu_cur_candidate("/sys/kernel/gpu/gpu_clock");
     if (file_readable("/sys/kernel/gpu/gpu_min_clock")) snprintf(g_gpu_min, sizeof(g_gpu_min), "/sys/kernel/gpu/gpu_min_clock");
     if (file_readable("/sys/kernel/gpu/gpu_max_clock")) snprintf(g_gpu_max, sizeof(g_gpu_max), "/sys/kernel/gpu/gpu_max_clock");
     if (file_readable("/sys/kernel/gpu/gpu_governor")) snprintf(g_gpu_gov, sizeof(g_gpu_gov), "/sys/kernel/gpu/gpu_governor");
 
     if (g_mali_dir[0]) {
         char cand[384];
-        if (!g_gpu_cur[0]) { snprintf(cand, sizeof(cand), "%.290s/cur_freq", g_mali_dir); if (file_readable(cand)) snprintf(g_gpu_cur, sizeof(g_gpu_cur), "%.319s", cand); }
+        snprintf(cand, sizeof(cand), "%.290s/cur_freq", g_mali_dir); pick_gpu_cur_candidate(cand);
         if (!g_gpu_min[0]) { snprintf(cand, sizeof(cand), "%.290s/min_freq", g_mali_dir); if (file_readable(cand)) snprintf(g_gpu_min, sizeof(g_gpu_min), "%.319s", cand); }
         if (!g_gpu_max[0]) { snprintf(cand, sizeof(cand), "%.290s/max_freq", g_mali_dir); if (file_readable(cand)) snprintf(g_gpu_max, sizeof(g_gpu_max), "%.319s", cand); }
         if (!g_gpu_gov[0]) { snprintf(cand, sizeof(cand), "%.290s/governor", g_mali_dir); if (file_readable(cand)) snprintf(g_gpu_gov, sizeof(g_gpu_gov), "%.319s", cand); }
     }
-    /* MediaTek Helio / GED direct GPU clock fallbacks (note MediaTek's official spelling: current_freqency!) */
+    /* MediaTek Helio / GED & legacy Mali direct GPU clock fallbacks (note MediaTek's official spelling: current_freqency!) */
     static const char *mtk_cur_cands[] = {
         "/sys/kernel/ged/hal/current_freqency",
         "/sys/kernel/ged/hal/current_frequency",
         "/sys/kernel/debug/ged/hal/current_freqency",
         "/sys/kernel/debug/ged/hal/current_frequency",
         "/d/ged/hal/current_freqency",
+        "/sys/class/misc/mali0/device/cur_freq",
         "/sys/class/misc/mali0/device/clock",
         "/sys/kernel/debug/pvr/gpu_freq",
         NULL
     };
-    for (int i = 0; mtk_cur_cands[i] && !g_gpu_cur[0]; i++) {
-        if (file_readable(mtk_cur_cands[i])) snprintf(g_gpu_cur, sizeof(g_gpu_cur), "%s", mtk_cur_cands[i]);
+    for (int i = 0; mtk_cur_cands[i]; i++) {
+        pick_gpu_cur_candidate(mtk_cur_cands[i]);
     }
-    if (!g_gpu_cur[0]) scan_platform_file("kgsl", "kgsl/kgsl-3d0/gpuclk", g_gpu_cur, sizeof(g_gpu_cur));
-    if (!g_gpu_cur[0]) scan_platform_file("mali", "cur_freq", g_gpu_cur, sizeof(g_gpu_cur));
-    if (!g_gpu_cur[0]) scan_platform_file("mali", "clock", g_gpu_cur, sizeof(g_gpu_cur));
-    if (!g_gpu_cur[0]) scan_platform_file("gpu",  "cur_freq", g_gpu_cur, sizeof(g_gpu_cur));
-    if (!g_gpu_cur[0]) scan_platform_file("sgpu", "clock", g_gpu_cur, sizeof(g_gpu_cur));
-    if (!g_gpu_cur[0]) scan_platform_file("sgpu", "gpu_clock", g_gpu_cur, sizeof(g_gpu_cur));
-    if (!g_gpu_cur[0]) scan_platform_file("pvr",  "clock", g_gpu_cur, sizeof(g_gpu_cur));
-    if (!g_gpu_cur[0]) scan_platform_file("rgx",  "clock", g_gpu_cur, sizeof(g_gpu_cur));
+    {
+        char tmp_cur[320] = "";
+        scan_devfreq_leaf("mali", "cur_freq", tmp_cur, sizeof(tmp_cur)); pick_gpu_cur_candidate(tmp_cur); tmp_cur[0] = '\0';
+        scan_devfreq_leaf("gpu",  "cur_freq", tmp_cur, sizeof(tmp_cur)); pick_gpu_cur_candidate(tmp_cur); tmp_cur[0] = '\0';
+        scan_platform_file("kgsl", "kgsl/kgsl-3d0/gpuclk", tmp_cur, sizeof(tmp_cur)); pick_gpu_cur_candidate(tmp_cur); tmp_cur[0] = '\0';
+        scan_platform_file("mali", "cur_freq", tmp_cur, sizeof(tmp_cur)); pick_gpu_cur_candidate(tmp_cur); tmp_cur[0] = '\0';
+        scan_platform_file("mali", "clock",    tmp_cur, sizeof(tmp_cur)); pick_gpu_cur_candidate(tmp_cur); tmp_cur[0] = '\0';
+        scan_platform_file("gpu",  "cur_freq", tmp_cur, sizeof(tmp_cur)); pick_gpu_cur_candidate(tmp_cur); tmp_cur[0] = '\0';
+        scan_platform_file("sgpu", "clock",    tmp_cur, sizeof(tmp_cur)); pick_gpu_cur_candidate(tmp_cur); tmp_cur[0] = '\0';
+        scan_platform_file("sgpu", "gpu_clock",tmp_cur, sizeof(tmp_cur)); pick_gpu_cur_candidate(tmp_cur); tmp_cur[0] = '\0';
+        scan_platform_file("pvr",  "clock",    tmp_cur, sizeof(tmp_cur)); pick_gpu_cur_candidate(tmp_cur); tmp_cur[0] = '\0';
+        scan_platform_file("rgx",  "clock",    tmp_cur, sizeof(tmp_cur)); pick_gpu_cur_candidate(tmp_cur);
+    }
 
     static const char *gpuload_cands[] = {
         "/sys/kernel/ged/hal/gpu_utilization",
@@ -486,7 +578,7 @@ static void probe_gpu(void) {
         NULL
     };
     for (int i = 0; gpuload_cands[i] && !g_gpu_load[0]; i++) {
-        if (file_readable(gpuload_cands[i])) snprintf(g_gpu_load, sizeof(g_gpu_load), "%s", gpuload_cands[i]);
+        if (file_has_valid_load(gpuload_cands[i])) snprintf(g_gpu_load, sizeof(g_gpu_load), "%s", gpuload_cands[i]);
     }
     if (!g_gpu_load[0]) scan_platform_file("kgsl", "kgsl/kgsl-3d0/gpu_busy_percentage", g_gpu_load, sizeof(g_gpu_load));
     if (!g_gpu_load[0]) scan_platform_file("mali", "utilization", g_gpu_load, sizeof(g_gpu_load));
@@ -1067,6 +1159,8 @@ static void handle_init(void) {
     printf("gpu_vendor=%s\n", g_gpu_vendor);
     printf("mali=%s\n", g_mali_dir);
     printf("gpu_cur=%s\n", g_gpu_cur);
+    printf("gpu_cur_alt=%s\n", g_gpu_cur_alt);
+    printf("gpuinfo=%s\n", g_gpu_info);
     printf("ddr=%s\n", g_ddr_dir);
     printf("dvfsrc_dump=%s\n", g_dvfsrc_dump);
     printf("ufs=%s\n", g_ufs_dir);
@@ -1193,7 +1287,24 @@ static void handle_telem(void) {
 
     puts("@@GPU@@");
     printf("vendor=%s\n", g_gpu_vendor);
-    emit_kv_file("cur", g_gpu_cur);
+    {
+        char cbuf[256] = "";
+        unsigned long long cval = 0;
+        if (g_gpu_cur[0] && read_small_file(g_gpu_cur, cbuf, sizeof(cbuf)) > 0) {
+            first_line(cbuf);
+            cval = parse_first_freq_val(cbuf);
+        }
+        if (cval == 0 && g_gpu_cur_alt[0] && read_small_file(g_gpu_cur_alt, cbuf, sizeof(cbuf)) > 0) {
+            first_line(cbuf);
+            cval = parse_first_freq_val(cbuf);
+        }
+        if (cval == 0 && g_gpufreq_opp_freq[0] && read_small_file(g_gpufreq_opp_freq, cbuf, sizeof(cbuf)) > 0) {
+            first_line(cbuf);
+            unsigned long long oppv = parse_first_freq_val(cbuf);
+            if (oppv >= 50000ULL) cval = oppv;
+        }
+        if (cval > 0) printf("cur=%llu\n", cval);
+    }
     emit_kv_file("min", g_gpu_min);
     emit_kv_file("max", g_gpu_max);
     emit_kv_file("gov", g_gpu_gov);

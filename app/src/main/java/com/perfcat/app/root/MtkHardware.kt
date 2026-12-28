@@ -91,6 +91,7 @@ object MtkHardware {
     @Volatile var ufsClkPath: String? = null
         private set
     @Volatile var gpuLoadPath: String? = null
+    @Volatile var gpuInfoModel: String = ""
         private set
     @Volatile var gpufreqStatusPath: String? = null
         private set
@@ -188,17 +189,29 @@ object MtkHardware {
         }
     }
 
+    private fun readPropAny(prop: String): String =
+        if (RootShell.hasPrivilegedAccess()) RootShell.exec("getprop $prop 2>/dev/null").trim()
+        else readPropUnprivileged(prop)
+
     private fun detectSocDisplayName() {
-        val rawSoc = DeviceCaps.safeBuildSocModel().ifBlank {
-            if (RootShell.hasPrivilegedAccess()) RootShell.exec("getprop ro.soc.model 2>/dev/null").trim()
-            else readPropUnprivileged("ro.soc.model")
-        }.ifBlank {
-            if (RootShell.hasPrivilegedAccess()) RootShell.exec("getprop ro.hardware.chipname 2>/dev/null").trim()
-            else readPropUnprivileged("ro.hardware.chipname")
-        }.ifBlank {
-            if (RootShell.hasPrivilegedAccess()) RootShell.exec("getprop ro.board.platform 2>/dev/null").trim()
-            else readPropUnprivileged("ro.board.platform")
-        }.ifBlank { Build.HARDWARE }
+        val cands = listOf(
+            DeviceCaps.safeBuildSocModel(),
+            readPropAny("ro.soc.model"),
+            readPropAny("ro.vendor.soc.model.external_name"),
+            readPropAny("ro.vendor.mediatek.platform"),
+            readPropAny("ro.mediatek.platform"),
+            readPropAny("ro.hardware.chipname"),
+            readPropAny("ro.board.platform"),
+            Build.HARDWARE
+        ).map { it.trim() }.filter { it.isNotBlank() && !it.equals("unknown", true) }
+
+        var rawSoc = cands.firstOrNull().orEmpty()
+        if (rawSoc.matches(Regex("(?i)^MT\\d{4}$"))) {
+            val detailed = cands.firstOrNull { c ->
+                c.startsWith(rawSoc, ignoreCase = true) && c.length > rawSoc.length
+            }
+            if (!detailed.isNullOrBlank()) rawSoc = detailed
+        }
 
         val up = rawSoc.uppercase()
         val topo = topologyBadge()
@@ -219,6 +232,7 @@ object MtkHardware {
                     "gpu_vendor" -> gpuVendor = v ?: "unknown"
                     "mali" -> maliDevfreqDir = v
                     "gpu_cur" -> gpuCurPath = v
+                    "gpuinfo" -> if (!v.isNullOrBlank()) { gpuInfoModel = v; if (glRenderer == "Mobile GPU") glRenderer = v.substringBefore(" cores").trim() }
                     "ddr" -> ddrDevfreqDir = v
                     "dvfsrc_dump" -> dvfsrcDumpPath = v
                     "ufs" -> ufsDevfreqDir = v
@@ -248,7 +262,7 @@ object MtkHardware {
             appendLine("[ -d '$EXYNOS_GPU_DIR' ] && echo 'exynos'")
             appendLine("echo '---MALI---'")
             for (p in MALI_DEVFREQ_CANDIDATES) appendLine("[ -d '$p' ] && echo '$p'")
-            appendLine("ls -d /sys/class/devfreq/*mali* /sys/class/devfreq/*sgpu* /sys/class/devfreq/*kgsl* /sys/class/devfreq/*powervr* /sys/class/devfreq/*pvr* /sys/class/devfreq/*rgx* /sys/class/devfreq/*gpu* 2>/dev/null")
+            appendLine("ls -d /sys/class/devfreq/*mali* /sys/class/misc/mali0/device/devfreq/* /sys/class/devfreq/*sgpu* /sys/class/devfreq/*kgsl* /sys/class/devfreq/*powervr* /sys/class/devfreq/*pvr* /sys/class/devfreq/*rgx* /sys/class/devfreq/*gpu* 2>/dev/null")
             appendLine("echo '---GPUCUR---'")
             for (p in listOf(
                 "$KGSL_DIR/gpuclk",
@@ -259,9 +273,11 @@ object MtkHardware {
                 "/sys/kernel/ged/hal/current_frequency",
                 "/sys/kernel/debug/ged/hal/current_freqency",
                 "/d/ged/hal/current_freqency",
+                "/sys/class/misc/mali0/device/cur_freq",
                 "/sys/class/misc/mali0/device/clock",
                 "/sys/kernel/debug/pvr/gpu_freq"
             )) appendLine("[ -r '$p' ] && echo '$p'")
+            appendLine("ls /sys/class/misc/mali0/device/devfreq/*/cur_freq /sys/class/devfreq/*.mali/cur_freq /sys/class/devfreq/*.gpu/cur_freq /sys/devices/platform/*.mali/cur_freq /sys/devices/platform/*.mali/clock /sys/devices/platform/soc/*.mali/cur_freq /sys/devices/platform/soc/*.mali/clock 2>/dev/null")
             appendLine("echo '---DDR---'")
             for (p in DDR_DEVFREQ_CANDIDATES) appendLine("[ -d '$p' ] && echo '$p'")
             appendLine("ls -d /sys/class/devfreq/*dvfsrc* /sys/class/devfreq/*ddr* /sys/class/devfreq/*llcc* /sys/class/devfreq/*mif* 2>/dev/null")
@@ -285,7 +301,7 @@ object MtkHardware {
                 "/proc/mali/utilization",
                 GED_GPU_LOADING
             )) appendLine("[ -r '$p' ] && echo '$p'")
-            appendLine("ls /sys/devices/platform/*.mali/utilization /sys/devices/platform/*.sgpu/utilization /sys/devices/platform/*.sgpu/gpu_busy /sys/devices/platform/*.pvr/utilization /sys/devices/platform/*.rgx/utilization /sys/devices/platform/*.pvr/gpu_busy /sys/devices/platform/*.rgx/gpu_busy 2>/dev/null")
+            appendLine("ls /sys/devices/platform/*.mali/utilization /sys/devices/platform/soc/*.mali/utilization /sys/devices/platform/*.sgpu/utilization /sys/devices/platform/*.sgpu/gpu_busy /sys/devices/platform/*.pvr/utilization /sys/devices/platform/*.rgx/utilization /sys/devices/platform/*.pvr/gpu_busy /sys/devices/platform/*.rgx/gpu_busy 2>/dev/null")
             appendLine("echo '---TZ---'")
             appendLine("for z in /sys/class/thermal/thermal_zone*; do")
             appendLine("  _t=\"\"; read -r _t < \"\$z/type\" 2>/dev/null")
@@ -385,6 +401,18 @@ object MtkHardware {
         }
     }
 
+    /** Parses pure integers, space-separated GED clocks ("850000 0"), or labeled strings ("sclk = 450Mhz"). */
+    fun parseFreqToMhz(raw: String?): Int {
+        if (raw.isNullOrBlank()) return 0
+        val body = raw.substringAfter('=', raw).substringAfter(':', raw).trim()
+        body.toLongOrNull()?.let { return normalizeFreqToMhz(it) }
+        for (m in FIRST_INT.findAll(body)) {
+            val v = m.value.toLongOrNull() ?: continue
+            if (v >= 50L) return normalizeFreqToMhz(v)
+        }
+        return 0
+    }
+
     private fun parseTempC(raw: String?): Float {
         val v = raw?.trim()?.toFloatOrNull() ?: return 0f
         val c = when {
@@ -477,7 +505,18 @@ object MtkHardware {
         glExecutor.execute { probeGlInfo() }
 
         // Probe directly readable GPU clock & load nodes (zero root / zero Shizuku)
-        gpuCurPath = listOf(
+        val dynMaliCur = buildList {
+            try {
+                File("/sys/class/misc/mali0/device/devfreq").listFiles()?.forEach { add("${it.absolutePath}/cur_freq") }
+            } catch (_: Throwable) {}
+            try {
+                File("/sys/class/devfreq").listFiles()?.forEach { f ->
+                    val n = f.name.lowercase()
+                    if (n.contains("mali") || n.contains("gpu")) add("${f.absolutePath}/cur_freq")
+                }
+            } catch (_: Throwable) {}
+        }
+        gpuCurPath = (listOf(
             "$KGSL_DIR/gpuclk",
             "$KGSL_DIR/clock_mhz",
             "$KGSL_DIR/devfreq/cur_freq",
@@ -486,8 +525,15 @@ object MtkHardware {
             "/sys/class/devfreq/13000000.mali/cur_freq",
             "/sys/kernel/ged/hal/current_freqency",
             "/sys/kernel/ged/hal/current_frequency",
+            "/sys/class/misc/mali0/device/cur_freq",
             "/sys/class/misc/mali0/device/clock"
-        ).firstOrNull { readFileDirect(it).isNotEmpty() }
+        ) + dynMaliCur).firstOrNull { parseFreqToMhz(readFileDirect(it)) > 0 }
+
+        val basicGpuInfo = readFileDirect("/sys/class/misc/mali0/device/gpuinfo")
+        if (basicGpuInfo.isNotBlank()) {
+            gpuInfoModel = basicGpuInfo
+            if (glRenderer == "Mobile GPU") glRenderer = basicGpuInfo.substringBefore(" cores").trim()
+        }
 
         gpuLoadPath = listOf(
             GED_UTILIZATION,
@@ -500,8 +546,12 @@ object MtkHardware {
             "/sys/class/drm/card1/device/gpu_busy_percent",
             "/sys/class/drm/renderD128/device/gpu_busy_percent",
             "/sys/module/pvrsrvkm/parameters/gpu_utilization",
-            "/sys/class/misc/mali0/device/utilization"
-        ).firstOrNull { readFileDirect(it).isNotEmpty() }
+            "/sys/class/misc/mali0/device/utilization",
+            "/proc/mali/utilization"
+        ).firstOrNull {
+            val s = readFileDirect(it)
+            s.isNotEmpty() && !s.startsWith("-")
+        }
 
         // Probe directly readable thermal zones without root/Shizuku
         try {
@@ -631,7 +681,7 @@ object MtkHardware {
         }
 
         // 4. Optional world-readable GPU clock/load + unprivileged /dev/mali0 CSF fallback
-        var gpuMhz = normalizeFreqToMhz(readFileDirect(gpuCurPath).toLongOrNull() ?: 0L)
+        var gpuMhz = parseFreqToMhz(readFileDirect(gpuCurPath))
         var gpuMaxMhz = 0
         var gpuLoad = readFileDirect(gpuLoadPath).takeIf { it.isNotEmpty() }?.let { parseGpuLoadValue(it) } ?: 0
         var basicGpuVendor = "basic"
@@ -920,12 +970,12 @@ object MtkHardware {
                         val v = line.substring(eq + 1).trim()
                         when (k) {
                             "vendor" -> if (v.isNotEmpty()) parsedVendor = v
-                            "cur" -> gpuCur = normalizeFreqToMhz(v.toLongOrNull() ?: 0L)
-                            "gpufreqv2" -> gpuFreqV2 = normalizeFreqToMhz(v.toLongOrNull() ?: 0L)
-                            "gpufreqv1" -> gpuFreqV1 = normalizeFreqToMhz(v.toLongOrNull() ?: 0L)
+                            "cur" -> gpuCur = parseFreqToMhz(v)
+                            "gpufreqv2" -> gpuFreqV2 = parseFreqToMhz(v)
+                            "gpufreqv1" -> gpuFreqV1 = parseFreqToMhz(v)
                             "gpupwr" -> gpuPwr = v.toIntOrNull() ?: -1
-                            "min" -> { val m = normalizeFreqToMhz(v.toLongOrNull() ?: 0L); if (m > 0) gpuMin = m }
-                            "max" -> { val m = normalizeFreqToMhz(v.toLongOrNull() ?: 0L); if (m > 0) gpuMax = m }
+                            "min" -> { val m = parseFreqToMhz(v); if (m > 0) gpuMin = m }
+                            "max" -> { val m = parseFreqToMhz(v); if (m > 0) gpuMax = m }
                             "gov" -> if (v.isNotEmpty()) gpuGov = v
                             "load" -> gpuLoadPct = parseGpuLoadValue(v)
                             "pp" -> {
@@ -1896,6 +1946,7 @@ object MtkHardware {
             echo "GPU Vendor : $gpuVendor"
             echo "GPU Dir    : ${maliDevfreqDir ?: "NONE"}"
             echo "GPU Cur    : ${gpuCurPath ?: "NONE"}"
+            [ -n "$gpuInfoModel" ] && echo "GPU Info   : $gpuInfoModel"
             echo "GPU Status : ${gpufreqStatusPath ?: "NONE"}"
             echo "GPU v1 Var : ${gpufreqV1VarPath ?: "NONE"}"
             echo "GPU v1 OPP : ${gpufreqV1OppPath ?: "NONE"}"
